@@ -15,7 +15,7 @@ const labelled: FrameBuilder = ({ bar, window }) => {
   }
 }
 
-const hintFailure = new Error('Failed hint')
+const controlsFailure = new Error('Failed controls')
 
 function interrupt(
   host: ShellHost,
@@ -26,21 +26,25 @@ function interrupt(
 ) {
   const owner = new AbortController()
   let disposed = 0
-  const interrupted: ShellParts = {
-    ...custom,
-    emptyHint(context) {
-      const hint = modes.emptyHint(context)
+  const broken =
+    <Context>(build: (context: Context) => { dispose(): void }) =>
+    (context: Context) => {
+      const part = build(context)
       if (retire) owner.abort()
       return {
         update() {
-          throw hintFailure
+          throw controlsFailure
         },
         dispose() {
           disposed++
-          hint.dispose()
+          part.dispose()
         },
       }
-    },
+    }
+  const interrupted: ShellParts = {
+    ...custom,
+    emptyHint: broken(modes.emptyHint),
+    consoleMode: broken(modes.consoleMode),
   }
   try {
     host.attach(slots, interrupted, owner.signal)
@@ -110,8 +114,8 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
       feedback.textContent = String(error)
     }
   })
-  add('Fail hint', () => interrupt(host, slots, custom, feedback, false))
-  add('Retire hint', () => interrupt(host, slots, custom, feedback, true))
+  add('Fail controls', () => interrupt(host, slots, custom, feedback, false))
+  add('Retire controls', () => interrupt(host, slots, custom, feedback, true))
   add('Start twice', () => {
     feedback.textContent = host.start() === host.start() ? 'Joined startup' : 'Started twice'
   })
@@ -132,7 +136,8 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
   let failures = 0
   return (cause: unknown) => {
     failures++
-    feedback.textContent = cause === hintFailure ? 'Hint failure ' + failures : 'Unexpected failure'
+    const expected = cause === controlsFailure
+    feedback.textContent = expected ? 'Controls failure ' + failures : 'Unexpected failure'
     attach(custom)
   }
 }

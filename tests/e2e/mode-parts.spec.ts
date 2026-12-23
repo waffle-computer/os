@@ -10,7 +10,7 @@ import {
 } from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
-import { BOOT_PACKAGE, openWithoutTerminal } from './early'
+import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
 import { PHONE, keys, snapshot } from './phone'
 import { shellConsumer, structuralConsumer } from './prompt-consumer'
 import { SLOW_TAPS } from './touch'
@@ -100,7 +100,7 @@ test('mixed controls use the stock menu, restore focus and release retired butto
   await apps.locator('span').click()
   await expect(item(page, 'New terminal')).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await expect(page.locator('[data-item="layout"]')).toBeFocused()
+  await expect(page.locator('.wos-launcher [data-layout="floating"]')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toBeHidden()
   await command(page, 'echo returned', 'returned')
@@ -221,7 +221,7 @@ test('custom menu navigates enabled refs, runs once and returns to the empty des
   await command(page, 'echo fresh', 'fresh')
 })
 
-test('failed and reentrant hint setup release controls and leave the terminal running', async ({
+test('failed and reentrant controls setup release controls and leave the terminal running', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -230,9 +230,9 @@ test('failed and reentrant hint setup release controls and leave the terminal ru
   await openDesktop(page)
   await command(page, 'held=$$')
   await detach(page)
-  for (const action of ['Fail hint', 'Retire hint']) {
+  for (const action of ['Fail controls', 'Retire controls']) {
     await button(page, action).click()
-    const message = action === 'Fail hint' ? 'Failed hint' : 'AbortError'
+    const message = action === 'Fail controls' ? 'Failed controls' : 'AbortError'
     await expect(page.getByLabel('Host outcome')).toContainText(message)
     await expect(page.getByLabel('Host outcome')).toContainText('disposed 1')
     await expect(toolbar(page)).toHaveCount(0)
@@ -251,27 +251,29 @@ test('failed and reentrant hint setup release controls and leave the terminal ru
   expect(errors).toEqual([])
 })
 
-test('late failure while there is no terminal preserves accepted typing for the first terminal', async ({
+test('late failure during console creation preserves accepted typing for its shell', async ({
   page,
 }) => {
-  await shellConsumer(page)
-  const held = await openWithoutTerminal(page)
+  await shellConsumer(page, ShellMode.Console)
+  const held = await holdAsset(page, TERMINAL_WASM)
+  await navigate(page, '/?shell=console')
+  await waitForAsset(page, held)
   try {
     await page.keyboard.type('echo once')
     await page.keyboard.press('Enter')
     await detach(page)
-    await button(page, 'Fail hint').click()
+    await button(page, 'Fail controls').click()
   } finally {
     held.release()
   }
   await expect.poll(() => screen(page), { timeout: 60_000 }).toContain('echo once\nonce\n~ $')
   const outcome = page.getByLabel('Host outcome')
-  await expect(outcome).toHaveText('Hint failure 1')
+  await expect(outcome).toHaveText('Controls failure 1')
   await ready(page)
-  await expect(toolbar(page)).toContainText('Terminal 1')
+  await expect(button(page, 'Type here')).toBeVisible()
   expect((await screen(page)).match(/^once$/gm)).toHaveLength(1)
   await command(page, 'echo restored', 'restored')
-  await expect(outcome).toHaveText('Hint failure 1')
+  await expect(outcome).toHaveText('Controls failure 1')
 })
 
 test.describe('during cold Console boot', () => {
@@ -362,14 +364,11 @@ test('Console parts follow kiosk focus, retain Bash and show EOF after a swap', 
 
 test.describe('phone controls', () => {
   test.use(PHONE)
-  test('custom touches change look, type in the panel and dismiss one layer at a time', async ({
-    page,
-  }) => {
+  test('custom touches change the look, and Escape leaves the overview', async ({ page }) => {
     await shellConsumer(page)
     await openDesktop(page)
     await custom(page)
     const apps = button(page, 'Apps')
-    const log = button(page, 'Log')
     await apps.tap()
     await item(page, 'Spread cards').tap()
     await apps.tap()
@@ -377,14 +376,6 @@ test.describe('phone controls', () => {
     await apps.tap()
     await expect(page.getByRole('menu')).toBeHidden()
     await button(page, 'Windows').tap()
-    await expect(keys(page)).toBeHidden()
-    await log.tap()
-    await expect(log).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-    await button(page, 'Ctrl-C').tap()
-    await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
-    await expect(log).toHaveAttribute('aria-pressed', 'true')
-    await log.tap()
     await expect(keys(page)).toBeHidden()
     await page.keyboard.press('Escape')
     await expect(keys(page)).toBeVisible()

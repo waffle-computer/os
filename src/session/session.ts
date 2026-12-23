@@ -39,11 +39,7 @@ import {
   type ClosingSave,
   type Update,
 } from './guest-shutdown'
-import {
-  type CheckpointResult,
-  type HostCommandDelegate,
-  type StatusSnapshot,
-} from './host-commands'
+import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
 import { FailedLoad, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
@@ -105,8 +101,8 @@ import {
   type ExtraTerminalCallbacks,
   type ManagedTerminalPort,
   type ShellFailure,
-} from './local-terminals'
-import type { FirstShellPort } from './first-shell'
+} from './terminals/local-terminals'
+import type { FirstShellPort } from './terminals/first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
@@ -114,8 +110,12 @@ import type { WaylandRuntimePort } from './wayland'
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
-export type { ExtraTerminalCallbacks, ManagedTerminalPort, ShellFailure } from './local-terminals'
-export type { FirstShellPort } from './first-shell'
+export type {
+  ExtraTerminalCallbacks,
+  ManagedTerminalPort,
+  ShellFailure,
+} from './terminals/local-terminals'
+export type { FirstShellPort } from './terminals/first-shell'
 
 function ignore(): void {}
 
@@ -830,25 +830,6 @@ export class Session {
     return pending
   }
 
-  private createCommandDelegate(): HostCommandDelegate {
-    const { attempt, waiting } = this
-    const confirmation = (signal: AbortSignal) => AbortSignal.any([signal, waiting.signal])
-    return {
-      status: () => this.status(),
-      listPrograms: () => this.listPrograms(),
-      installProgram: (name, signal) => this.installProgram(name, signal),
-      cleanImages: (confirm, signal) => this.cleanImages(confirm, signal),
-      checkpoint: () => this.checkpoint(),
-      confirmReset: (signal) =>
-        this.confirmations?.confirmReset(confirmation(signal)) ?? Promise.resolve(false),
-      confirmClean: (paths, signal) =>
-        this.confirmations?.confirmClean(paths, confirmation(signal)) ?? Promise.resolve(false),
-      triggerReset: () => {
-        if (this.attempt === attempt && !waiting.signal.aborted) void this.resetHome()
-      },
-    }
-  }
-
   private async boot(
     attempt: Attempt,
     plan: BootPlan,
@@ -929,7 +910,7 @@ export class Session {
       const bound: { terminals?: LocalTerminals } = {}
       const hostControl = await this.services.bindHostControl(
         runtime,
-        this.createCommandDelegate(),
+        commandDelegate(this, this.waiting.signal, () => this.attempt === attempt),
         (event) => bound.terminals?.lifecycle(event),
         () => bound.terminals?.disconnected(),
         signal,
@@ -962,7 +943,7 @@ export class Session {
       bound.terminals = terminals
       const title = this.firstWindowTitle
       const firstShell = await terminals.attachConsole(
-        title === undefined ? this.primaryIo : this.printingConsole(),
+        this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
         title === undefined ? undefined : { title, processes: runtime.filesystem },
       )
@@ -1003,13 +984,6 @@ export class Session {
       await this.bootFailed(error, attempt, plan)
       return undefined
     }
-  }
-
-  /** One boot's console in Desktop mode. A window can take it over without holding the next one. */
-  private printingConsole(): TerminalIo {
-    const io = new TerminalIo(undefined, this.startup)
-    io.output = (bytes) => this.primaryIo.output?.(bytes)
-    return io
   }
 
   private async prepareOfflineReset(

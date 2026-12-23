@@ -1,4 +1,4 @@
-import type { OutputSink } from './terminal-io'
+import type { OutputSink } from '../terminal-io'
 
 /**
  * Keeps a terminal's output until a window shows it. The terminal waits meanwhile, so nothing is

@@ -11,7 +11,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
-import { aroundOpens, BOOT_PACKAGE } from './early'
+import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
@@ -25,6 +25,7 @@ import {
   shellUrl,
   test,
   waitForReboot,
+  WorkspaceProfile,
 } from './workspace'
 
 const WELCOME = 'Waffle OS (wasm32-wasi)'
@@ -68,27 +69,29 @@ async function loginShells(page: Page): Promise<readonly string[]> {
 }
 
 /** The page answers init after init stopped waiting, so init runs its shell on `/dev/console`. */
-async function answerInitLate(page: Page) {
-  await page.addInitScript((wait) => {
-    let answered = false
-    JSON.stringify = new Proxy(JSON.stringify, {
-      apply(stringify, target, args) {
-        const value: unknown = args[0]
-        const answer = typeof value === 'object' && value && 'ok' in value && 'console' in value
-        if (answer && !answered) {
-          answered = true
-          const end = performance.now() + wait
-          while (performance.now() < end);
-        }
-        return Reflect.apply(stringify, target, args) as string
-      },
-    })
-  }, LATE_ANSWER_MS)
-}
-
 async function openWithoutInit(page: Page) {
-  await answerInitLate(page)
-  await openDesktop(page)
+  const wasm = await openWithoutTerminal(page)
+  await loaded(page)
+  const session = await current(page)
+  await session.evaluate((s, wait) => {
+    interface Control {
+      setBootContext(context: unknown): void
+    }
+    const services = Reflect.get(s, 'services') as {
+      bindHostControl(...args: unknown[]): Promise<Control>
+    }
+    const bind = services.bindHostControl.bind(services)
+    services.bindHostControl = async (...args) => {
+      services.bindHostControl = bind
+      const control = await bind(...args)
+      const answer = control.setBootContext.bind(control)
+      control.setBootContext = (context) => void setTimeout(() => answer(context), wait)
+      return control
+    }
+  }, LATE_ANSWER_MS)
+  wasm.release()
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
+  await ready(page)
 }
 
 async function launch(page: Page, item: string) {
@@ -146,11 +149,12 @@ async function gatePrompt(page: Page) {
   }
 }
 
+/** Bash looks up its terminal's size after each command. */
 async function expectGuestSize(page: Page) {
-  const { stdout } = await runShellCapture(page, 'stty size </dev/tty')
+  const { stdout } = await runShellCapture(page, 'echo $LINES')
   const desktop = await loadDesktopModule(page)
   const rows = await desktop.evaluate((d) => d.visibleLines().length)
-  expect(Number(stdout.split(' ')[0])).toBe(rows)
+  expect(Number(stdout)).toBe(rows)
 }
 
 test('a window that changes size before the first prompt leaves one clean line', async ({
@@ -163,31 +167,6 @@ test('a window that changes size before the first prompt leaves one clean line',
   await ready(page)
   expect((await screen(page)).match(PROMPT)).toHaveLength(1)
   await command(page, 'echo sized', 'sized')
-  await expectGuestSize(page)
-})
-
-test('a prompt that is there before the view comes out whole at the size of the view', async ({
-  page,
-}) => {
-  const boot = await holdAsset(page, BOOT_PACKAGE)
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
-  await waitForAsset(page, boot)
-  const around = await aroundOpens(await current(page))
-  const gate = await around.evaluateHandle((wrap) => {
-    const view = Promise.withResolvers<void>()
-    wrap(async (open, ...args) => {
-      await view.promise
-      return open(...args)
-    })
-    return view
-  })
-  boot.release()
-  await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
-  await expect.poll(() => loginShells(page)).toHaveLength(1)
-  await expect(status(page)).toHaveText('Starting shell…')
-  await gate.evaluate((view) => view.resolve())
-  await ready(page)
-  await expectOneShell(page)
   await expectGuestSize(page)
 })
 
@@ -213,22 +192,6 @@ for (const when of ['before its shell prompts', 'as soon as it is there']) {
     await command(page, 'echo works', 'works')
   })
 }
-
-test('a boot that fails before a window shows its messages, the reason and Retry', async ({
-  page,
-}) => {
-  await page.route(BOOT_PACKAGE, (route) => route.fulfill({ status: 503 }))
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
-  const retry = page.getByRole('alertdialog').getByRole('button', { name: 'Retry', exact: true })
-  await expect(retry).toBeVisible({ timeout: 120_000 })
-  await expect(terminals(page)).toHaveCount(0)
-  await expect(log(page)).toBeVisible()
-  expect(await phase(page)).toBe(Phase.Failed)
-  await page.unroute(BOOT_PACKAGE)
-  await retry.click()
-  await ready(page)
-  await expectOneShell(page)
-})
 
 test('a kernel panic closes the windows and shows the messages, the reason and Reboot', async ({
   page,
@@ -257,14 +220,11 @@ test('the text on the stage reads like a terminal, can be copied and is not anno
   page,
 }) => {
   await openDesktop(page)
-  const font = await windowFrame(page, FIRST_TERMINAL)
-    .locator('.ghostty-webgpu')
-    .evaluate((el) => getComputedStyle(el).fontFamily)
   await submit(page, 'poweroff')
   await expect(confirmBar(page, RecoveryBanner.Halted)).toBeVisible({ timeout: 30_000 })
   const text = log(page)
   await expect(text).toContainText('waffle init: kernel')
-  expect(await text.evaluate((el) => getComputedStyle(el).fontFamily)).toBe(font)
+  await expect(text).toHaveCSS('font-family', /^"JetBrains Mono/)
   await expect(text.locator('xpath=ancestor-or-self::*[@aria-live or @role="log"]')).toHaveCount(0)
 
   // Too little room for all of it: the newest line stays in view.
@@ -299,6 +259,51 @@ test('an error of the page shows in the bar while the windows cover the stage', 
   await expect(confirmBar(page, NOTICE)).toContainText('Too many terminals')
   await expect(page.locator('#console')).toBeHidden()
   await command(page, 'echo typing', 'typing')
+})
+
+test.describe('during cold boot', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
+
+  test('a prompt that is there before the view comes out whole at the size of the view', async ({
+    page,
+  }) => {
+    const boot = await holdAsset(page, BOOT_PACKAGE)
+    await navigate(page, shellUrl('/', ShellMode.Desktop))
+    await waitForAsset(page, boot)
+    const around = await aroundOpens(await current(page))
+    const gate = await around.evaluateHandle((wrap) => {
+      const view = Promise.withResolvers<void>()
+      wrap(async (open, ...args) => {
+        await view.promise
+        return open(...args)
+      })
+      return view
+    })
+    boot.release()
+    await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
+    await expect.poll(() => loginShells(page)).toHaveLength(1)
+    await expect(status(page)).toHaveText('Starting shell…')
+    await gate.evaluate((view) => view.resolve())
+    await ready(page)
+    await expectOneShell(page)
+    await expectGuestSize(page)
+  })
+
+  test('a boot that fails before a window shows its messages, the reason and Retry', async ({
+    page,
+  }) => {
+    await page.route(BOOT_PACKAGE, (route) => route.fulfill({ status: 503 }))
+    await navigate(page, shellUrl('/', ShellMode.Desktop))
+    const retry = page.getByRole('alertdialog').getByRole('button', { name: 'Retry', exact: true })
+    await expect(retry).toBeVisible({ timeout: 120_000 })
+    await expect(terminals(page)).toHaveCount(0)
+    await expect(log(page)).toBeVisible()
+    expect(await phase(page)).toBe(Phase.Failed)
+    await page.unroute(BOOT_PACKAGE)
+    await retry.click()
+    await ready(page)
+    await expectOneShell(page)
+  })
 })
 
 test.describe('init gave up on the page', () => {

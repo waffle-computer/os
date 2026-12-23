@@ -141,7 +141,7 @@ test('a throwing prompt setup releases the page for one working Enter retry', as
   await page.keyboard.press('Enter')
   await ready(page)
   await expect(panic).toBeHidden()
-  await expect(page.locator('#terminal textarea')).toHaveCount(1)
+  await expect(page.locator('#terminal > .wos-system-log')).toHaveCount(1)
   await expect(page.locator('#keys[data-wos-touch]')).toHaveCount(1)
   await expect(page.locator('#keys button')).toHaveCount(0)
   await expect(page.locator('.wos-wm')).toHaveCount(1)

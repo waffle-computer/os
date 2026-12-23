@@ -5,8 +5,8 @@ import type {
   ManagedTerminalPort,
   TrackedTerminal,
 } from './local-terminals'
-import { ShellReadiness } from './shell-startup'
-import type { TerminalGeometry } from './terminal-io'
+import { ShellReadiness } from '../shell-startup'
+import type { TerminalGeometry } from '../terminal-io'
 
 /** What `LocalTerminals` does to a terminal for `FirstShell`. */
 interface Terminals {

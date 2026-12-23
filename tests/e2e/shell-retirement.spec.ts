@@ -71,6 +71,7 @@ test('a late terminal refusal leaves the outside editor in control', async ({ pa
   await next.click()
   await terminals.open(1)
   await ready(page)
+  await windowFrame(page, 'terminal-3').locator('.wos-win-title').click()
   await command(page, 'echo deliberate', 'deliberate')
 })
 

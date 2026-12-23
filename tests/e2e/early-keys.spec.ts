@@ -3,7 +3,7 @@ import { WM_CATALOGUE } from '../../src/wm'
 import { ctrlLetters } from '../ctrl-letters'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
-import { BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
+import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
 import { holdAsset } from './held-asset'
 import { current, loaded, test, WorkspaceProfile } from './workspace'
 
@@ -204,11 +204,10 @@ async function typeAll(page: Page) {
  * is dropped too, so nothing changes how the terminal encodes keys.
  */
 async function recordTerminal(page: Page) {
-  const session = await current(page)
-  const record = await session.evaluateHandle((s) => {
+  const around = await aroundOpens(await current(page))
+  const record = await around.evaluateHandle((wrap) => {
     const record = { sent: '' }
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (geometry, callbacks) => {
+    wrap(async (open, geometry, callbacks) => {
       const port = await open(geometry, { ...callbacks, output: () => {} })
       const decoder = new TextDecoder()
       const send = (bytes: Uint8Array) => {
@@ -217,7 +216,7 @@ async function recordTerminal(page: Page) {
       }
       if (port) Object.assign(port.io, { send })
       return port
-    }
+    })
     return record
   })
   /** What was sent up to `END`, and forgets it. */

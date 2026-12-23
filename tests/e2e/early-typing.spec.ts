@@ -500,7 +500,7 @@ test.describe('during cold Terminal 1 startup', () => {
 
     await page.keyboard.press('Alt+Shift+Enter')
     await terminals.refuse(1)
-    await expect(confirmBar(page, NOTICE)).toContainText('Terminal 1 could not open.')
+    await expect(confirmBar(page, NOTICE)).toContainText('Terminal 2 could not open.')
     await expect(hint).toBeVisible()
     await expect(page.locator('#console')).toBeHidden()
 

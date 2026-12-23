@@ -1,6 +1,6 @@
 import { BootOutcomeKind, type RootedFilesystem } from '@waffle-os/runtime'
 import { afterEach, expect, test } from 'bun:test'
-import { consoleShellEnded, type ProcessFiles } from '../../src/session/console-shell'
+import { consoleShellEnded, type ProcessFiles } from '../../src/session/terminals/console-shell'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'

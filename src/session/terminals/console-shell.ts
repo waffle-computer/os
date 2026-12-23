@@ -1,5 +1,5 @@
 import type { Runtime } from '@waffle-os/runtime'
-import { decode, names, ROOT_OPTIONS } from './disk'
+import { decode, names, ROOT_OPTIONS } from '../disk'
 
 const PROC = '/proc'
 const INIT_PID = 1

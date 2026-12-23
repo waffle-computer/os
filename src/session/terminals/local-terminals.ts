@@ -1,13 +1,13 @@
 import type { BootedSystem, RuntimeFileError } from '@waffle-os/runtime'
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
-import { notifySafely } from './announcer'
-import type { Attempt } from './attempt'
+import { notifySafely } from '../announcer'
+import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort, type FirstWindow } from './first-shell'
-import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from './host-control'
-import type { ShellSignal, StartupOptions } from './shell-startup'
-import { describe } from './storage'
+import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
+import type { ShellSignal, StartupOptions } from '../shell-startup'
+import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
-import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from './terminal-io'
+import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from '../terminal-io'
 import { TerminalShares, type LocalTerminal } from './terminal-shares'
 
 const CONSOLE_TTY = '/dev/console'
@@ -110,11 +110,12 @@ export class LocalTerminals {
   }
 
   /**
-   * Attaches the console, and tells init where its login shell goes: there, or to the terminal of
-   * `window`. Returns the signal of that shell.
+   * Attaches the console, and tells init where its login shell goes: to `primary`, or to the
+   * terminal of `window`. Then the console prints to `primary`'s output and is one boot's only, so
+   * that the window can take it over without holding the next one. Returns that shell's signal.
    */
   async attachConsole(
-    io: TerminalIo,
+    primary: TerminalIo,
     current: () => boolean,
     window?: FirstWindow,
   ): Promise<Pick<ShellSignal, 'ready'>> {
@@ -128,6 +129,8 @@ export class LocalTerminals {
       throw new Error('Session ended before console attachment.')
     }
     const { generation } = consoleReady
+    const io = window ? new TerminalIo(undefined, this.startup) : primary
+    if (window) io.output = (bytes) => primary.output?.(bytes)
     const console: TrackedTerminal = {
       key: terminalKey(CONSOLE_TTY, generation),
       tty: CONSOLE_TTY,

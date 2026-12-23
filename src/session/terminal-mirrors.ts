@@ -5,7 +5,7 @@ import {
   type RuntimeView,
 } from '@waffle-os/runtime/workspaces'
 import type { PresenceMembership } from './presence-membership'
-import type { ManagedTerminalPort } from './local-terminals'
+import type { ManagedTerminalPort } from './terminals/local-terminals'
 import type { ShellSignal } from './shell-startup'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 

@@ -20,7 +20,7 @@ test('a rejected title height leaves a clean page for a valid retry', async ({ p
   await ready(page)
   await expect(page.locator('#keys[data-wos-touch]')).toHaveCount(1)
   await expect(page.locator('#keys button')).toHaveCount(0)
-  await expect(page.locator('#terminal textarea')).toHaveCount(1)
+  await expect(page.locator('#terminal > .wos-system-log')).toHaveCount(1)
   const frame = windowFrame(page, FIRST_TERMINAL)
   await expect(frame.locator('.wos-win-bar')).toHaveCSS('height', '44px')
   await expect(frame.locator('textarea')).toBeFocused()
