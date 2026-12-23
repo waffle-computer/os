@@ -6,7 +6,11 @@ import { Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { PreparedTerminal, View } from '../../src/terminal/terminal'
-import { prepareControlledFakeTerminal } from './fixtures/desktop'
+import {
+  fakePrepared,
+  prepareControlledFakeTerminal,
+  setFakeTerminalPreparer,
+} from './fixtures/desktop'
 import { bindTyping } from '../../src/terminal/typing'
 import { EarlyInput } from '../../src/ui/early-input'
 import { DesktopOutputs } from '../../src/ui/shell/outputs'
@@ -46,6 +50,7 @@ await mock.module('../../src/terminal/terminal', () => ({
   // The module stays replaced for the test files after this one.
   prepareTerminal: prepareControlledFakeTerminal,
 }))
+afterEach(() => setFakeTerminalPreparer())
 const { consoleFailed, Terminals, openConsole } = await import('../../src/ui/terminals')
 
 /** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
@@ -429,18 +434,50 @@ test('a first window whose view fails says so and ends its shell', async () => {
   expect(open).toEqual([])
 })
 
-test('only the next window takes the terminal made ahead', async () => {
-  const { terminals } = boot()
-  const prepared = { terminal: { dispose: mock(() => {}) } } as unknown as PreparedTerminal
-  terminals.prepare(prepared)
+/** Notes the mounts of the terminals made ahead, and which of those are disposed. */
+function madeAhead() {
+  const mounts: HTMLElement[] = []
+  const disposed: HTMLElement[] = []
+  setFakeTerminalPreparer(async (mount) => {
+    mounts.push(mount)
+    return fakePrepared(mount, () => disposed.push(mount))
+  })
+  return { mounts, disposed }
+}
+
+test('only the next window takes the terminal made ahead, with its mount', async () => {
+  const { terminals, wm } = boot()
+  const { mounts, disposed } = madeAhead()
+  await terminals.prepare()
+  const [mount] = mounts
+  expect(mount!.inert).toBe(true)
+  expect(mount!.dataset.terminalId).toBeUndefined()
   openTerminal.mockClear()
   void terminals.openFirst()
   void terminals.open()
   await settled()
-  expect(openTerminal.mock.calls.map(([, port]) => port.prepared)).toEqual([prepared, undefined])
-  terminals.prepare(prepared)
+  const taken = openTerminal.mock.calls.map(([, port]) => port.prepared?.mount)
+  expect(taken).toEqual([mount, undefined])
+  expect(wm.views.mountOf('terminal-1')).toBe(mount)
+  expect(mount!.className).toBe('wos-terminal-mount')
+  expect(mount!.inert).toBe(false)
+  expect(disposed).toEqual([])
+})
+
+test('a terminal made ahead goes with its window or the page', async () => {
+  const { terminals, session } = boot()
+  const { mounts, disposed } = madeAhead()
+  await terminals.prepare()
+  session.terminalOpenError = 'No connection'
+  await terminals.open()
+  expect(disposed).toEqual([mounts[0]!])
+
+  await terminals.prepare()
+  const late = terminals.prepare()
   terminals.dispose()
-  expect(prepared.terminal.dispose).toHaveBeenCalledTimes(1)
+  await late
+  expect(disposed).toEqual(mounts)
+  expect(mounts.map((mount) => mount.isConnected)).toEqual([false, false, false])
 })
 
 test('Terminal 1 takes what was typed before it, ahead of the rest', async () => {

@@ -12,10 +12,21 @@ import { ShellReadiness, type ShellSignal } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe, sentences } from '../session/storage'
 import { WasiErrno } from '../session/terminal-io'
-import type { TerminalStyles } from '../terminal/appearance'
-import { openTerminal, type PreparedTerminal, type View } from '../terminal/terminal'
+import { TerminalStyles } from '../terminal/appearance'
+import {
+  openTerminal,
+  prepareTerminal,
+  type PreparedTerminal,
+  type View,
+} from '../terminal/terminal'
 import { MAIN_OUTPUT } from '../wm'
-import { terminalMount, TerminalTransfers, type TerminalClient } from './terminal-transfer'
+import {
+  adoptMount,
+  stage,
+  terminalMount,
+  TerminalTransfers,
+  type TerminalClient,
+} from './terminal-transfer'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
@@ -68,6 +79,8 @@ interface TerminalWindow extends TerminalClient {
   readonly offer?: MirroredTerminalOffer
   /** The boot's first shell, which init starts for this window. */
   readonly first?: FirstShellPort
+  /** Its terminal, if that was made ahead and has no view yet. */
+  prepared?: PreparedTerminal
   port?: Pick<ManagedTerminalPort, 'io' | 'close'>
   reply?: InputSink
   readonly bootId: number | undefined
@@ -218,8 +231,9 @@ export class Terminals {
   #first: EarlyInput | undefined
   /** Takes the keyboard on Desktop mode's stage until the first window does. */
   #stage: EarlyField | undefined
-  /** Desktop mode's next terminal, made ahead of its window. */
+  /** The next terminal of this document, made ahead of its window. */
   #prepared: PreparedTerminal | undefined
+  #closed = false
   /** The console's shell exited this boot. */
   #consoleEnded = false
   #shell: ShellReadiness = ShellReadiness.Starting
@@ -561,9 +575,20 @@ export class Terminals {
     target?.focus()
   }
 
-  /** The next window to open takes `prepared`. */
-  prepare(prepared: PreparedTerminal): void {
-    this.#prepared = prepared
+  /**
+   * Makes a terminal out of sight for the next window. A shell starts with the size of its window's
+   * terminal, and setting up the graphics for the first one takes a while.
+   */
+  async prepare(signal?: AbortSignal): Promise<void> {
+    const { styles = new TerminalStyles(), wm } = this.#options
+    const mount = stage(wm.outputs.main)
+    try {
+      this.#prepared = await prepareTerminal(mount, styles, signal)
+    } catch (error) {
+      mount.remove()
+      throw error
+    }
+    if (this.#closed) discard(this.#takePrepared())
   }
 
   #takePrepared(): PreparedTerminal | undefined {
@@ -669,11 +694,13 @@ export class Terminals {
     focus: boolean,
   ): TerminalWindow {
     const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
-    const mount = terminalMount(doc, id)
+    const prepared = doc === this.#options.document ? this.#takePrepared() : undefined
+    const mount = prepared ? adoptMount(prepared.mount, id) : terminalMount(doc, id)
     const term: TerminalWindow = {
       ...source,
       id,
       mount,
+      prepared,
       field: undefined,
       view: undefined,
       bootId: this.#bootId,
@@ -704,9 +731,11 @@ export class Terminals {
     // Init has already opened the first terminal, so it needs no connection to init any more.
     if (!term.offer && !term.first && session.terminalOpenError)
       return this.#refused(term, session.terminalOpenError)
+    const { prepared } = term
+    term.prepared = undefined
     const view = await openTerminal(term.mount, {
       styles: this.#options.styles,
-      prepared: this.#takePrepared(),
+      prepared,
       inputEnabled: () => this.#admitted() && (term.offer ? this.#mirrorInput(term) : current()),
       acceptsEdit: () => this.#acceptsEdit(term),
       resize: (cols, rows) => {
@@ -830,7 +859,8 @@ export class Terminals {
   dispose(): void {
     this.forgetFirst()
     this.disposeWindows()
-    this.#takePrepared()?.terminal.dispose()
+    this.#closed = true
+    discard(this.#takePrepared())
     this.console?.dispose()
   }
 
@@ -867,8 +897,14 @@ export class Terminals {
 
   #dispose(term: TerminalWindow): void {
     term.view?.dispose()
+    term.prepared?.terminal.dispose()
     term.mount.remove()
   }
+}
+
+function discard(prepared: PreparedTerminal | undefined): void {
+  prepared?.terminal.dispose()
+  prepared?.mount.remove()
 }
 
 function geometryOf(view: View): { readonly cols: number; readonly rows: number } {

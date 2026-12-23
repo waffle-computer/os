@@ -706,11 +706,12 @@ function startDesktop(load: (session: Session) => Promise<Session>) {
   const events: string[] = []
   const page = desktopPage()
   const session = createTrackedSession(events)
-  const terminal = Promise.withResolvers<ReturnType<typeof fakePrepared>>()
+  /** Settles with what notes that the terminal is disposed. */
+  const terminal = Promise.withResolvers<() => void>()
   const signals: (AbortSignal | undefined)[] = []
-  setFakeTerminalPreparer((signal) => {
+  setFakeTerminalPreparer(async (mount, signal) => {
     signals.push(signal)
-    return terminal.promise
+    return fakePrepared(mount, await terminal.promise)
   })
   const loadSpy = spySessionLoad(() => load(session))
   const host = createShellHost({ roots: page.roots, mode: ShellMode.Desktop })
@@ -725,7 +726,7 @@ function startDesktop(load: (session: Session) => Promise<Session>) {
     host,
     starting,
     async cleanup() {
-      terminal.resolve(fakePrepared())
+      terminal.resolve(() => {})
       await host.shutdown()
       loadSpy.mockRestore()
       setFakeTerminalPreparer()
@@ -745,7 +746,7 @@ test('Desktop shows its bar and the system messages before any terminal file is 
       expect(bar).not.toBeNull()
       expect(host.controller().visibleLines()).toEqual([''])
       expect(ctx.events).toEqual([])
-      terminal.resolve(fakePrepared())
+      terminal.resolve(() => {})
       await ctx.starting
       expect(ctx.events).toEqual(['open'])
       expect(session.firstWindowTitle).toBe('Terminal 1')
@@ -788,11 +789,13 @@ test('a Desktop closed while its terminal is made leaves nothing behind', async 
     try {
       await Bun.sleep(0)
       const closing = ctx.host.shutdown()
-      ctx.terminal.resolve(fakePrepared(() => disposed++))
+      ctx.terminal.resolve(() => disposed++)
       await Promise.all([closing, ctx.starting])
       expect(disposed).toBe(1)
       expect(ctx.events).toEqual([])
       expect(ctx.page.roots.terminal.children).toHaveLength(0)
+      const main = ctx.page.roots.main as unknown as FakeElement
+      expect(main.findFirst((el) => el.className.includes('wos-terminal-mount'))).toBeNull()
     } finally {
       await ctx.cleanup()
     }

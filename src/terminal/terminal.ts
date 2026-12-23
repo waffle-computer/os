@@ -12,7 +12,7 @@ const READY = 'ready'
 
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
-  /** Without it, a new terminal is made. */
+  /** A terminal that is already in the container. Without it, a new one is made. */
   readonly prepared?: PreparedTerminal
   /** Ends the downloads for a new terminal. */
   readonly signal?: AbortSignal
@@ -87,14 +87,16 @@ function sharedEmulator(signal?: AbortSignal): Promise<GhosttyRuntime> {
   return emulator
 }
 
-/** A terminal that is not on the page yet. Whoever has it either opens or disposes it. */
+/** A terminal that draws in `mount` and belongs to nothing yet. */
 export interface PreparedTerminal {
+  readonly mount: HTMLElement
   readonly terminal: Terminal
   readonly appearance: ResolvedTerminalAppearance
 }
 
-/** Downloads what every terminal needs and makes one, ahead of its window. */
+/** Downloads what every terminal needs, and sets one up to draw in `mount`. */
 export async function prepareTerminal(
+  mount: HTMLElement,
   styles: TerminalStyles,
   signal?: AbortSignal,
 ): Promise<PreparedTerminal> {
@@ -106,17 +108,34 @@ export async function prepareTerminal(
     clipboardWrite: () => DENY,
     runtime: { kind: 'borrowed', runtime: sharedEmulator(signal) },
   })
-  return { terminal, appearance }
+  try {
+    terminal.setAccessibleLabel('Waffle OS terminal')
+    await terminal.open(mount)
+  } catch (error) {
+    terminal.dispose()
+    throw error
+  }
+  return { mount, terminal, appearance }
+}
+
+/** Until a terminal that moved has the size of its new place. A hidden page lays nothing out. */
+function resized({ ownerDocument: doc }: HTMLElement): Promise<void> | void {
+  const page = doc.defaultView
+  if (!page || doc.hidden) return
+  const { promise, resolve } = Promise.withResolvers<void>()
+  // The terminal follows its size between this frame's callbacks and the next task.
+  page.requestAnimationFrame(() => setTimeout(resolve))
+  return promise
 }
 
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
   const styles = callbacks.styles ?? new TerminalStyles()
+  const { prepared } = callbacks
+  if (prepared) await resized(container)
   const { terminal, appearance } =
-    callbacks.prepared ?? (await prepareTerminal(styles, callbacks.signal))
+    prepared ?? (await prepareTerminal(container, styles, callbacks.signal))
   let unbind: (() => void) | undefined
   try {
-    terminal.setAccessibleLabel('Waffle OS terminal')
-    await terminal.open(container)
     unbind = styles.bind(terminal, appearance)
     return connect(terminal, callbacks, container, unbind)
   } catch (error) {

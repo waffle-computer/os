@@ -61,16 +61,20 @@ export async function openFakeTerminal(
 }
 
 /** A terminal made ahead of its window. It counts as disposed if no window ever took it. */
-export function fakePrepared(disposed = () => {}): PreparedTerminal {
-  return { terminal: { dispose: disposed } } as unknown as PreparedTerminal
+export function fakePrepared(mount: HTMLElement, disposed = () => {}): PreparedTerminal {
+  return { mount, terminal: { dispose: disposed } } as unknown as PreparedTerminal
 }
 
-type TerminalPreparer = (signal?: AbortSignal) => Promise<PreparedTerminal>
-const prepare: TerminalPreparer = () => Promise.resolve(fakePrepared())
+type TerminalPreparer = (mount: HTMLElement, signal?: AbortSignal) => Promise<PreparedTerminal>
+const prepare: TerminalPreparer = (mount) => Promise.resolve(fakePrepared(mount))
 let fakeTerminalPreparer = prepare
 
-export function prepareControlledFakeTerminal(_styles: unknown, signal?: AbortSignal) {
-  return fakeTerminalPreparer(signal)
+export function prepareControlledFakeTerminal(
+  mount: HTMLElement,
+  _styles: unknown,
+  signal?: AbortSignal,
+) {
+  return fakeTerminalPreparer(mount, signal)
 }
 
 export function setFakeTerminalPreparer(preparer: TerminalPreparer = prepare): void {

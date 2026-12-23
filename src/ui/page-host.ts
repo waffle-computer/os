@@ -8,7 +8,7 @@ import type { ShellReadiness } from '../session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
 import { describe } from '../session/storage'
 import { TerminalStyles, type TerminalAppearance } from '../terminal/appearance'
-import { prepareTerminal, type View } from '../terminal/terminal'
+import type { View } from '../terminal/terminal'
 import {
   LayerKind,
   ShellMode,
@@ -381,16 +381,13 @@ class PageHost implements ShellWmCallbacks, ShellHost {
    * made meanwhile: without its files the page can't go on.
    */
   async #openDesktop(): Promise<void> {
-    const styles = this.#terminalStyles
-    const log = new SystemLog(this.options.roots.terminal, styles, () => this.#restoreIfFree())
+    const { terminal } = this.options.roots
+    const log = new SystemLog(terminal, this.#terminalStyles, () => this.#restoreIfFree())
     this.#present(log)
     this.#terminals.awaitFirst()
     this.#restoreIfFree()
     const { signal } = this.#consoleLoad
-    const load = () => prepareTerminal(styles, signal)
-    const prepared = await requiredLoad(PageLoad.Console, load, signal)
-    if (this.#closing) prepared.terminal.dispose()
-    else this.#terminals.prepare(prepared)
+    await requiredLoad(PageLoad.Console, () => this.#terminals.prepare(signal), signal)
   }
 
   async #openConsole(): Promise<void> {
