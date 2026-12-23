@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
+import { NOTICE } from '../../src/ui/recovery'
 import {
   closeWaylandWindow,
   command,
@@ -10,7 +11,7 @@ import {
 } from './console'
 import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
-import { test } from './workspace'
+import { confirmBar, test } from './workspace'
 
 const RUNTIME_HOST_CHUNK = /\/assets\/runtime-host-[\w-]{8}\.js$/
 const STATIONARY_CHUNK = /\/assets\/host-crossing-[\w-]{8}\.js$/
@@ -89,22 +90,18 @@ test('failed compositor worker download disconnects waiting and subsequent Wayla
 }) => {
   await context.route(COMPOSITOR_WORKER_CHUNK, (route) => route.abort('failed'))
   const requests = trackRequests(page)
-  const desktop = await openDesktop(page)
+  await openDesktop(page)
 
   const guestWasm = await buildWaylandShmGuestWasm()
   await installBinary(page, '/home/user/wl-shm', guestWasm)
 
   // First guest triggers lazy activation, worker fetch aborts before Ready, and guest exits cleanly.
   await submit(page, './wl-shm; echo FIRST_DONE')
-  await expect.poll(() => screen(page)).toContain('Compositor worker error')
+  await expect(confirmBar(page, NOTICE)).toContainText('Compositor worker error')
   expect(requests.fetched(RUNTIME_HOST_CHUNK)).toBe(true)
   expect(requests.fetched(COMPOSITOR_WORKER_CHUNK)).toBe(true)
   await expectNoCompositorDom(page)
 
-  if (await desktop.evaluate((d) => d.desktopSnapshot().consoleOpen)) {
-    await page.getByRole('button', { name: 'Console', exact: true }).click()
-  }
-  await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().consoleInFront)).toBe(false)
   await expect.poll(() => screen(page)).toContain('FIRST_DONE\n~ $')
 
   // Subsequent guest connects after Wayland teardown and exits immediately instead of hanging.

@@ -3,14 +3,12 @@ import {
   DEFAULT_VIEWPORT,
   DismissReason,
   FormFactor,
-  LayerKind,
   LayoutConst,
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
   ShellMode,
   WmCommandKind,
-  type LayerEntry,
   type WmCommand,
 } from '../../../src/wm'
 import {
@@ -24,16 +22,6 @@ import {
 
 const SIZE = { width: 400, height: 300 }
 const OPEN_OVERVIEW: WmCommand = { kind: WmCommandKind.OpenLayer, layer: OVERVIEW_LAYER }
-const PANEL: LayerEntry = {
-  id: 'console-panel',
-  kind: LayerKind.ConsolePanel,
-  parentId: null,
-  connectionGen: null,
-  holdsFocus: true,
-  dismissOnEscape: true,
-  dismissOnOutside: true,
-}
-
 function phone(...windows: WmCommand[]): EngineHarness {
   const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
   h.engine.run(windows)
@@ -166,18 +154,13 @@ describe('Overview', () => {
 })
 
 describe('Touch keys', () => {
-  test('show while a terminal is in front or the console panel is open', () => {
+  test('show while a terminal is in front', () => {
     const h = phone(addTerminal('t1'))
     const keys = () => h.engine.frame.get().keysVisible
     expect(keys()).toBe(true)
     h.engine.run([addWayland('wl-1', SIZE)])
     expect(keys()).toBe(false)
-    h.engine.run([{ kind: WmCommandKind.OpenLayer, layer: PANEL }])
-    expect(keys()).toBe(true)
-    h.engine.run([
-      { kind: WmCommandKind.DismissLayer, id: PANEL.id, reason: DismissReason.Owner },
-      { kind: WmCommandKind.Focus, id: 't1' },
-    ])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 't1' }])
     expect(keys()).toBe(true)
   })
 

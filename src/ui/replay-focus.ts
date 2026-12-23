@@ -1,6 +1,6 @@
-/** A console can remain unfocused in Firefox just after its mount leaves inert. Only an
+/** A terminal can remain unfocused in Firefox just after its mount leaves inert. Only an
  * unclaimed document may give that same attachment one more chance at the next paint. */
-export function focusReplayedConsole(
+export function focusReplayed(
   mount: HTMLElement,
   binding: AbortSignal,
   mayRetry: () => boolean,

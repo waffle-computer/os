@@ -25,7 +25,7 @@ const DELETIONS: Readonly<Record<string, string>> = {
 /** More bytes than any key sends. */
 const KEY_SIZE = 16
 
-/** The view that opens in the field's place. */
+/** What takes over the typing: the view that opens in the field's place, or a window's own field. */
 export interface FieldSuccessor {
   focus(): void
   type(input: TypedInput): void
@@ -95,6 +95,18 @@ export class EarlyField {
     if (this.#enabled()) this.#field.focus({ preventScroll: true })
   }
 
+  /** Keeps `input` for the view, in order. */
+  type(input: TypedInput): void {
+    const interrupts = input.type === InputKind.Key && isInterruptKey(input.input)
+    if (!this.#typed.add(input, this.#sizeOf(input), interrupts)) this.#input.refused()
+  }
+
+  #sizeOf(input: TypedInput): number {
+    if (input.type === InputKind.Key) return KEY_SIZE
+    const text = 'data' in input ? input.data : input.text
+    return typeof text === 'string' ? this.#encoder.encode(text).length : text.length
+  }
+
   /** Release listeners in a disappearing window without blurring or removing its active field. */
   retireDocument(): void {
     this.#typing.dispose()
@@ -139,13 +151,13 @@ export class EarlyField {
     const input = keyInput(event)
     if (!input) return
     event.preventDefault()
-    this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
+    this.type({ type: InputKind.Key, input })
   }
 
   #press(code: string, control = false, text?: string): void {
     if (!this.#enabled()) return
     const input = stroke(code, control, text)
-    this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
+    this.type({ type: InputKind.Key, input })
   }
 
   #delete(event: InputEvent): void {
@@ -184,10 +196,6 @@ export class EarlyField {
   }
 
   #addText(type: typeof InputKind.Paste | typeof InputKind.Text, data: string): void {
-    this.#add({ type, data }, this.#encoder.encode(data).length, false)
-  }
-
-  #add(input: TypedInput, size: number, interrupts: boolean): void {
-    if (!this.#typed.add(input, size, interrupts)) this.#input.refused()
+    this.type({ type, data })
   }
 }

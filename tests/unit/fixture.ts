@@ -70,6 +70,7 @@ export interface MockBootedTerminalHandle {
   closed: boolean
   drained: boolean
   pushOutput(bytes: Uint8Array): void
+  failOutput(error: Error): void
 }
 
 export function createMockBootedTerminal(
@@ -89,6 +90,9 @@ export function createMockBootedTerminal(
     drained: false,
     pushOutput(bytes: Uint8Array) {
       void writer.write(bytes).catch(() => {})
+    },
+    failOutput(error: Error) {
+      void writer.abort(error).catch(() => {})
     },
     terminal: {
       ready: Promise.resolve({ slavePath, generation }),

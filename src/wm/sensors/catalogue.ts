@@ -18,7 +18,6 @@ export const WmShortcut = {
   CycleLayout: 'wm.cycle-layout',
   ToggleMaximize: 'wm.toggle-maximize',
   ToggleFullscreen: 'wm.toggle-fullscreen',
-  ToggleConsole: 'wm.toggle-console',
   /** The phone overview of app cards. */
   ToggleOverview: 'wm.toggle-overview',
 } as const
@@ -94,7 +93,7 @@ function placeIn(region: RegionValue): (id: string) => ArrangeCommand {
 /**
  * Window manager chords: explicit Alt+Shift on physical keys, so browser Ctrl/Meta shortcuts,
  * Alt+Arrow navigation and readline Alt bindings stay with the page and the terminal. Console
- * mode keeps focus stepping and close; it has no layouts, terminal windows or console panel.
+ * mode keeps focus stepping and close; it has no layouts or terminal windows.
  */
 export const SHORTCUT_ENTRIES: readonly CatalogueEntry[] = [
   {
@@ -109,7 +108,6 @@ export const SHORTCUT_ENTRIES: readonly CatalogueEntry[] = [
   desktop(WmShortcut.CycleLayout, 'Next Layout', 'Alt+Shift+[Space]'),
   desktop(WmShortcut.ToggleMaximize, 'Maximize', 'Alt+Shift+[KeyM]'),
   desktop(WmShortcut.ToggleFullscreen, 'Full Screen', 'Alt+Shift+[KeyF]'),
-  desktop(WmShortcut.ToggleConsole, 'Console', 'Alt+Shift+[KeyC]'),
   desktop(WmShortcut.ToggleOverview, 'App Overview', 'Alt+Shift+[KeyO]'),
 ]
 

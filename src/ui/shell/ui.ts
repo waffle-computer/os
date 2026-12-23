@@ -29,7 +29,7 @@ export interface ShellUiContext {
   fail(error: unknown): void
   readonly main: HTMLElement
   readonly stage: HTMLElement
-  /** Holds `/dev/console` in every placement. */
+  /** Holds what the system writes. Desktop mode hides it while terminals are on stage. */
   readonly console: HTMLElement
   /** The row of touch keys under the stage. */
   readonly touchKeys: HTMLElement
@@ -56,9 +56,6 @@ export interface ShellUi {
   stopped(): void
   /** The session status changed. */
   status(text: string): void
-  /** The console has something to say, or nothing else is left: it comes in front. */
-  errorShown(takeFocus?: boolean): void
-  toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */
   newTerminal(output?: string): void
   /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */
@@ -67,20 +64,16 @@ export interface ShellUi {
   layerDismissed(layer: LayerEntry): boolean
   /** No window has focus any more. */
   focusCleared(takeFocus: boolean): void
-  /** Whether `/dev/console` is what the user is looking at. */
+  /** Whether what the system writes is what the user is looking at. */
   consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
 }
 
-export const LOCAL_BOOT: ShellAvailability = {
-  live: true,
-  following: false,
-  consoleAvailable: true,
-}
+export const LOCAL_BOOT: ShellAvailability = { live: true, following: false }
 export const STOPPED: ShellAvailability = { ...LOCAL_BOOT, live: false }
 
 export function sharedTerminals(mirrors: MirrorSet | undefined): ShellAvailability {
-  return { live: Boolean(mirrors), following: true, consoleAvailable: Boolean(mirrors?.console) }
+  return { live: Boolean(mirrors), following: true }
 }
 
 export function initialAvailability(ctx: ShellUiContext): ShellAvailability {

@@ -10,7 +10,6 @@ const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
 export const TopBarAction = {
   Launcher: 'launcher',
   NewTerminal: 'new-terminal',
-  Console: 'console',
   ConfirmClipboard: 'confirm-clipboard',
   ExitFullscreen: 'exit-fullscreen',
   Layout: 'layout',
@@ -89,8 +88,8 @@ function moveMenu(doc: Document, destinations: readonly DesktopDestination[]) {
 
 /**
  * Desktop mode's 32 px top bar: the launcher, the focused window's title (or the session status
- * until a shell is ready), and quiet controls for terminals, the console and the layout. On a
- * phone it is the status bar: the launcher, an app pill that opens the overview, and the console.
+ * until a shell is ready), and quiet controls for terminals and the layout. On a phone it is the
+ * status bar: the launcher and an app pill that opens the overview.
  */
 export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal }) => {
   const doc = bar.ownerDocument
@@ -129,10 +128,6 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
   const newTerminal = button(doc, TopBarAction.NewTerminal, '+ Term', 'wos-top-new-term')
   newTerminal.title = withShortcut('New terminal', shortcuts.newTerminal)
 
-  const consoleButton = button(doc, TopBarAction.Console, 'Console', 'wos-top-console')
-  consoleButton.title = withShortcut('Console', shortcuts.toggleConsole)
-  consoleButton.setAttribute(ARIA_PRESSED, 'false')
-
   const layouts = doc.createElement('div')
   layouts.className = 'wos-top-layouts'
   layouts.setAttribute('role', 'group')
@@ -153,10 +148,9 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
     end.append(exitFullscreen, newTerminal, layouts)
     bar.append(name, title, end)
   } else {
-    end.append(exitFullscreen, copy, newTerminal, consoleButton, layouts)
+    end.append(exitFullscreen, copy, newTerminal, layouts)
     bar.append(launcher, title, app.pill, end)
     bind.toggleLauncher(launcher)
-    bind.toggleConsole(consoleButton)
     bind.toggleOverview(app.pill)
     bind.confirmClipboard(copy)
   }
@@ -169,9 +163,8 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
     update(current) {
       const old = previous
       previous = current
-      const { launcherOpen, panelOpen, focused, front, windowCount } = current
+      const { launcherOpen, focused, front, windowCount } = current
       if (old?.launcherOpen !== launcherOpen) toggle(launcher, ARIA_EXPANDED, launcherOpen)
-      if (old?.panelOpen !== panelOpen) toggle(consoleButton, ARIA_PRESSED, panelOpen)
       if (old?.layout !== current.layout)
         for (const [mode, btn] of buttons) toggle(btn, ARIA_PRESSED, mode === current.layout)
       if (copy.hidden === current.pendingClipboard) copy.hidden = !current.pendingClipboard

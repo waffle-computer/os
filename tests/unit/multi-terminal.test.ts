@@ -263,7 +263,12 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   initPeer.close()
   await Promise.all([exitedAEvent.promise, initPeer.closed])
   expect(exitedA).toBe(1)
-  expect(failures).toEqual([{ message: 'Init lifecycle channel disconnected.', startup: true }])
+  expect(failures).toEqual([
+    {
+      message: 'Init has lost its connection to the page. Reboot to open new terminals.',
+      startup: true,
+    },
+  ])
   expect(boots[0]!.extraHandles[0]!.drained).toBe(true)
   expect(boots[0]!.extraHandles[1]!.drained).toBe(true)
   expect(exitedB).toBe(0)

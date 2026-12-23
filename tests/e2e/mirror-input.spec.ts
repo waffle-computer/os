@@ -4,7 +4,7 @@ import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
-import { command, rendered, submit } from './console'
+import { command, rendered } from './console'
 import { openDesktop } from './desktop'
 import { softType } from './early'
 import { setVisibility, Visibility } from './visibility'
@@ -20,13 +20,6 @@ import {
 } from './workspace'
 
 test.describe.configure({ timeout: 120_000 })
-
-async function closeConsole(page: Page) {
-  await page.keyboard.press('Alt+Shift+C')
-  await submit(page, 'exit')
-  await expect(page.getByRole('status')).toHaveText('Shell ended')
-  await page.keyboard.press('Escape')
-}
 
 /** The last edit of the old composition can arrive after the browser has moved focus.
  * Let Chromium do the edit and report it as a final IME input, without a second start. */
@@ -102,7 +95,6 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
   }) => {
     test.skip(browserName !== 'chromium', 'Driving a native input method requires Chromium.')
     await open(page, '/', mode)
-    if (mode === ShellMode.Desktop) await closeConsole(page)
     await command(page, 'echo selected', 'selected')
     const other = await follower(page, shellUrl('/', mode))
     await mirrorReady(other)
@@ -151,7 +143,6 @@ test('closing the follower launcher returns the keyboard to the selected termina
   page,
 }) => {
   await openDesktop(page)
-  await closeConsole(page)
   const other = await follower(page, shellUrl('/', ShellMode.Desktop))
   await mirrorReady(other)
   const launcher = other.getByRole('button', { name: 'Waffle OS' })

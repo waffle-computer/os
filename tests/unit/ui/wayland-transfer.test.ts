@@ -60,7 +60,6 @@ function setupTransferEnv() {
       windowHeld: noop,
       newTerminal: noop,
       outputDrop: noop,
-      toggleConsole: noop,
       canTransfer: () => false,
       toggleOverview: () => false,
       keyboard: () => null,

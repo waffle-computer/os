@@ -4,7 +4,6 @@ import type { MirrorSet } from '../../session/session'
 import { WmCommandKind } from '../../wm'
 import { ShellReadiness } from '../../session/shell-startup'
 import { LiveConfirm } from '../recovery'
-import { ConsolePlacement } from './console-panel'
 import {
   initialAvailability,
   LOCAL_BOOT,
@@ -47,6 +46,7 @@ export class ConsoleUi implements ShellUi {
   #controls?: Controls<ConsoleModeModel>
   #readiness: ShellReadiness
   #availability: ShellAvailability
+  #consoleAvailable: boolean
   #canCycle: boolean
   #status: string
   #pending = false
@@ -55,11 +55,11 @@ export class ConsoleUi implements ShellUi {
     ctx.signal.throwIfAborted()
     this.#ctx = ctx
     this.#availability = initialAvailability(ctx)
+    this.#consoleAvailable = !ctx.following || Boolean(ctx.following.mirrors?.console)
     this.#canCycle = canCycle(ctx.following?.mirrors)
     this.#readiness = ctx.readiness ?? ShellReadiness.Starting
     this.#status = ctx.status ?? ''
     this.#pending = !ctx.following && Boolean(ctx.pendingClipboard)
-    ctx.console.dataset.placement = ConsolePlacement.Stage
     ctx.signal.addEventListener('abort', () => ctx.bar.dismissBanner(LiveConfirm.Clipboard), {
       once: true,
     })
@@ -77,7 +77,7 @@ export class ConsoleUi implements ShellUi {
       focusConsole: (button) =>
         controls.add(
           button,
-          () => ctx.terminals.console.focus(),
+          () => ctx.terminals.focusStage(),
           (state) => state.consoleAvailable && state.consoleInFront,
         ),
       nextTerminal: (button) =>
@@ -98,6 +98,7 @@ export class ConsoleUi implements ShellUi {
     const frame = this.#ctx.wm.engine.frame.get()
     return {
       ...this.#availability,
+      consoleAvailable: this.#consoleAvailable,
       canCycle: this.#canCycle,
       readiness: this.#readiness,
       status: this.#status,
@@ -120,6 +121,7 @@ export class ConsoleUi implements ShellUi {
   booted(admit: () => void): void {
     if (this.#ctx.signal.aborted) return
     this.#availability = LOCAL_BOOT
+    this.#consoleAvailable = true
     this.#canCycle = false
     this.#render()
     this.focusCleared()
@@ -130,6 +132,7 @@ export class ConsoleUi implements ShellUi {
     const { signal, terminals, touchKeys } = this.#ctx
     if (signal.aborted) return
     this.#availability = sharedTerminals(mirrors)
+    this.#consoleAvailable = Boolean(mirrors?.console)
     this.#canCycle = canCycle(mirrors)
     if (!this.#controls && this.#canCycle)
       this.#controls = this.#mountControls(touchKeys, cycleButton)
@@ -144,6 +147,7 @@ export class ConsoleUi implements ShellUi {
 
   stopped(): void {
     this.#availability = STOPPED
+    this.#consoleAvailable = true
     this.#canCycle = false
     this.shellChanged(ShellReadiness.Starting)
   }
@@ -153,10 +157,6 @@ export class ConsoleUi implements ShellUi {
     this.#status = text
     this.#render()
   }
-
-  errorShown(): void {}
-
-  toggleConsole(): void {}
 
   newTerminal(output?: string): void {
     const { signal, wm } = this.#ctx
@@ -177,7 +177,7 @@ export class ConsoleUi implements ShellUi {
   focusCleared(takeFocus = mayTakeFocus(this.#ctx)): void {
     if (this.#ctx.signal.aborted || !takeFocus || !this.consoleInFront()) return
     if (this.#ctx.wm.engine.layers.some((layer) => layer.holdsFocus)) return
-    this.#ctx.terminals.console.focus()
+    this.#ctx.terminals.focusStage()
   }
 
   consoleInFront(): boolean {

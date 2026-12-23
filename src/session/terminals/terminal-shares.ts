@@ -1,5 +1,5 @@
 import type { LeaderLease, SharedTerminal, TerminalGrant } from '@waffle-os/runtime/workspaces'
-import { ShellReadiness, type ShellSignal } from './shell-startup'
+import { ShellReadiness, type ShellSignal } from '../shell-startup'
 
 export interface LocalTerminal {
   readonly shared: SharedTerminal

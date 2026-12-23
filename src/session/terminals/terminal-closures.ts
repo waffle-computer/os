@@ -1,6 +1,6 @@
 import type { BootedSystem } from '@waffle-os/runtime'
-import { errno } from './disk'
-import { WasiErrno, type TerminalGeometry } from './terminal-io'
+import { errno } from '../disk'
+import { WasiErrno, type TerminalGeometry } from '../terminal-io'
 
 // Init gives the shell 500 ms to exit before SIGKILL. Allow time for the exit report too.
 const TERMINAL_EXIT_LIMIT_MS = 1_000

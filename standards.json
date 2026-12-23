@@ -58,6 +58,27 @@
         }
       },
       {
+        "files": ["src/session/*/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "../../**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**"
+                  ],
+                  "message": "Session code owns the runtime independently of the view."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
         "files": ["src/**/*.ts"],
         "excludeFiles": ["src/session/**/*.ts", "src/terminal/**/*.ts"],
         "rules": {

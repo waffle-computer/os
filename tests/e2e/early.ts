@@ -2,10 +2,12 @@ import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
-import { current, shellUrl } from './workspace'
+import { current, shellUrl, type Fixture } from './workspace'
 
 /** The terminal's code, which every view needs. */
 export const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
+/** What the first fork of a boot waits for. */
+export const FORK_WASM = '**/wafflify-*.wasm'
 /** A package every boot installs before it starts init. */
 export const BOOT_PACKAGE = '**/bash.wasm'
 
@@ -30,16 +32,43 @@ interface Requests {
   closed: number
 }
 
+type Open = Fixture['openExtraTerminal']
+type Port = NonNullable<Fixture['firstShell']>
+type Around = (open: Open, ...args: Parameters<Open>) => ReturnType<Open>
+
+/** Runs in the page. */
+function opensOf(session: Fixture) {
+  const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'firstShell')!
+  return (use: Around) => {
+    session.openExtraTerminal = use.bind(null, session.openExtraTerminal.bind(session))
+    const get = () => {
+      const port: Port | undefined = own.get!.call(session)
+      if (!port) return undefined
+      const open = use.bind(null, port.open.bind(port))
+      return { ready: port.ready, close: port.close.bind(port), open }
+    }
+    Object.defineProperty(session, 'firstShell', { configurable: true, get })
+  }
+}
+
+/**
+ * A function in the page that puts `use` around every way a window gets its terminal: the first
+ * window takes the shell that init starts, and later ones ask for theirs.
+ */
+export function aroundOpens(session: Awaited<ReturnType<typeof current>>) {
+  return session.evaluateHandle(opensOf)
+}
+
 /**
  * Holds each terminal window's port until the test opens or refuses it, by the order the windows
  * asked for them. The hold outlives a reboot.
  */
 export async function queueTerminals(page: Page, { holdFirstPort = false } = {}) {
   const session = await current(page)
-  const requests = await session.evaluateHandle((s, holdFirst) => {
+  const around = await aroundOpens(session)
+  const requests = await around.evaluateHandle((wrap, holdFirst) => {
     const requests: Requests = { answers: [], closed: 0 }
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (...args) => {
+    wrap(async (open, ...args) => {
       // To exercise a late success, hold a real, already granted port. A request delayed
       // before allocation now observes the window's cancellation and returns no port.
       const held = holdFirst && !requests.answers.length ? await open(...args) : undefined
@@ -58,7 +87,7 @@ export async function queueTerminals(page: Page, { holdFirstPort = false } = {})
         requests.closed++
       }
       return { ...port, close }
-    }
+    })
     return requests
   }, holdFirstPort)
   const asked = () => requests.evaluate(({ answers }) => answers.length)

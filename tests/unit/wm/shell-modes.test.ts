@@ -270,7 +270,7 @@ describe('maximize and full screen in every layout', () => {
     expectOnTop(h, 'terminal-2')
   })
 
-  /** A focus-holding layer, like the launcher or the console panel. */
+  /** A focus-holding layer, like the launcher. */
   const openPanel: WmCommand = {
     kind: WmCommandKind.OpenLayer,
     layer: {

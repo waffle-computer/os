@@ -20,6 +20,14 @@ export function terminalMount(doc: Document, id: string) {
   return mount
 }
 
+/** Makes a staged mount the one of terminal `id`. */
+export function adoptMount(mount: HTMLElement, id: string) {
+  mount.className = MOUNT_CLASS
+  mount.dataset.terminalId = id
+  mount.inert = false
+  return mount
+}
+
 /** The presentation fields on the running terminal record. */
 export interface TerminalClient {
   readonly id: string
@@ -41,7 +49,8 @@ interface Move {
   focus: boolean
 }
 
-function stage(target: DesktopOutput) {
+/** A mount for a terminal that is made ready out of sight. */
+export function stage(target: Pick<DesktopOutput, 'stage'>) {
   const mount = target.stage.ownerDocument.createElement('div')
   mount.className = MOUNT_CLASS
   mount.classList.add(COVERED)

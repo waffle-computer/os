@@ -1,11 +1,17 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { command, installBinary, submit } from './console'
-import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
+import {
+  FIRST_TERMINAL,
+  loadDesktopModule,
+  openDesktop,
+  openTerminalWindow,
+  windowFrame,
+} from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
-import { BOOT_PACKAGE, openWithoutTerminal } from './early'
-import { PHONE, keys } from './phone'
+import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
+import { PHONE, keys, snapshot } from './phone'
 import { shellConsumer, structuralConsumer } from './prompt-consumer'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -57,32 +63,24 @@ test.describe('during cold boot', () => {
     expect(await screen(page)).not.toContain('echo after')
   })
 
-  test('structural shell CSS alone places and conceals the custom console panel', async ({
-    page,
-  }) => {
+  test("structural shell CSS alone places and hides the system's text", async ({ page }) => {
     await structuralConsumer(page)
     const boot = await holdAsset(page, BOOT_PACKAGE)
     const stage = page.locator('#desktop-stage')
-    const panel = page.locator('#console')
+    const system = page.locator('#console')
     try {
       await navigate(page, '/')
       await waitForAsset(page, boot)
       await stage.evaluate((el) => {
         Object.assign(el.style, { position: 'relative', height: '600px' })
       })
-      await expect(panel).toBeVisible()
-      expect(await panel.boundingBox()).toEqual(await stage.boundingBox())
+      await expect(system).toBeVisible()
+      expect(await system.boundingBox()).toEqual(await stage.boundingBox())
     } finally {
       boot.release()
     }
     await ready(page)
-    await expect(panel).toHaveCSS('visibility', 'hidden')
-    await button(page, 'Log').click()
-    await expect(button(page, 'Hide log')).toBeVisible()
-    expect(await panel.boundingBox()).toEqual({ ...(await stage.boundingBox()), height: 270 })
-    await expect(panel).toHaveCSS('box-shadow', 'none')
-    await button(page, 'Hide log').click()
-    await expect(panel).toHaveCSS('visibility', 'hidden')
+    await expect(system).toBeHidden()
   })
 })
 
@@ -94,7 +92,6 @@ test('mixed controls use the stock menu, restore focus and release retired butto
   await detach(page)
   await button(page, 'Mixed shell').click()
   const apps = button(page, 'Apps')
-  const log = button(page, 'Log')
   const note = page.getByLabel('Window note')
   await note.click()
   await page.keyboard.type('draft')
@@ -103,16 +100,13 @@ test('mixed controls use the stock menu, restore focus and release retired butto
   await apps.locator('span').click()
   await expect(item(page, 'New terminal')).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await expect(item(page, 'Console')).toBeFocused()
-  await page.keyboard.press('Enter')
+  await expect(page.locator('.wos-launcher [data-layout="floating"]')).toBeFocused()
+  await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toBeHidden()
-  await expect(log).toHaveAttribute('aria-pressed', 'true')
-  await button(page, 'Hide log').click()
-  await expect(log).toHaveAttribute('aria-pressed', 'false')
   await command(page, 'echo returned', 'returned')
   await apps.click()
   const stale = await item(page, 'New terminal').elementHandle()
-  const old = await log.elementHandle()
+  const old = await apps.elementHandle()
   const editor = page.getByLabel('Notebook')
   await editor.click()
   await expect(page.getByRole('menu')).toBeHidden()
@@ -124,7 +118,6 @@ test('mixed controls use the stock menu, restore focus and release retired butto
   await expect(editor).toHaveValue('outside')
   expect(await desktop.evaluate((d) => d.desktopSnapshot())).toMatchObject({
     windowIds: [FIRST_TERMINAL],
-    consoleOpen: false,
   })
 })
 
@@ -171,9 +164,7 @@ test('Escape returns typing from a launcher search and leaves a surviving editor
   expect(lines).not.toContain('still editing')
 })
 
-test('custom controls keep the granted console without local launch authority', async ({
-  page,
-}) => {
+test('custom controls keep the granted shell without local launch authority', async ({ page }) => {
   await open(page)
   const other = await page.context().newPage()
   await shellConsumer(other)
@@ -187,12 +178,9 @@ test('custom controls keep the granted console without local launch authority', 
   await button(other, 'Apps').click()
   await expect(item(other, 'Open shell')).toBeDisabled()
   await expect(item(other, 'Add desktop')).toBeEnabled()
-  await expect(item(other, 'Show log')).toBeEnabled()
   await other.keyboard.press('Escape')
   await expect(button(other, 'Start a shell')).toBeHidden()
-  const log = button(other, 'Log')
-  if ((await log.getAttribute('aria-pressed')) !== 'true') await log.click()
-  await expect(other.locator('#console textarea')).toBeFocused()
+  await expect(other.locator('.wos-win textarea')).toBeFocused()
   await command(other, 'echo from-copy', 'from-copy')
   await expect.poll(() => screen(page)).toContain('from-copy\n~ $')
 })
@@ -208,11 +196,11 @@ test('custom menu navigates enabled refs, runs once and returns to the empty des
   await apps.click()
   await expect(item(page, 'Open shell')).toBeFocused()
   await page.keyboard.press('End')
-  await expect(item(page, 'Show log')).toBeFocused()
+  await expect(item(page, 'Add desktop')).toBeFocused()
   await page.keyboard.press('Home')
   await expect(item(page, 'Open shell')).toBeFocused()
   await page.keyboard.press('ArrowUp')
-  await expect(item(page, 'Show log')).toBeFocused()
+  await expect(item(page, 'Add desktop')).toBeFocused()
   await page.keyboard.press('Home')
   await page.keyboard.press('ArrowDown')
   await expect(item(page, 'Use tiles')).toBeFocused()
@@ -233,7 +221,7 @@ test('custom menu navigates enabled refs, runs once and returns to the empty des
   await command(page, 'echo fresh', 'fresh')
 })
 
-test('failed and reentrant panel setup release controls and leave the terminal running', async ({
+test('failed and reentrant controls setup release controls and leave the terminal running', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -242,9 +230,9 @@ test('failed and reentrant panel setup release controls and leave the terminal r
   await openDesktop(page)
   await command(page, 'held=$$')
   await detach(page)
-  for (const action of ['Fail panel', 'Retire panel']) {
+  for (const action of ['Fail controls', 'Retire controls']) {
     await button(page, action).click()
-    const message = action === 'Fail panel' ? 'Failed panel' : 'AbortError'
+    const message = action === 'Fail controls' ? 'Failed controls' : 'AbortError'
     await expect(page.getByLabel('Host outcome')).toContainText(message)
     await expect(page.getByLabel('Host outcome')).toContainText('disposed 1')
     await expect(toolbar(page)).toHaveCount(0)
@@ -263,27 +251,29 @@ test('failed and reentrant panel setup release controls and leave the terminal r
   expect(errors).toEqual([])
 })
 
-test('late failure during console creation preserves accepted typing for the first terminal', async ({
+test('late failure during console creation preserves accepted typing for its shell', async ({
   page,
 }) => {
-  await shellConsumer(page)
-  const held = await openWithoutTerminal(page)
+  await shellConsumer(page, ShellMode.Console)
+  const held = await holdAsset(page, TERMINAL_WASM)
+  await navigate(page, '/?shell=console')
+  await waitForAsset(page, held)
   try {
     await page.keyboard.type('echo once')
     await page.keyboard.press('Enter')
     await detach(page)
-    await button(page, 'Fail panel').click()
+    await button(page, 'Fail controls').click()
   } finally {
     held.release()
   }
   await expect.poll(() => screen(page), { timeout: 60_000 }).toContain('echo once\nonce\n~ $')
   const outcome = page.getByLabel('Host outcome')
-  await expect(outcome).toHaveText('Panel failure 1')
+  await expect(outcome).toHaveText('Controls failure 1')
   await ready(page)
-  await expect(toolbar(page)).toContainText('Terminal 1')
+  await expect(button(page, 'Type here')).toBeVisible()
   expect((await screen(page)).match(/^once$/gm)).toHaveLength(1)
   await command(page, 'echo restored', 'restored')
-  await expect(outcome).toHaveText('Panel failure 1')
+  await expect(outcome).toHaveText('Controls failure 1')
 })
 
 test.describe('during cold Console boot', () => {
@@ -374,14 +364,13 @@ test('Console parts follow kiosk focus, retain Bash and show EOF after a swap', 
 
 test.describe('phone controls', () => {
   test.use(PHONE)
-  test('custom touches change look, type in the panel and dismiss one layer at a time', async ({
+  test('custom touches change the look and interrupt the shell, and Escape leaves the overview', async ({
     page,
   }) => {
     await shellConsumer(page)
     await openDesktop(page)
     await custom(page)
     const apps = button(page, 'Apps')
-    const log = button(page, 'Log')
     await apps.tap()
     await item(page, 'Spread cards').tap()
     await apps.tap()
@@ -390,16 +379,11 @@ test.describe('phone controls', () => {
     await expect(page.getByRole('menu')).toBeHidden()
     await button(page, 'Windows').tap()
     await expect(keys(page)).toBeHidden()
-    await log.tap()
-    await expect(log).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.press('Escape')
+    await expect(keys(page)).toBeVisible()
     await expect.poll(() => screen(page)).toMatch(/~ \$$/)
     await button(page, 'Ctrl-C').tap()
     await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
-    await expect(log).toHaveAttribute('aria-pressed', 'true')
-    await log.tap()
-    await expect(keys(page)).toBeHidden()
-    await page.keyboard.press('Escape')
-    await expect(keys(page)).toBeVisible()
     await detach(page)
     await button(page, 'Stock shell').click()
     await button(page, 'Waffle OS').tap()
@@ -537,10 +521,11 @@ test.describe('desktop to phone', () => {
 
 for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
   test(`explicit selection takes typing from an editor on a ${mode} follower`, async ({ page }) => {
-    await openDesktop(page)
+    const leader = await openDesktop(page)
     await command(page, 'mark=window')
-    const other = await page.context().newPage()
     const kiosk = mode === ShellMode.Console
+    if (kiosk) await openTerminalWindow(page, leader)
+    const other = await page.context().newPage()
     await shellConsumer(other, mode)
     await navigate(other, '/')
     await mirrorReady(other)
@@ -552,16 +537,21 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
     await editor.focus()
     await other.keyboard.type('kept')
     await expect(editor).toHaveValue('kept')
-    if (kiosk) await other.keyboard.press('Alt+Shift+L')
-    else await frame.locator('.wos-win-title').click()
+    if (kiosk) {
+      // Two shells and no console: a step reaches the first one from either.
+      if ((await snapshot(other)).focusedId === FIRST_TERMINAL)
+        await other.keyboard.press('Alt+Shift+L')
+      await editor.focus()
+      await other.keyboard.press('Alt+Shift+H')
+    } else await frame.locator('.wos-win-title').click()
     await expect(frame.locator('textarea')).toBeFocused()
     await command(other, 'echo selected-$mark', 'selected-window')
     await expect(editor).toHaveValue('kept')
     if (!kiosk) return
     await editor.focus()
-    await other.keyboard.press('Alt+Shift+H')
-    await expect(other.locator('#console textarea')).toBeFocused()
-    await command(other, 'echo console-${mark:-primary}', 'console-primary')
+    await other.keyboard.press('Alt+Shift+L')
+    await expect(windowFrame(other, 'terminal-2').locator('textarea')).toBeFocused()
+    await command(other, 'echo second-${mark:-none}', 'second-none')
     await expect(editor).toHaveValue('kept')
   })
 }

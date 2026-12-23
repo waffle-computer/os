@@ -3,7 +3,7 @@ import type { Terminal, TerminalDataEvent, TerminalGeneratedInput } from 'ghostt
 import type { Session } from '../../../src/session/session'
 import type { State } from '../../../src/session/state'
 import { connectInput } from '../../../src/terminal/input'
-import type { openTerminal } from '../../../src/terminal/terminal'
+import type { openTerminal, PreparedTerminal } from '../../../src/terminal/terminal'
 import { FieldEvent } from '../../../src/terminal/typing'
 import type { ShellRoots, ShellSlots } from '../../../src/ui/host'
 import { SessionStart } from '../../../src/ui/session-start'
@@ -58,6 +58,27 @@ export async function openFakeTerminal(
       textarea.remove()
     },
   }
+}
+
+/** A terminal made ahead of its window. It counts as disposed if no window ever took it. */
+export function fakePrepared(mount: HTMLElement, disposed = () => {}): PreparedTerminal {
+  return { mount, terminal: { dispose: disposed } } as unknown as PreparedTerminal
+}
+
+type TerminalPreparer = (mount: HTMLElement, signal?: AbortSignal) => Promise<PreparedTerminal>
+const prepare: TerminalPreparer = (mount) => Promise.resolve(fakePrepared(mount))
+let fakeTerminalPreparer = prepare
+
+export function prepareControlledFakeTerminal(
+  mount: HTMLElement,
+  _styles: unknown,
+  signal?: AbortSignal,
+) {
+  return fakeTerminalPreparer(mount, signal)
+}
+
+export function setFakeTerminalPreparer(preparer: TerminalPreparer = prepare): void {
+  fakeTerminalPreparer = preparer
 }
 
 type TerminalOpener = typeof openFakeTerminal
@@ -180,7 +201,7 @@ export function createStubSession(
     async eraseWorkspace() {},
     async startFresh() {},
     async reloadUpdate() {},
-    set output(_sink: unknown) {},
+    output: undefined,
     onPrimaryExited: undefined,
     onOutputError: undefined,
     onSaveError: undefined,

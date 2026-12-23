@@ -1,15 +1,19 @@
 import type { BootedSystem, RuntimeFileError } from '@waffle-os/runtime'
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
-import { notifySafely } from './announcer'
-import type { Attempt } from './attempt'
-import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from './host-control'
-import type { StartupOptions } from './shell-startup'
-import { describe } from './storage'
+import { notifySafely } from '../announcer'
+import type { Attempt } from '../attempt'
+import { FirstShell, type FirstShellPort } from './first-shell'
+import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
+import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
+import type { ShellSignal, StartupOptions } from '../shell-startup'
+import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
-import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from './terminal-io'
+import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from '../terminal-io'
 import { TerminalShares, type LocalTerminal } from './terminal-shares'
 
 const CONSOLE_TTY = '/dev/console'
+/** Another tab in Desktop mode shows the console's shell in a window. */
+const CONSOLE_TITLE = 'Console'
 
 export interface ManagedTerminalPort {
   readonly tty: string
@@ -32,11 +36,15 @@ type TerminalFailureHandler = (message: string, startup?: Omit<ShellFailure, 'er
 
 type BindReply = (reply: TerminalIo['reply'] | undefined) => void
 
-interface TrackedTerminal extends LocalTerminal {
+export interface TrackedTerminal extends LocalTerminal {
   readonly key: string
   readonly tty: string
   readonly generation: number
+  /** Its name among the pseudo-terminals. `/dev/console` has one too. */
+  readonly path: string
   readonly io: TerminalIo
+  /** Its shell, from init's report or the process list. */
+  pid?: number
   bindReply?: BindReply
   closed: boolean
   drainPromise?: Promise<void>
@@ -73,6 +81,8 @@ export class LocalTerminals {
   private readonly terminalClosures = new TerminalClosures()
   private readonly terminalDrains = new Set<Promise<void>>()
   private retired = false
+  private readonly over = new AbortController()
+  private first?: FirstShell
 
   constructor(
     private readonly boot: BootedSystem,
@@ -80,6 +90,7 @@ export class LocalTerminals {
     private readonly host: TerminalHost,
     private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted'>,
     private readonly startup: StartupOptions,
+    private readonly processes: ProcessFiles,
     private readonly shareTerminals: () => void,
   ) {}
 
@@ -95,9 +106,28 @@ export class LocalTerminals {
     this.terminalClosures.clear()
   }
 
-  async attachConsole(io: TerminalIo, current: () => boolean): Promise<void> {
-    const { boot, hostControl } = this
-    const shared = shareTerminal(boot.console)
+  /** The boot's first shell, if a window shows it. In Console mode the console does. */
+  get firstShell(): FirstShellPort | undefined {
+    return this.first
+  }
+
+  /** The size of the window's terminal that has the boot's first shell. */
+  get firstGeometry(): TerminalGeometry | undefined {
+    return this.first?.geometry
+  }
+
+  /**
+   * Attaches the console, and tells init where its login shell goes: to `primary`, or to the
+   * terminal of a first window with `title`. Then the console prints to `primary`'s output and is
+   * one boot's only, so that the window can take it over without holding the next one. Returns that
+   * shell's signal.
+   */
+  async attachConsole(
+    primary: TerminalIo,
+    current: () => boolean,
+    title?: string,
+  ): Promise<Pick<ShellSignal, 'ready'>> {
+    const shared = shareTerminal(this.boot.console, { title: title ?? CONSOLE_TITLE })
     const consoleReady = await shared.local.ready.catch((error: unknown) => {
       shared.local.close()
       throw error
@@ -106,29 +136,103 @@ export class LocalTerminals {
       shared.local.close()
       throw new Error('Session ended before console attachment.')
     }
-    let failure: ShellFailure | undefined
-    const primaryEntry: TrackedTerminal = {
-      key: terminalKey(CONSOLE_TTY, consoleReady.generation),
+    const { generation, slavePath } = consoleReady
+    const windowed = title !== undefined
+    const io = windowed ? new TerminalIo(undefined, this.startup) : primary
+    if (windowed) io.output = (bytes) => primary.output?.(bytes)
+    const console: TrackedTerminal = {
+      key: terminalKey(CONSOLE_TTY, generation),
       tty: CONSOLE_TTY,
-      generation: consoleReady.generation,
-      primary: true,
+      generation,
+      path: slavePath,
+      primary: !windowed,
       shared,
-      opened: true,
+      opened: !windowed,
       io,
       handshakeDone: true,
       callerClosed: false,
       closed: false,
-      onFailed: (error, startup) => {
-        failure = { error, errno: startup?.errno, file: startup?.file }
-      },
-      onExited: () => this.host.onPrimaryExited?.(failure),
     }
-    this.attachTerminal(primaryEntry)
-    hostControl.setBootContext({
-      initImageGeneration: boot.initImageGeneration,
-      consoleTty: CONSOLE_TTY,
-      consoleGeneration: consoleReady.generation,
+    if (windowed) return this.openFirst(console, title)
+    let failure: ShellFailure | undefined
+    console.onFailed = (error, startup) => {
+      failure = { error, errno: startup?.errno, file: startup?.file }
+    }
+    console.onExited = () => this.host.onPrimaryExited?.(failure)
+    this.attachTerminal(console)
+    this.nameShell(console)
+    return io
+  }
+
+  /** Init starts its one login shell on this terminal. */
+  private nameShell({ tty, generation }: TrackedTerminal): void {
+    const { initImageGeneration } = this.boot
+    this.hostControl.setBootContext({
+      initImageGeneration,
+      consoleTty: tty,
+      consoleGeneration: generation,
     })
+  }
+
+  /** The console only prints, and init's shell gets a terminal of its own. */
+  private async openFirst(console: TrackedTerminal, title: string): Promise<FirstShell> {
+    console.onFailed = (message) => this.host.onOutputError?.(new Error(message))
+    const { geometry } = console.io
+    const tty = this.boot.openTerminal(geometry)
+    const ready = await tty.ready.catch((error: unknown) => {
+      tty.close()
+      console.shared.local.close()
+      throw error
+    })
+    const entry: TrackedTerminal = {
+      key: terminalKey(ready.slavePath, ready.generation),
+      tty: ready.slavePath,
+      generation: ready.generation,
+      path: ready.slavePath,
+      primary: false,
+      shared: shareTerminal(tty, { title }),
+      opened: true,
+      io: new TerminalIo(geometry, this.startup),
+      handshakeDone: false,
+      callerClosed: false,
+      closed: false,
+    }
+    const terminals = {
+      port: (shown: TrackedTerminal) => this.portOf(shown),
+      close: (shown: TrackedTerminal) => this.closeTrackedTerminal(shown),
+      found: (shown: TrackedTerminal, pid: number) => this.found(shown, pid),
+    }
+    this.first = new FirstShell(entry, console, this.processes, terminals, this.over.signal)
+    this.attachTerminal(console)
+    this.attachTerminal(entry)
+    this.nameShell(entry)
+    return this.first
+  }
+
+  private found(entry: TrackedTerminal, pid: number): void {
+    entry.handshakeDone = true
+    this.shareTerminals()
+    this.watchShell(entry, pid)
+  }
+
+  /** Init can't report the end of this shell any more, so the process list has to tell. */
+  private watchShell(entry: TrackedTerminal, pid: number): void {
+    const { signal } = this.over
+    void shellEnded(this.processes, pid, signal).then(
+      () => this.shellGone(entry),
+      (error: unknown) => reportUnread(error, signal),
+    )
+  }
+
+  private shellGone(entry: TrackedTerminal): void {
+    if (this.over.signal.aborted || entry.closed) return
+    this.retireTerminal(entry)
+    this.finishTerminalDrain(entry)
+  }
+
+  private portOf(entry: TrackedTerminal): ManagedTerminalPort {
+    const { tty, generation, io } = entry
+    return { tty, generation, io, close: () => this.closeTrackedTerminal(entry) }
   }
 
   private attachTerminal(entry: TrackedTerminal): void {
@@ -168,6 +272,8 @@ export class LocalTerminals {
   }
 
   async drain(): Promise<void> {
+    this.over.abort()
+    this.first?.retire()
     for (const entry of Array.from(this.terminals.values())) {
       this.retireTerminal(entry)
       entry.drainPromise = this.trackDrain(entry.io.closeAndDrain())
@@ -213,6 +319,8 @@ export class LocalTerminals {
       this.firstStarted()
       if (!entry) return
       entry.handshakeDone = true
+      entry.pid = event.pid
+      this.first?.reported(entry)
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       else this.shareTerminals()
       return
@@ -223,6 +331,7 @@ export class LocalTerminals {
     this.terminalClosures.exited(key)
     if (!entry) return
     entry.handshakeDone = true
+    this.first?.reported(entry)
     this.retireTerminal(entry)
     this.finishTerminalDrain(entry, failure)
   }
@@ -246,9 +355,12 @@ export class LocalTerminals {
   disconnected(): void {
     if (this.retired) return
     this.cancelWaits()
+    const sought = this.first?.disconnected()
     const reason = this.host.terminalOpenError
     for (const entry of Array.from(this.terminals.values())) {
-      if (entry.handshakeDone || entry.closed) continue
+      // The end of Console mode's shell powers off, which must not get ahead of a halt or reboot.
+      if (entry.pid !== undefined && !entry.primary) this.watchShell(entry, entry.pid)
+      if (entry.handshakeDone || entry.closed || entry === sought) continue
       entry.handshakeDone = true
       this.retireTerminal(entry)
       this.finishTerminalDrain(entry, reason ? { error: reason } : undefined)
@@ -259,6 +371,7 @@ export class LocalTerminals {
     if (entry.closed) return
     this.watchTerminalClose(entry)
     this.retireTerminal(entry)
+    this.first?.reported(entry)
     if (entry.primary) {
       notifySafely(() => this.host.onOutputError?.(error))
     } else if (!entry.callerClosed) {
@@ -316,6 +429,7 @@ export class LocalTerminals {
       key,
       tty: ready.slavePath,
       generation: ready.generation,
+      path: ready.slavePath,
       primary: false,
       shared: shareTerminal(tty, { title: callbacks.title }),
       bindReply: callbacks.bindReply,
@@ -351,11 +465,6 @@ export class LocalTerminals {
     }
     entry.opened = true
     this.shareTerminals()
-    return {
-      tty: ready.slavePath,
-      generation: ready.generation,
-      io,
-      close: () => this.closeTrackedTerminal(entry),
-    }
+    return this.portOf(entry)
   }
 }

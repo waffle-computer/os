@@ -429,18 +429,13 @@ test('a runtime download the site refuses asks for a reload', async ({ context, 
   const title = confirmBar(page, NOTICE).locator('.wos-confirm-title')
   await expect(title).toHaveText(RELOAD_ADVICE)
   await expect(windows).toHaveCount(0)
-  await expect(page.locator('#console')).toBeVisible()
-  // The console shows that its shell is missing. Only the bar says what to do.
-  await expect.poll(() => screen(page)).toContain('The shell could not start.')
-  expect(await screen(page)).not.toContain('Reload the page')
+  await expect(page.locator('.wos-desktop-hint')).toContainText('Shell ended')
 
   await confirmBar(page, NOTICE).getByRole('button', { name: 'Dismiss' }).click()
   await expect(title).toHaveCount(0)
   await page.keyboard.press(NEW_TERMINAL)
   await expect(title).toHaveText(RELOAD_ADVICE)
   await expect(windows).toHaveCount(0)
-  // With no terminal to go to, the console comes back.
-  await expect(page.locator('#console')).toBeVisible()
 
   download.answer = DownloadAnswer.Real
   await page.reload()
@@ -448,12 +443,16 @@ test('a runtime download the site refuses asks for a reload', async ({ context, 
   await command(page, 'echo back', 'back')
 })
 
-test('the advice about a refused download needs no terminal window', async ({ context, page }) => {
+test('a refused download is reported for the next terminal when Terminal 1 was closed', async ({
+  context,
+  page,
+}) => {
   test.setTimeout(180_000)
   const { windows, refuse } = await holdForkDownload(context, page)
   await windows.locator('.wos-win-close').click()
   await expect(windows).toHaveCount(0)
   refuse()
+  await page.keyboard.press(NEW_TERMINAL)
   await expect(confirmBar(page, NOTICE).locator('.wos-confirm-title')).toHaveText(RELOAD_ADVICE)
 })
 

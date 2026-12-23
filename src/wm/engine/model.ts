@@ -105,8 +105,7 @@ export interface OutputPolicyInput {
   readonly focusedId: string | null
   /**
    * The window on this output focused last. It stays in front and keeps the strip's scroll while
-   * a layer or another output holds keyboard focus, so opening the launcher or console panel
-   * restacks nothing.
+   * a layer or another output holds keyboard focus, so opening the launcher restacks nothing.
    */
   readonly frontId: string | null
   /** Windows on this output, most recently focused first (`frontId` leads). */

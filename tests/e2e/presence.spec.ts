@@ -67,8 +67,9 @@ test('a second page follows, and reloading it leaves the leader running', async 
 
   const other = await follower(page, shellUrl('/', ShellMode.Desktop))
   await mirrorReady(other)
-  await expect(other.locator('#console')).toBeVisible()
-  await expect(other.locator('.wos-win')).toHaveCount(0)
+  // Desktop mode shows every shell in a window, the one of a Console tab too.
+  await expect(other.locator('.wos-win')).toHaveCount(1)
+  await expect(other.locator('#console')).toBeHidden()
   await submit(other, 'reset')
   const prompt = confirmBar(page, LiveConfirm.Reset)
   await expect(prompt).toBeVisible()
@@ -133,15 +134,10 @@ test('one of two followers restarts from the saved disk and the other rejoins it
 test('a following tab shows a notice with nothing to act on, then boots once the leader closes', async ({
   page,
 }) => {
-  // Desktop stays up after its console and last terminal both exit.
+  // Desktop stays up after its last terminal closes.
   await openDesktop(page)
-  const toggle = page.getByRole('button', { name: 'Console', exact: true })
-  await toggle.click()
-  await submit(page, 'exit')
-  await expect(page.getByRole('status')).toHaveText('Shell ended')
-  await toggle.click()
   await windowFrame(page, FIRST_TERMINAL).getByRole('button', { name: 'Close window' }).click()
-  await expect(page.getByText('No windows open')).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText('Shell ended')
   const leader = await current(page)
   expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
   const other = await follower(page, shellUrl('/', ShellMode.Console))

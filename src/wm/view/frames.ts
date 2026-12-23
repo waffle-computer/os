@@ -27,7 +27,15 @@ import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
-import { buildFrame, concealFrame, detach, retire, STAND_IN, writeFrame } from './frame-dom'
+import {
+  buildFrame,
+  concealFrame,
+  detach,
+  isElement,
+  retire,
+  STAND_IN,
+  writeFrame,
+} from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
 import { WindowDrag, type HeldPose } from './window-drag'
 
@@ -876,7 +884,7 @@ export class FrameView {
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */
   #tookOver(from: EventTarget | null, id: string): boolean {
-    return this.hit(from)?.windowId === id && (from as Element).hasAttribute(STAND_IN)
+    return this.hit(from)?.windowId === id && isElement(from) && from.hasAttribute(STAND_IN)
   }
 
   /** Keep live mounts and their last positions while the output has no presentation. */

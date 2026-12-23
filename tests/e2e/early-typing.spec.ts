@@ -1,12 +1,13 @@
 import { expect, type Page } from '@playwright/test'
 import { Phase, Wait } from '../../src/session/state'
 import { INPUT_QUEUE_FULL } from '../../src/session/terminal-io'
-import { RecoveryBanner } from '../../src/ui/recovery'
+import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { LauncherItem } from '../../src/ui/shell/launcher'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { command, paste, shellPid, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import {
+  aroundOpens,
   BOOT_PACKAGE,
   openWithoutTerminal,
   queueTerminals,
@@ -49,14 +50,13 @@ test.describe.configure({ timeout: 180_000 })
 
 /** Holds every terminal window's port, so the boot is live and no terminal can be typed into. */
 async function holdTerminals(page: Page) {
-  const session = await current(page)
-  await session.evaluate((s) => {
+  const around = await aroundOpens(await current(page))
+  await around.evaluate((wrap) => {
     const gate = Promise.withResolvers<void>()
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (...args) => {
+    wrap(async (open, ...args) => {
       await gate.promise
       return open(...args)
-    }
+    })
     Reflect.set(globalThis, 'releaseTerminals', gate.resolve)
   })
   return () => page.evaluate(() => (Reflect.get(globalThis, 'releaseTerminals') as () => void)())
@@ -272,7 +272,7 @@ test.describe('during cold boot', () => {
     await expectEarlyTyping(page, ['half', 'pasted'])
   })
 
-  test('Desktop: no key is lost while the console gives way to Terminal 1', async ({ page }) => {
+  test('Desktop: no key is lost while the stage gives way to Terminal 1', async ({ page }) => {
     await typeWithoutBreak(page, (letter) => page.keyboard.press(letter))
   })
 
@@ -326,10 +326,10 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
     await ready(page)
     await expect.poll(() => logged(page)).toEqual(['typed'])
     await expectTyped(page, [`echo typed >>${LOG}`])
-    // In Desktop mode the console's shell asks too.
-    const asked = mode === ShellMode.Desktop ? 2 : 1
-    await expect.poll(() => readLines(page, answers)).toHaveLength(asked)
-    for (const answer of await readLines(page, answers)) expect(answer).toMatch(/^\[\d+;\d+$/)
+    // One shell asked, so one answer.
+    await expect
+      .poll(() => readLines(page, answers))
+      .toEqual([expect.stringMatching(/^\[\d+;\d+$/)])
   })
 }
 
@@ -363,7 +363,7 @@ test('with no terminal left the page says so, until a new terminal has one', asy
   await enter(page, `echo lost >>${LOG}`)
   await openGate(page)
   await expect(status(page)).toHaveText(SHELL_ENDED)
-  await expect(page.getByText('No windows open')).toBeVisible()
+  await expect(page.locator('.wos-desktop-hint p')).toHaveText(SHELL_ENDED)
 
   await writeFile(page, STARTUP_FILE, '')
   await page.getByRole('button', { name: 'New terminal', exact: true }).click()
@@ -489,20 +489,26 @@ test.describe('during cold Terminal 1 startup', () => {
     expect(await terminalIds(page)).toEqual([SECOND_TERMINAL])
   })
 
-  test('the console comes forward when Terminal 1 is refused, not when it is closed', async ({
+  test('with Terminal 1 closed and the next one refused, a third takes the keyboard', async ({
     page,
   }) => {
     const terminals = await closeWhileStarting(page)
     await terminals.open(0)
     await expect.poll(terminals.closed).toBe(1)
-    await expect(page.getByText('No windows open')).toBeVisible()
-    await expect(page.locator('#console')).toBeHidden()
+    const hint = page.locator('.wos-desktop-hint')
+    await expect(hint.locator('p')).toHaveText(SHELL_ENDED)
 
     await page.keyboard.press('Alt+Shift+Enter')
     await terminals.refuse(1)
-    await expect(page.locator('#console')).toBeVisible()
-    await enter(page, `echo console >>${LOG}`)
-    await expect.poll(() => logged(page)).toEqual(['console'])
+    await expect(confirmBar(page, NOTICE)).toContainText('Terminal 2 could not open.')
+    await expect(hint).toBeVisible()
+    await expect(page.locator('#console')).toBeHidden()
+
+    await page.keyboard.press('Alt+Shift+Enter')
+    await terminals.open(2)
+    await ready(page)
+    await enter(page, `echo third >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['third'])
   })
 })
 
@@ -572,33 +578,6 @@ test('an Escape typed while a terminal opens does not close the launcher opened 
   await terminals.open(0)
   await expect(status(page)).toContainText('Ready')
   await expect(launcher).toBeVisible()
-})
-
-test("the status is the Console panel's while it is in front", async ({ page }) => {
-  await openDesktop(page)
-  await closeWindow(page, FIRST_TERMINAL)
-  await expect(status(page)).not.toContainText('Ready')
-  const toggle = page.locator('.wos-top-console')
-  await toggle.click()
-  await expect(page.locator('#console')).toBeVisible()
-  await expect(status(page)).toContainText('Ready')
-  await command(page, 'echo ZMARK', 'ZMARK')
-  await toggle.click()
-  await expect(status(page)).toHaveText(SHELL_ENDED)
-})
-
-test("the status says when the Console panel's shell ends", async ({ page }) => {
-  await openDesktop(page)
-  const toggle = page.locator('.wos-top-console')
-  await toggle.click()
-  await expect(page.locator('#console')).toBeVisible()
-  await expect(status(page)).toContainText('Ready')
-  await enter(page, 'exit')
-  await expect(status(page)).toHaveText(SHELL_ENDED)
-  // Terminal 1 still has its shell.
-  await toggle.click()
-  await expect(page.locator('#console')).toBeHidden()
-  await expect(status(page)).toContainText('Ready')
 })
 
 test('several lines inserted as one edit before there is a terminal go in once', async ({
@@ -740,7 +719,7 @@ test.describe('on a phone during cold boot', () => {
     workspaceProfile: WorkspaceProfile.Cold,
   })
 
-  test('no soft key is lost while the console gives way to Terminal 1', async ({ page }) => {
+  test('no soft key is lost while the stage gives way to Terminal 1', async ({ page }) => {
     await typeWithoutBreak(page, (letter) => softType(page, letter))
   })
 

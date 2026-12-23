@@ -1,4 +1,5 @@
 import type { Confirmation } from './ownership'
+import type { HostConfirmationPort } from './session-contract'
 import type { storageInfo } from './storage'
 import { describe } from './storage'
 
@@ -56,6 +57,37 @@ export interface HostCommandDelegate {
   confirmReset(signal: AbortSignal): Promise<boolean>
   confirmClean(paths: readonly string[], signal: AbortSignal): Promise<boolean>
   triggerReset(): void
+}
+
+interface CommandSession extends Omit<
+  HostCommandDelegate,
+  keyof HostConfirmationPort | 'triggerReset'
+> {
+  readonly confirmations?: HostConfirmationPort
+  resetHome(): Promise<void>
+}
+
+/** What the guest's commands may do to the session. `waiting` ends the questions of one boot. */
+export function commandDelegate(
+  session: CommandSession,
+  waiting: AbortSignal,
+  current: () => boolean,
+): HostCommandDelegate {
+  const confirmation = (signal: AbortSignal) => AbortSignal.any([signal, waiting])
+  return {
+    status: () => session.status(),
+    listPrograms: () => session.listPrograms(),
+    installProgram: (name, signal) => session.installProgram(name, signal),
+    cleanImages: (confirm, signal) => session.cleanImages(confirm, signal),
+    checkpoint: () => session.checkpoint(),
+    confirmReset: (signal) =>
+      session.confirmations?.confirmReset(confirmation(signal)) ?? Promise.resolve(false),
+    confirmClean: (paths, signal) =>
+      session.confirmations?.confirmClean(paths, confirmation(signal)) ?? Promise.resolve(false),
+    triggerReset: () => {
+      if (current() && !waiting.aborted) void session.resetHome()
+    },
+  }
 }
 
 export interface HostCommandWriter {

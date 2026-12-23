@@ -5,7 +5,7 @@ import {
   type RuntimeView,
 } from '@waffle-os/runtime/workspaces'
 import type { PresenceMembership } from './presence-membership'
-import type { ManagedTerminalPort } from './local-terminals'
+import type { ManagedTerminalPort } from './terminals/local-terminals'
 import type { ShellSignal } from './shell-startup'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 
@@ -61,7 +61,7 @@ function metadata(value: JsonValue | undefined) {
 }
 
 /** Only simultaneous metadata and a writable grant can identify a terminal. */
-function targets({ membership, view, leader, dismissed }: Source) {
+function targets({ membership, view, leader, dismissed }: Source, windowed: boolean) {
   const { role, wait, leaderId } = membership.state
   if (membership.ended || membership.signal.aborted || membership.view !== view) return
   if (role !== PresenceRole.Follower || wait || leaderId !== leader) return
@@ -78,7 +78,7 @@ function targets({ membership, view, leader, dismissed }: Source) {
   const wanted = new Map<RemoteTerminal, boolean>()
   for (const id of published.ids) {
     const remote = grants.get(id)
-    if (remote && !remote.readOnly) wanted.set(remote, id === published.console)
+    if (remote && !remote.readOnly) wanted.set(remote, !windowed && id === published.console)
   }
   return wanted
 }
@@ -105,6 +105,8 @@ export class TerminalMirrors {
     private readonly primary: TerminalIo,
     private readonly changed: () => void,
     private readonly failed: (error: unknown) => void,
+    /** Desktop mode offers the console's shell like any other, for a window. */
+    private readonly windowed: () => boolean = () => false,
   ) {}
 
   follow(membership?: PresenceMembership): void {
@@ -139,7 +141,7 @@ export class TerminalMirrors {
 
   refresh(): void {
     const source = this.source
-    const wanted = source && targets(source)
+    const wanted = source && targets(source, this.windowed())
     for (const binding of this.live.values()) {
       const primary = wanted?.get(binding.remote)
       if (primary !== Boolean(binding.signal) || (primary && !this.primary.output))

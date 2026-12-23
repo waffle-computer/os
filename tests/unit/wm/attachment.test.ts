@@ -40,7 +40,6 @@ test('reserve the document and engine output independently, even between present
     clock: h.clock,
     client: () => null,
     onNewTerminal: () => {},
-    onToggleConsole: () => {},
     onToggleOverview: () => false,
     onLayoutApplied: () => {},
     onWindowHeld: () => {},

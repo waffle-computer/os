@@ -21,7 +21,6 @@ import { createViews, type ViewHarness } from './wm/harness'
 const NO_ACTIONS: LauncherActions = {
   active: () => true,
   newTerminal: () => {},
-  toggleConsole: () => {},
   openDesktop: () => {},
   setLayout: () => {},
   setCardLook: () => {},
@@ -67,7 +66,6 @@ function createLauncher(
     live,
     newTerminalAvailable: live,
     following: false,
-    consoleAvailable: true,
     phone: false,
     launcherOpen: false,
     layout: LayoutMode.Floating,
@@ -108,8 +106,8 @@ describe('Launcher keys', () => {
       },
     )
     expect(steps).toEqual([
-      LauncherItem.Console,
       `${LauncherItem.Layout}:${LayoutMode.Floating}`,
+      `${LauncherItem.Layout}:${LayoutMode.Scrolling}`,
       LauncherItem.PowerOff,
       LauncherItem.NewTerminal,
       LauncherItem.PowerOff,
@@ -120,7 +118,7 @@ describe('Launcher keys', () => {
 
   test('items that need a live shell are skipped while none runs', () => {
     const { key, focused } = openLauncher(false)
-    expect(focused()).toBe(LauncherItem.Console)
+    expect(focused()).toBe(`${LauncherItem.Layout}:${LayoutMode.Floating}`)
     key({ key: 'ArrowUp', code: 'ArrowUp' })
     expect(focused()).toBe(`${LauncherItem.Layout}:${LayoutMode.Tiling}`)
   })
@@ -148,7 +146,6 @@ describe('Window picker looks', () => {
     live: true,
     newTerminalAvailable: true,
     following: false,
-    consoleAvailable: true,
     phone: true,
     launcherOpen: true,
     layout: LayoutMode.Floating,
@@ -166,7 +163,6 @@ describe('Window picker looks', () => {
   test('a phone has them in place of the window layouts', () => {
     const { launcher, key, focused } = openLauncher(true)
     launcher.update(phone)
-    key({ key: 'ArrowDown', code: 'ArrowDown' })
     key({ key: 'ArrowDown', code: 'ArrowDown' })
     expect(focused()).toBe(LauncherItem.CardLook)
     for (const { textContent } of items(launcher).slice(1)) {
@@ -203,7 +199,6 @@ test('Open desktop is a live desktop action and runs after dismissing the launch
     live: true,
     newTerminalAvailable: true,
     following: false,
-    consoleAvailable: true,
     phone: true,
     launcherOpen: true,
     layout: LayoutMode.Floating,
@@ -227,9 +222,9 @@ test('Open desktop is a live desktop action and runs after dismissing the launch
 
 test('the launcher releases its own keyboard focus before notifying the shell', () => {
   const focus: (FakeElement | null)[] = []
-  let toggles = 0
+  let choices = 0
   const { launcher, h, abort } = openLauncher(false, {
-    toggleConsole: () => toggles++,
+    setLayout: () => choices++,
     openChanged: (open) => {
       if (!open) focus.push(h.doc.activeElement)
     },
@@ -238,7 +233,7 @@ test('the launcher releases its own keyboard focus before notifying the shell', 
   launcher.hide()
   launcher.dismissed()
   item.click()
-  expect(toggles).toBe(0)
+  expect(choices).toBe(0)
   expect(focus).toEqual([null])
   launcher.show()
   const prompt = h.doc.createElement('button')
@@ -259,7 +254,6 @@ test('a power action loses its authority if the tab starts following during dism
         live: true,
         following: true,
         newTerminalAvailable: false,
-        consoleAvailable: false,
         phone: false,
         launcherOpen: false,
         layout: LayoutMode.Floating,
@@ -291,7 +285,6 @@ test('defers menu DOM and key scope construction until first open and cleans up 
     live: true,
     newTerminalAvailable: true,
     following: false,
-    consoleAvailable: true,
     phone: false,
     launcherOpen: false,
     layout: LayoutMode.Tiling,
@@ -387,7 +380,6 @@ for (const stage of ['builder', 'initial update'] as const) {
         live: true,
         newTerminalAvailable: true,
         following: false,
-        consoleAvailable: true,
         phone: false,
         launcherOpen: false,
         layout: LayoutMode.Floating,

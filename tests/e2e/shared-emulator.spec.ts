@@ -39,7 +39,7 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
   test.setTimeout(120_000)
   const desktop = await openDesktop(page)
   const session = await current(page)
-  await session.evaluate((s) => s.console.ready)
+  await session.evaluate((s) => s.firstShell!.ready)
   const before = await steadyFreeMemories(page)
 
   const opened: string[] = []
@@ -68,11 +68,14 @@ test('terminals on one emulator keep their own screens', async ({ page }) => {
   const desktop = await openDesktop(page)
   // Side by side, so that a click reaches either window.
   await desktop.evaluate((d, layout) => d.setLayoutMode(layout), LayoutMode.Tiling)
+  // The second tile takes half of the first one, which wraps its long lines again.
+  const second = await openTerminalWindow(page, desktop)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await command(page, 'echo first', 'first')
   const untouched = await screen(page)
 
   // Enough output to grow the emulator's memory, then modes a full-screen program leaves set.
-  const second = await openTerminalWindow(page, desktop)
+  await focusWindow(page, desktop, second)
   await submit(page, 'seq 1 100000')
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n99999\n100000\n~ \$$/)
   await submit(page, String.raw`printf '\033[?1049h\033[31msecond'`)

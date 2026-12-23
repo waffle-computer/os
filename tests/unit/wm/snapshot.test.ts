@@ -111,7 +111,6 @@ describe('parseSnapshot on untrusted input', () => {
   const valid = {
     version: WM_SNAPSHOT_VERSION,
     shell: ShellMode.Desktop,
-    consoleOpen: false,
     outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Floating, tiling: null }],
     windows: [
       {
@@ -136,7 +135,6 @@ describe('parseSnapshot on untrusted input', () => {
       {},
       { ...valid, version: WM_SNAPSHOT_VERSION + 1 },
       { ...valid, shell: 'kiosk' },
-      { ...valid, consoleOpen: 'no' },
     ]
     for (const input of rejected) expect(parseSnapshot(input)).toBeNull()
   })
@@ -184,6 +182,12 @@ describe('parseSnapshot on untrusted input', () => {
     ])
     expect(parsed!.focusOrder).toEqual(['term:1', 'term:9'])
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
+
+  test('ignores a field that an older page saved, whatever it holds', () => {
+    const valid = arrange().engine.serialize()
+    for (const consoleOpen of [true, false, null, 'open'])
+      expect(parseSnapshot({ ...valid, consoleOpen })).toEqual(valid)
   })
 
   test('bounds list sizes and split-tree depth', () => {

@@ -14,8 +14,7 @@ import {
 import type { SecondaryDesktopDocument } from '../desktop-document'
 import { DesktopWindows, type DesktopChoices } from './desktop-windows'
 import type { DesktopOutput } from './outputs'
-import { ConsolePanel } from './console-panel'
-import { Controls, modeEditor, noControls } from './controls'
+import { Controls, modeEditor } from './controls'
 import { Launcher, LAUNCHER_LAYER } from './launcher'
 import type { DesktopModel, ShellAvailability } from './parts'
 import {
@@ -49,8 +48,6 @@ export class DesktopUi implements ShellUi {
   readonly #launcher: Launcher
   readonly #windows: DesktopWindows
   readonly #otherBars = new Set<() => void>()
-  readonly #panel: ConsolePanel
-  readonly #panelControls?: Controls<DesktopModel>
   readonly #hint: Controls<DesktopModel>
   readonly #shortcuts: DesktopModel['shortcuts']
   #availability: ShellAvailability
@@ -59,7 +56,7 @@ export class DesktopUi implements ShellUi {
   #pending: boolean
 
   constructor(private readonly ctx: ShellUiContext) {
-    const { wm, signal, parts, main, stage, terminals } = ctx
+    const { wm, signal, parts, main, stage } = ctx
     signal.throwIfAborted()
     this.#availability = initialAvailability(ctx)
     this.#readiness = ctx.readiness ?? ShellReadiness.Starting
@@ -68,24 +65,19 @@ export class DesktopUi implements ShellUi {
     this.#shortcuts = {
       newTerminal: wm.keys.label(WmShortcut.NewTerminal),
       toggleOverview: wm.keys.label(WmShortcut.ToggleOverview),
-      toggleConsole: wm.keys.label(WmShortcut.ToggleConsole),
     }
     const { formFactor } = main.dataset
+    const { hidden } = ctx.console
     signal.addEventListener(
       'abort',
       () => {
         if (formFactor === undefined) delete main.dataset.formFactor
         else main.dataset.formFactor = formFactor
+        ctx.console.hidden = hidden
       },
       { once: true },
     )
-    this.#panel = new ConsolePanel(ctx.console, wm, terminals.console, signal, () => {
-      terminals.consoleMoved()
-      this.#render()
-    })
-    this.#panel.registerControl(ctx.touchKeys)
-    if (this.#availability.live) this.#panel.toPanel()
-    signal.throwIfAborted()
+    this.#showStage()
     this.#windows = new DesktopWindows(
       ctx,
       () => this.#render(),
@@ -111,7 +103,6 @@ export class DesktopUi implements ShellUi {
         active: ctx.active,
         newTerminal: () => this.newTerminal(),
         openDesktop: () => void this.#windows.open(),
-        toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
         setCardLook: (look) => {
           wm.views.setCardLook(look)
@@ -129,7 +120,6 @@ export class DesktopUi implements ShellUi {
     )
     this.#topBar = this.#mountBar(main, signal, model, MAIN_OUTPUT)
     this.#hint = this.#mountHint(stage, signal, model, MAIN_OUTPUT)
-    if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
     wm.engine.frame.subscribe(() => this.#render(), signal)
     wm.views.onNewTerminalAvailabilityChange(() => this.#render(), signal)
   }
@@ -174,27 +164,6 @@ export class DesktopUi implements ShellUi {
     return hint
   }
 
-  #mountPanel(model: DesktopModel): Controls<DesktopModel> {
-    const { parts, signal, terminals } = this.ctx
-    const panel = new Controls(this.ctx.console, signal, model, this.ctx.active)
-    panel.slot.hidden = !model.panelOpen
-    panel.mount(parts.consolePanel, {
-      close: (button) =>
-        panel.add(
-          button,
-          () => this.#panel.hide(),
-          (state) => state.panelOpen && state.consoleAvailable,
-        ),
-      focusConsole: (button) =>
-        panel.add(
-          button,
-          () => terminals.console.focus(),
-          (state) => state.panelOpen && state.consoleAvailable,
-        ),
-    })
-    return panel
-  }
-
   #mountBar(parent: HTMLElement, signal: AbortSignal, model: DesktopModel, id: string) {
     const { wm, parts } = this.ctx
     const bar = new Controls(parent, signal, model, this.ctx.active)
@@ -210,13 +179,6 @@ export class DesktopUi implements ShellUi {
                 wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal),
               )
             : undefined,
-        ),
-      toggleConsole: (button) =>
-        bar.add(
-          button,
-          () => this.toggleConsole(),
-          (state) => main && state.live && state.consoleAvailable,
-          main ? layerControl((signal) => this.#panel.registerControl(button, signal)) : undefined,
         ),
       newTerminal: (button) =>
         bar.add(
@@ -260,24 +222,23 @@ export class DesktopUi implements ShellUi {
     this.#availability = LOCAL_BOOT
     this.#render()
     admit()
-    this.#panel.toPanel()
+    this.#showStage()
+  }
+
+  /** What the system writes is on the stage while no terminal can be. */
+  #showStage(): void {
+    if (!this.ctx.signal.aborted) this.ctx.console.hidden = this.#availability.live
   }
 
   following(mirrors: MirrorSet | undefined): void {
     if (this.ctx.signal.aborted) return
-    const entering = !this.#availability.live
     this.#availability = sharedTerminals(mirrors)
     this.#pending = false
     if (!mirrors) {
       this.#readiness = ShellReadiness.Starting
       this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
-      this.#panel.toStage()
-      this.#render()
-      return
     }
-    if (entering) this.#panel.toPanel()
-    if (!mirrors.console) this.#panel.hide()
-    else if (!mirrors.extras.length) this.#panel.show(this.ctx.terminals.canFocus())
+    this.#showStage()
     this.#render()
   }
 
@@ -293,7 +254,7 @@ export class DesktopUi implements ShellUi {
     this.#windows.close()
     this.#launcher.hide()
     if (!this.ctx.signal.aborted) this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
-    this.#panel.toStage()
+    this.#showStage()
     this.#render()
   }
 
@@ -303,29 +264,10 @@ export class DesktopUi implements ShellUi {
     this.#render()
   }
 
-  errorShown(takeFocus = true): void {
-    if (this.ctx.signal.aborted || !this.#availability.live || !this.#availability.consoleAvailable)
-      return
-    this.#launcher.hide()
-    this.#panel.show(takeFocus)
-  }
-
-  toggleConsole(): void {
-    if (this.ctx.signal.aborted || !this.#availability.live || !this.#availability.consoleAvailable)
-      return
-    this.#launcher.hide()
-    this.#panel.toggle()
-  }
-
-  /** The user asked for a window, so nothing of this mode stays above it or keeps the keyboard. */
-  #windowsInFront(): void {
-    this.#launcher.hide()
-    this.#panel.hide()
-  }
-
   newTerminal(output = MAIN_OUTPUT): void {
     if (!this.#canOpenTerminal()) return
-    this.#windowsInFront()
+    // The user asked for a window, so the launcher neither stays above it nor keeps the keyboard.
+    this.#launcher.hide()
     if (!this.#canOpenTerminal()) return
     const doc =
       output === MAIN_OUTPUT
@@ -348,15 +290,11 @@ export class DesktopUi implements ShellUi {
     if (this.ctx.signal.aborted || !this.#availability.live) return false
     const output = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
     if (output?.presentation !== Presentation.Single) return false
-    this.#windowsInFront()
+    this.#launcher.hide()
     return !this.ctx.signal.aborted && this.ctx.wm.toggleOverview()
   }
 
   layerDismissed(layer: LayerEntry): boolean {
-    if (layer === this.#panel.layer) {
-      this.#panel.dismissed()
-      return true
-    }
     if (layer !== this.#launcher.layer) return false
     this.#launcher.dismissed()
     return true
@@ -365,7 +303,7 @@ export class DesktopUi implements ShellUi {
   focusCleared(): void {}
 
   consoleInFront(): boolean {
-    return !this.#availability.live || this.#panel.open
+    return !this.#availability.live
   }
 
   setPendingClipboard(pending: boolean): void {
@@ -378,7 +316,7 @@ export class DesktopUi implements ShellUi {
     const { terminals, signal } = this.ctx
     if (signal.aborted || open || !mayTakeFocus(this.ctx)) return
     if (this.#availability.following) return terminals.restoreMirrorFocus()
-    if (terminals.first) terminals.console.focus()
+    terminals.focusStage()
   }
 
   #model(secondary?: DesktopOutput, choices = this.#windows.main): DesktopModel {
@@ -409,8 +347,6 @@ export class DesktopUi implements ShellUi {
       windowCount: output.windowIds.length,
       newTerminalAvailable,
       empty: newTerminalAvailable && !output.windowIds.length,
-      consoleInFront: this.consoleInFront(),
-      panelOpen: !secondary && this.#panel.open,
       launcherOpen: !secondary && wm.isOpen(LAUNCHER_LAYER),
       overviewOpen: wm.isOpen(OVERVIEW_LAYER.id),
       phone: output.presentation === Presentation.Single,
@@ -427,13 +363,10 @@ export class DesktopUi implements ShellUi {
     if (this.ctx.signal.aborted) return
     const model = this.#model()
     if (this.#hint.slot.hidden === model.empty) this.#hint.slot.hidden = !model.empty
-    const panel = this.#panelControls
-    if (panel && panel.slot.hidden === model.panelOpen) panel.slot.hidden = !model.panelOpen
     try {
       this.#topBar.update(model)
       this.#launcher.update(model)
       this.#hint.update(model)
-      panel?.update(model)
       for (const render of this.#otherBars) render()
     } catch (error) {
       this.ctx.fail(error)

@@ -115,10 +115,6 @@ test('pending and subsequent terminals share the current appearance across remou
   await ready(page)
   const desktop = await loadDesktopModule(page)
   const first = windowFrame(page, FIRST_TERMINAL)
-  await expect(page.locator('#console .ghostty-webgpu')).toHaveCSS(
-    'background-color',
-    'rgba(32, 48, 64, 0)',
-  )
   await marker(page)
   await expect.poll(() => colors(first)).toEqual(expect.arrayContaining(['203040', 'ff7700']))
   await raw(page)

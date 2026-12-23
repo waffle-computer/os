@@ -67,7 +67,7 @@ export interface WmFrame {
   readonly consoleFocused: boolean
   /**
    * The touch-key row has a terminal to type into: the front window is a terminal, or
-   * `/dev/console` is in front (Console mode) or open in its panel.
+   * `/dev/console` is in front (Console mode).
    */
   readonly keysVisible: boolean
   /** Every window, in window order. */

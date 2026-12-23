@@ -15,7 +15,7 @@ const labelled: FrameBuilder = ({ bar, window }) => {
   }
 }
 
-const panelFailure = new Error('Failed panel')
+const controlsFailure = new Error('Failed controls')
 
 function interrupt(
   host: ShellHost,
@@ -26,21 +26,25 @@ function interrupt(
 ) {
   const owner = new AbortController()
   let disposed = 0
-  const interrupted: ShellParts = {
-    ...custom,
-    consolePanel(context) {
-      const panel = modes.consolePanel(context)
+  const broken =
+    <Context>(build: (context: Context) => { dispose(): void }) =>
+    (context: Context) => {
+      const part = build(context)
       if (retire) owner.abort()
       return {
         update() {
-          throw panelFailure
+          throw controlsFailure
         },
         dispose() {
           disposed++
-          panel.dispose()
+          part.dispose()
         },
       }
-    },
+    }
+  const interrupted: ShellParts = {
+    ...custom,
+    emptyHint: broken(modes.emptyHint),
+    consoleMode: broken(modes.consoleMode),
   }
   try {
     host.attach(slots, interrupted, owner.signal)
@@ -85,9 +89,7 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
   add('Dispose shell', () => view.dispose())
   add('Stock shell', () => attach(parts))
   add('Custom shell', () => attach(custom))
-  add('Mixed shell', () =>
-    attach({ ...parts, topBar: modes.topBar, consolePanel: modes.consolePanel }),
-  )
+  add('Mixed shell', () => attach({ ...parts, topBar: modes.topBar, emptyHint: modes.emptyHint }))
   const editor = doc.createElement('input')
   editor.setAttribute('aria-label', 'Notebook')
   controls.append(editor)
@@ -112,8 +114,8 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
       feedback.textContent = String(error)
     }
   })
-  add('Fail panel', () => interrupt(host, slots, custom, feedback, false))
-  add('Retire panel', () => interrupt(host, slots, custom, feedback, true))
+  add('Fail controls', () => interrupt(host, slots, custom, feedback, false))
+  add('Retire controls', () => interrupt(host, slots, custom, feedback, true))
   add('Start twice', () => {
     feedback.textContent = host.start() === host.start() ? 'Joined startup' : 'Started twice'
   })
@@ -134,8 +136,8 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
   let failures = 0
   return (cause: unknown) => {
     failures++
-    feedback.textContent =
-      cause === panelFailure ? 'Panel failure ' + failures : 'Unexpected failure'
+    const expected = cause === controlsFailure
+    feedback.textContent = expected ? 'Controls failure ' + failures : 'Unexpected failure'
     attach(custom)
   }
 }

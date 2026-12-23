@@ -58,8 +58,6 @@ export interface WmViewsOptions extends OutputDragOptions {
   /** The focused Wayland client's keyboard, when a compositor runs. */
   readonly client: () => KeyboardClient | null
   readonly onNewTerminal: (output: string) => void
-  /** Shows or hides the `/dev/console` panel (Desktop mode chord). */
-  readonly onToggleConsole: () => void
   /**
    * The overview chord: the shell clears what it draws over the windows, then calls
    * `toggleOverview()`. `false` leaves the key to the page.
@@ -490,7 +488,6 @@ export class WmViews {
         client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: () => this.#newTerminal(outputId),
-        onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
         arrangeTarget: () => this.#arrangeTarget(view, signal),
       },

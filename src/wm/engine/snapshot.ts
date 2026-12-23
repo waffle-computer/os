@@ -36,7 +36,6 @@ export interface WmStateSnapshot {
   readonly windows: readonly WmSnapshotWindow[]
   /** Restore keys, most recently focused first. */
   readonly focusOrder: readonly string[]
-  readonly consoleOpen: boolean
 }
 
 const WINDOW_LIMIT = 256
@@ -192,7 +191,7 @@ export function parseSnapshot(input: unknown): WmStateSnapshot | null {
   const raw = fields(input)
   if (!raw || raw.version !== WM_SNAPSHOT_VERSION) return null
   const shell = oneOf<ShellModeValue>(raw.shell, SHELL_MODES)
-  if (shell === null || typeof raw.consoleOpen !== 'boolean') return null
+  if (shell === null) return null
   const outputs = uniqueBy(
     list(raw.outputs, SnapshotLimit.Outputs).map(parseOutput).filter(present),
     (output) => output.id,
@@ -211,6 +210,5 @@ export function parseSnapshot(input: unknown): WmStateSnapshot | null {
     outputs,
     windows,
     focusOrder,
-    consoleOpen: raw.consoleOpen,
   }
 }

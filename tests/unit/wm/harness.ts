@@ -227,7 +227,6 @@ export interface ViewHarness extends EngineHarness {
   newTerminals: number
   /** Opens the window the shell would, when one is asked for. */
   openTerminal: ((output: string) => void) | null
-  consoleToggles: number
   /** The window the pointer holds to move it. */
   held: string | null
   /** What the views read as the current time, in ms. */
@@ -281,7 +280,6 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     footer: { height: 0, covered: false },
     newTerminals: 0,
     openTerminal: null,
-    consoleToggles: 0,
     held: null,
     time: 0,
     client: null,
@@ -301,9 +299,6 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     onNewTerminal: (output) => {
       harness.newTerminals++
       harness.openTerminal?.(output)
-    },
-    onToggleConsole: () => {
-      harness.consoleToggles++
     },
     onToggleOverview: () => harness.toggleOverview(),
     onLayoutApplied: () => {

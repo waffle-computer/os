@@ -107,6 +107,10 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   const frame = windowFrame(page, FIRST_TERMINAL)
   await expect(frame.locator('.wos-win-title')).toHaveText('Terminal 1')
   await expect(page.locator('.wos-top-title')).toHaveText('Terminal 1')
+  await expectShortcutTitle(page.locator('.wos-top-new-term'), 'New terminal', {
+    spelled: 'Alt+Shift+Enter',
+    symbols: '⌥ ⇧ ↵',
+  })
   await expectShortcutTitle(frame.locator('.wos-win-max'), 'Maximize', {
     spelled: 'Alt+Shift+M',
     symbols: '⌥ ⇧ M',
@@ -278,6 +282,7 @@ test('closing the last window leaves the desktop up', async ({ page }) => {
   await expect(hint).toBeVisible()
   await expect(page.locator('.wos-top-bar')).toBeVisible()
   await expect(page.getByRole('status')).toHaveText('Shell ended')
+  await expect(hint.locator('p')).toHaveText('Shell ended')
   expect(await snapshot(desktop)).toMatchObject({ windowIds: [], consoleInFront: false })
 
   await hint.getByRole('button', { name: 'New terminal' }).click()
@@ -288,90 +293,15 @@ test('closing the last window leaves the desktop up', async ({ page }) => {
   await command(page, 'echo again', 'again')
 })
 
-test('the console drops down from the top bar and Alt+Shift+C', async ({ page }) => {
-  const desktop = await openDesktop(page)
-  const toggle = page.locator('.wos-top-console')
-  const panel = page.locator('#console')
-  await expect(panel).toBeHidden()
-  await expectShortcutTitle(toggle, 'Console', { spelled: 'Alt+Shift+C', symbols: '⌥ ⇧ C' })
-  await expectShortcutTitle(page.locator('.wos-top-new-term'), 'New terminal', {
-    spelled: 'Alt+Shift+Enter',
-    symbols: '⌥ ⇧ ↵',
-  })
-
-  await toggle.click()
-  await expect(panel).toBeVisible()
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  expect(await snapshot(desktop)).toMatchObject({ consoleOpen: true, consoleInFront: true })
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
-  await command(page, 'echo from-console', 'from-console')
-
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(panel).toBeHidden()
-  await expect
-    .poll(() => snapshot(desktop))
-    .toMatchObject({
-      consoleOpen: false,
-      focusedId: FIRST_TERMINAL,
-    })
-  await command(page, 'echo from-window', 'from-window')
-
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(panel).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(panel).toBeHidden()
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
-})
-
-test('a new terminal opens in front of the console panel, however it is asked for', async ({
-  page,
-}) => {
-  test.setTimeout(180_000)
-  const desktop = await openDesktop(page)
-  const panel = page.locator('#console')
-  const status = page.getByRole('status')
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(panel).toBeVisible()
-  await expect(status).toContainText('Ready')
-  await submit(page, 'exit')
-  await expect(status).toHaveText('Shell ended')
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(panel).toBeHidden()
-
-  const requests = [
-    () => page.keyboard.press('Alt+Shift+Enter'),
-    // A press outside the panel closes it by itself. The keyboard does not.
-    () => page.locator('.wos-top-new-term').press('Enter'),
-    async () => {
-      await page.locator('.wos-top-launcher').press('Enter')
-      await expect.poll(() => focusedItem(page)).toBe(LauncherItem.NewTerminal)
-      await page.keyboard.press('Enter')
-    },
-  ]
-  for (const [index, request] of requests.entries()) {
-    const id = `terminal-${index + 2}`
-    await page.keyboard.press('Alt+Shift+C')
-    await expect(panel).toBeVisible()
-    await expect(status).toHaveText('Shell ended')
-    await request()
-    await expect(windowFrame(page, id)).toBeVisible()
-    await expect(panel).toBeHidden()
-    expect(await snapshot(desktop)).toMatchObject({ focusedId: id, consoleInFront: false })
-    await ready(page)
-    await command(page, `echo from-${id}`, `from-${id}`)
-  }
-})
-
 test('the launcher steps through items by key; chords close it first', async ({ page }) => {
   const desktop = await openDesktop(page)
   const launcher = page.locator('.wos-launcher')
-  const panel = page.locator('#console')
 
   await page.locator('.wos-top-launcher').click()
   await expect(launcher).toBeVisible()
   await expect.poll(() => focusedItem(page)).toBe(LauncherItem.NewTerminal)
   await page.keyboard.press('ArrowDown')
-  expect(await focusedItem(page)).toBe(LauncherItem.Console)
+  expect(await focusedItem(page)).toBe(LauncherItem.Layout)
   await page.keyboard.press('End')
   expect(await focusedItem(page)).toBe(LauncherItem.PowerOff)
   await page.keyboard.press('ArrowDown')
@@ -382,12 +312,9 @@ test('the launcher steps through items by key; chords close it first', async ({ 
   expect(await focusedItem(page)).toBe(LauncherItem.NewTerminal)
   await expect(launcher).toBeVisible()
 
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(launcher).toBeHidden()
-  await expect(panel).toBeVisible()
-  await command(page, 'echo console', 'console')
   await page.keyboard.press('Escape')
-  await expect(panel).toBeHidden()
+  await expect(launcher).toBeHidden()
+  await command(page, 'echo first', 'first')
 
   await page.locator('.wos-top-launcher').click()
   await expect(launcher).toBeVisible()
@@ -400,7 +327,9 @@ test('the launcher steps through items by key; chords close it first', async ({ 
   await command(page, 'echo second', 'second')
 })
 
-test('power off from the launcher halts into one banner beside the console', async ({ page }) => {
+test("power off from the launcher halts into one banner beside the system's text", async ({
+  page,
+}) => {
   await openDesktop(page)
   await page.locator('.wos-top-launcher').click()
   await expect(page.locator('.wos-launcher')).toBeVisible()
@@ -415,24 +344,25 @@ test('power off from the launcher halts into one banner beside the console', asy
   await ready(page)
 })
 
-test('reboot from the launcher shows the console on the stage, then reopens Terminal 1', async ({
+test("reboot from the launcher shows the system's text on the stage, then reopens Terminal 1", async ({
   page,
 }) => {
   const desktop = await openDesktop(page)
-  const placements = await page.evaluateHandle(() => {
+  await expect(page.locator('#console')).toBeHidden()
+  const hidden = await page.evaluateHandle(() => {
     const el = document.querySelector<HTMLElement>('#console')!
-    const seen: string[] = []
-    const observer = new MutationObserver(() => seen.push(el.dataset.placement ?? ''))
-    observer.observe(el, { attributes: true, attributeFilter: ['data-placement'] })
+    const seen: boolean[] = []
+    const observer = new MutationObserver(() => seen.push(Boolean(el.hidden)))
+    observer.observe(el, { attributes: true, attributeFilter: ['hidden'] })
     return seen
   })
   await page.locator('.wos-top-launcher').click()
   await launcherItem(page, LauncherItem.Reboot).click()
   await expect
-    .poll(() => placements.evaluate((seen) => seen.filter((p, i) => p !== seen[i - 1]).join(',')), {
+    .poll(() => hidden.evaluate((seen) => seen.filter((h, i) => h !== seen[i - 1])), {
       timeout: 60_000,
     })
-    .toBe('stage,panel')
+    .toEqual([false, true])
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
   await ready(page)
   expect(await snapshot(desktop)).toMatchObject({
@@ -453,10 +383,6 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   const frames = other.locator('.wos-win')
   await expect(frames).toHaveCount(1)
   const desktop = await loadDesktopModule(other)
-  // A console granted before the first window may still hold focus.
-  if ((await snapshot(desktop)).consoleOpen)
-    await other.getByRole('button', { name: 'Console', exact: true }).click()
-  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
   await mirrorReady(other)
   await expect.poll(() => screen(other)).toContain(`shell=${shell}\n~ $`)
   await command(other, 'echo copy=$$', `copy=${shell}`)
@@ -473,19 +399,15 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   await frames.getByRole('button', { name: 'Close window' }).click()
   await expect(frames).toHaveCount(0)
   await command(page, 'echo survivor=$$', `survivor=${shell}`)
-  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: true })
-  await mirrorReady(other)
-  await command(other, 'target=panel; echo $target', 'panel')
   const next = await openTerminalWindow(page, leader)
   await expect(frames).toHaveCount(1)
   await expect(frames.locator('.wos-win-title')).toHaveText(
     await windowFrame(page, next).locator('.wos-win-title').innerText(),
   )
-  expect((await snapshot(desktop)).consoleInFront).toBe(true)
-  await command(other, 'echo still-$target', 'still-panel')
+  await mirrorReady(other)
+  await command(other, 'echo copied', 'copied')
   await windowFrame(page, next).getByRole('button', { name: 'Close window' }).click()
   await expect(frames).toHaveCount(0)
-  await mirrorReady(other)
   await other.close()
   await page.bringToFront()
   await command(page, 'echo original=$$', `original=${shell}`)

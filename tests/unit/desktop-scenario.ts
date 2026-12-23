@@ -5,10 +5,19 @@ import type { Session } from '../../src/session/session'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase, type State } from '../../src/session/state'
 import { fixture } from './fixture'
-import { desktopPage, openFakeTerminal, Scenario, startConsole } from './fixtures/desktop'
+import {
+  desktopPage,
+  openFakeTerminal,
+  prepareControlledFakeTerminal,
+  Scenario,
+  startConsole,
+} from './fixtures/desktop'
 import { encode } from './fixtures/terminal-view'
 
-await mock.module('../../src/terminal/terminal', () => ({ openTerminal: openFakeTerminal }))
+await mock.module('../../src/terminal/terminal', () => ({
+  openTerminal: openFakeTerminal,
+  prepareTerminal: prepareControlledFakeTerminal,
+}))
 
 function nextClosed(session: Session) {
   const closed = Promise.withResolvers<State>()

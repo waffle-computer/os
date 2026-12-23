@@ -32,7 +32,7 @@ import {
   WIDTH,
 } from './phone'
 import { SLOW_TAPS } from './touch'
-import { screen, test } from './workspace'
+import { test } from './workspace'
 
 test.use(PHONE)
 test.use(SLOW_TAPS)
@@ -193,27 +193,6 @@ test('a card has the touch keys under its terminal, where they are in the app', 
   const row = (await frame.locator('.wos-card-under .touch-keys').boundingBox())!
   expect(row.y).toBeGreaterThanOrEqual(small.y + small.height)
   expect(row.y + row.height).toBeCloseTo(box.y + box.height, 0)
-})
-
-test('the touch keys type into a console opened over the picker', async ({ page }) => {
-  await openDesktop(page)
-  await openOverview(page)
-  await restingBox(card(page, FIRST_TERMINAL))
-  const panel = page.locator('#console')
-  await expect(keys(page)).toBeHidden()
-  await page.locator('.wos-top-console').tap()
-  await expect(panel).toBeVisible()
-  await expect(keys(page)).toBeVisible()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  // A tap on the row, where the picker's cards reach down to as well.
-  await keys(page).getByRole('button', { name: 'Ctrl-C', exact: true }).tap()
-  await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
-  await expect(panel).toBeVisible()
-
-  await page.locator('.wos-top-console').tap()
-  await expect(panel).toBeHidden()
-  await expect(keys(page)).toBeHidden()
-  await expect(glass(page)).toBeVisible()
 })
 
 test('a card’s name stands over its middle, or after its icon in a stack', async ({ page }) => {

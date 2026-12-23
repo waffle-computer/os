@@ -233,17 +233,12 @@ test('moving focus to a card off the screen brings it to the middle, with its wi
   await expectInPlace(card(page, front))
 })
 
-test('the console button keeps the right edge of the status bar with no app open', async ({
-  page,
-}) => {
+test('the app pill leaves the status bar with the last app', async ({ page }) => {
   await openDesktop(page)
-  const consoleButton = page.locator('.wos-top-console')
   await expect(appPill(page)).toBeVisible()
-  const withApp = (await consoleButton.boundingBox())!
   await submit(page, 'exit')
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
   await expect(appPill(page)).toBeHidden()
-  expect(await consoleButton.boundingBox()).toEqual(withApp)
 })
 
 test('the overview belongs to a live shell: powering off closes it, and it stays shut', async ({

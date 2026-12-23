@@ -14,13 +14,18 @@ import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
 import {
   createStubSession,
   desktopPage,
+  fakePrepared,
   openControlledFakeTerminal,
+  prepareControlledFakeTerminal,
   openFakeTerminal,
   setFakeTerminalOpener,
+  setFakeTerminalPreparer,
 } from './fixtures/desktop'
+import type { FakeElement } from './wm/fake-dom'
 
 await mock.module('../../src/terminal/terminal', () => ({
   openTerminal: openControlledFakeTerminal,
+  prepareTerminal: prepareControlledFakeTerminal,
 }))
 
 const ConsoleScenario = {
@@ -694,4 +699,126 @@ test('detached PageHost still conceals stage immediately and ShellWm dedupes unc
 
   attached.dispose()
   await host.shutdown()
+})
+
+/** Desktop mode, whose first terminal is held until the test settles it. */
+function startDesktop(load: (session: Session) => Promise<Session>) {
+  const events: string[] = []
+  const page = desktopPage()
+  const session = createTrackedSession(events)
+  /** Settles with what notes that the terminal is disposed. */
+  const terminal = Promise.withResolvers<() => void>()
+  const signals: (AbortSignal | undefined)[] = []
+  setFakeTerminalPreparer(async (mount, signal) => {
+    signals.push(signal)
+    return fakePrepared(mount, await terminal.promise)
+  })
+  const loadSpy = spySessionLoad(() => load(session))
+  const host = createShellHost({ roots: page.roots, mode: ShellMode.Desktop })
+  host.attach(page.slots, defaultParts)
+  const starting = host.start()
+  return {
+    events,
+    page,
+    session,
+    terminal,
+    signals,
+    host,
+    starting,
+    async cleanup() {
+      terminal.resolve(() => {})
+      await host.shutdown()
+      loadSpy.mockRestore()
+      setFakeTerminalPreparer()
+    },
+  }
+}
+
+test('Desktop shows its bar and the system messages before any terminal file is there', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDesktop((session) => Promise.resolve(session))
+    const { host, page, session, terminal } = ctx
+    try {
+      await Bun.sleep(0)
+      const bar = (page.roots.main as unknown as FakeElement).findFirst(
+        (el) => el.className === 'wos-top-bar',
+      )
+      expect(bar).not.toBeNull()
+      expect(host.controller().visibleLines()).toEqual([''])
+      expect(ctx.events).toEqual([])
+      terminal.resolve(() => {})
+      await ctx.starting
+      expect(ctx.events).toEqual(['open'])
+      expect(session.firstWindowTitle).toBe('Terminal 1')
+      await session.output!(new TextEncoder().encode('\x1b[1mWelcome\x1b[0m\r\n'))
+      expect(host.controller().visibleLines()).toEqual(['Welcome', ''])
+      session.onOutputError!(new Error('A page error'))
+      expect(host.controller().visibleLines()).toContain('A page error')
+    } finally {
+      await ctx.cleanup()
+    }
+    // Console mode may use the same session next.
+    expect(session.firstWindowTitle).toBeUndefined()
+  })
+})
+
+test('a Desktop without its terminal files fails before the session starts', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDesktop((session) => Promise.resolve(session))
+    try {
+      ctx.terminal.reject(new Error('Ghostty init failed'))
+      await expect(ctx.starting).rejects.toThrow('Ghostty init failed')
+      expect(ctx.session.onChange).toBeUndefined()
+      expect(ctx.events).toEqual([])
+      expect(ctx.host.signal.aborted).toBe(true)
+      expect(ctx.page.roots.terminal.children).toHaveLength(0)
+      // What is still on its way for the terminal goes with the failure's last check.
+      expect(ctx.signals.map((signal) => signal?.aborted)).toEqual([false])
+      ctx.host.takeFailedStart()!.stop()
+      expect(ctx.signals.map((signal) => signal?.aborted)).toEqual([true])
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('a Desktop closed while its terminal is made leaves nothing behind', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDesktop((session) => Promise.resolve(session))
+    let disposed = 0
+    try {
+      await Bun.sleep(0)
+      const closing = ctx.host.shutdown()
+      ctx.terminal.resolve(() => disposed++)
+      await Promise.all([closing, ctx.starting])
+      expect(disposed).toBe(1)
+      expect(ctx.events).toEqual([])
+      expect(ctx.page.roots.terminal.children).toHaveLength(0)
+      const main = ctx.page.roots.main as unknown as FakeElement
+      expect(main.findFirst((el) => el.className.includes('wos-terminal-mount'))).toBeNull()
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('a Desktop whose system does not start keeps no terminal out of sight', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDesktop((session) => Promise.resolve(session))
+    let disposed = 0
+    const main = ctx.page.roots.main as unknown as FakeElement
+    const mount = () => main.findFirst((el) => el.className.includes('wos-terminal-mount'))
+    try {
+      ctx.terminal.resolve(() => disposed++)
+      await ctx.starting
+      expect(mount()).not.toBeNull()
+      expect(disposed).toBe(0)
+      ctx.session.onChange!({ phase: Phase.Failed, message: 'The network is down.' })
+      expect(mount()).toBeNull()
+      expect(disposed).toBe(1)
+    } finally {
+      await ctx.cleanup()
+    }
+    expect(disposed).toBe(1)
+  })
 })

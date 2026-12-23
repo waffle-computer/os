@@ -34,7 +34,6 @@ export interface ShellWmCallbacks extends Omit<WmEffectsPort, 'arranged'> {
   newTerminal(output: string): void
   canTransfer(id: string, mount: HTMLElement): boolean
   outputDrop(drop: OutputDrop): void
-  toggleConsole(): void
   /** The overview chord; `false` leaves the key to the page. */
   toggleOverview(): boolean
   keyboard(): KeyboardClient | null
@@ -139,7 +138,6 @@ export class ShellWm {
       readViewport: (output) => this.outputs.read(output),
       canTransfer: (id, mount) => callbacks.canTransfer(id, mount),
       onOutputDrop: (drop) => callbacks.outputDrop(drop),
-      onToggleConsole: () => callbacks.toggleConsole(),
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
       onWindowHeld: (id) => callbacks.windowHeld(id),

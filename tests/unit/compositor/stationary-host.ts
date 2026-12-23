@@ -134,7 +134,6 @@ class StationaryHost {
       clock: new ManualClock(),
       client: () => null,
       onNewTerminal: () => {},
-      onToggleConsole: () => {},
       onToggleOverview: () => false,
       onLayoutApplied: () => this.h.host.handleLayoutReported(),
       onWindowHeld: (id) => this.h.host.handleWindowHeld(id),
