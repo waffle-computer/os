@@ -12,6 +12,7 @@ import {
   type BootSessionContext,
   type BootTriggerValue,
 } from './bootloader/contract'
+import { cancelEarlyDownloads } from './early/downloads'
 import { FailedLoad } from './session/load'
 import { reloadPage } from './session/reload'
 import { describe } from './session/state'
@@ -110,6 +111,7 @@ function abortToReload(
   panic: HTMLElement | null,
   detail: string,
 ): void {
+  cancelEarlyDownloads()
   window.dispatchEvent(new Event(BOOT_ABORT))
   hideBootloader(bootloader)
   if (panic) offerReload(panic, detail)
@@ -146,6 +148,7 @@ function showPanic(
   error: unknown,
   load?: FailedLoad,
 ): void {
+  cancelEarlyDownloads()
   hideBootloader(bootloader)
   if (!panic) return
   const message = `Kernel panic: could not open tty1\n${describe(error)}\n\nPress Enter to retry.`
@@ -266,6 +269,7 @@ async function openMenu(
   panic: HTMLElement | null,
   trigger: BootTriggerValue,
 ): Promise<void> {
+  cancelEarlyDownloads()
   hidePanic(panic)
   prepareMenuLoadingFrame(bootloader)
   let mod: BootloaderModule

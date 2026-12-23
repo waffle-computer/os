@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PageLoad } from '../../scripts/update-contract'
 import { loaderAssets, networkDependency, requiredAssets, wafflifyLoader } from '../required-assets'
+import { listen } from './local-server'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -233,6 +234,10 @@ export async function switchSite(
   const arrived = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
+  // The page asks for its first files beside its entry. The cutover comes once the entry is there.
+  const entry = asset(root, 'index')
+  const started = Promise.withResolvers<void>()
+  if (live || targets.includes(entry)) started.resolve()
   if (!consoleFirst && !slowCheck) answered.resolve()
   const wait = () => {
     arrived.resolve()
@@ -257,6 +262,7 @@ export async function switchSite(
     const emulatorFails = (consoleFirst || slowSession) && path === emulator
     const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
     const corrupt = hit && scenario === Scenario.Corrupt && method !== HEAD
+    if (path === entry) response.once('finish', () => started.resolve())
     if (hit && !cut && !switched) await wait()
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
@@ -297,11 +303,7 @@ export async function switchSite(
   const server = createServer((request, response) => {
     void serve(request, response).catch(() => response.destroy())
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  assert(address && typeof address !== 'string')
-  const origin = 'http://127.0.0.1:' + address.port
+  const { origin, close } = await listen(server)
   const html = readFileSync(join(root, 'a/dist/index.html'), 'utf8')
   const required = html.match(/name="waffle-required-network" content="([^"]+)"/)?.[1]?.split(' ')
   return {
@@ -321,7 +323,7 @@ export async function switchSite(
     },
     async switch() {
       const hit = await capped(
-        arrived.promise.then(() => true),
+        Promise.all([arrived.promise, started.promise]).then(() => true),
         REQUEST_CAP_MS,
         false,
       )
@@ -332,9 +334,7 @@ export async function switchSite(
     async [Symbol.asyncDispose]() {
       released.resolve()
       answered.resolve()
-      const closed = new Promise((resolve) => server.close(resolve))
-      server.closeAllConnections()
-      await closed
+      await close()
     },
   }
 }

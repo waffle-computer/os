@@ -6,7 +6,7 @@ Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"
 
 ## When an open page loses a file
 
-If startup fails, the page checks the failed file only when it can identify a required script, stylesheet or one of the console's Wasm files. A 404 from a different build offers **Reload**. Reload keeps the page URL and shell choice. It never erases the workspace. A missing speculative preload, an offline request or a Worker error without an attributable URL keeps the usual diagnostic.
+If startup fails, the page checks the failed file only when it can identify a required script, stylesheet or one of the console's Wasm files. A 404 from a different build offers **Reload**. Reload keeps the page URL and shell choice. It never erases the workspace. A missing speculative preload, an offline request or a Worker error without an attributable URL keeps the usual diagnostic. The page asks for its [first files](architecture/owners.md#first-files) before its own code runs, and a required file that failed that early is checked in the same way.
 
 After an update the console's files, the session's files or both can be missing. A missing file of either one offers **Reload**. If the console fails while the session is still loading, the page says that it is checking for an update and waits up to five seconds for the session's answer. Otherwise it shows why the console failed. In the rare case where that check starts just before the five seconds are over, the reason can appear almost eight seconds after the failure. A Wasm file that arrived but does not compile keeps the browser's own message and is not checked.
 

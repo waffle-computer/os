@@ -33,10 +33,17 @@ async function compile(response: Response): Promise<WebAssembly.Module> {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-async function loadWasm(file: string, signal?: AbortSignal): Promise<WebAssembly.Module> {
+/** `fetch`, or whatever the page puts in its place. */
+export type FetchFile = (url: string, init: { signal?: AbortSignal }) => Promise<Response>
+
+async function loadWasm(
+  file: string,
+  request: FetchFile,
+  signal?: AbortSignal,
+): Promise<WebAssembly.Module> {
   const { href } = new URL(file, location.href)
   try {
-    const response = await fetch(href, { signal })
+    const response = await request(href, { signal })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return await compile(response)
   } catch (cause) {
@@ -57,8 +64,9 @@ function failedDownload(load: Promise<unknown>): Promise<string | undefined> {
 export async function loadWasmFiles(
   files: readonly string[],
   signal?: AbortSignal,
+  request: FetchFile = fetch,
 ): Promise<readonly WebAssembly.Module[]> {
-  const loads = files.map((file) => loadWasm(file, signal))
+  const loads = files.map((file) => loadWasm(file, request, signal))
   try {
     return await Promise.all(loads)
   } catch (cause) {

@@ -18,7 +18,8 @@ import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './dis
 import { inspect, reusable, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import { pendingPrograms } from './pending'
-import { fetchUnit, SLOTS, type HydratedPayload } from './download'
+import { download, fetchUnit, SLOTS, type HydratedPayload } from './download'
+import type { FetchFile } from './load'
 
 // Bound both metadata churn (stdlib) and dirty executable bytes before an idle handoff.
 const CHECKPOINT_FILES = 64
@@ -33,6 +34,7 @@ type Plan = {
   scan?: Scan
   payloads?: readonly HydratedPayload[]
   existingByUnit?: ReadonlyMap<string, Uint8Array>
+  request?: FetchFile
 }
 
 export function reusablePayloads(previous: Manifest, image: Image, scan: Scan): HydratedPayload[] {
@@ -58,7 +60,7 @@ export function reusablePayloads(previous: Manifest, image: Image, scan: Scan): 
   return reused
 }
 
-async function bootFiles(image: Image, signal: AbortSignal, scan?: Scan) {
+async function bootFiles({ image, signal, request }: Plan, scan?: Scan) {
   const boot = new Map<string, Uint8Array>()
   const queue = image.units.filter(
     (unit) =>
@@ -70,7 +72,8 @@ async function bootFiles(image: Image, signal: AbortSignal, scan?: Scan) {
   async function worker() {
     while (queue.length && !joined.aborted) {
       const unit = queue.shift()!
-      const payload = await fetchUnit(image, unit, joined)
+      const bytes = await download(image.urls[unit.name]!, unit.file.bytes, joined, { request })
+      const payload = await fetchUnit(image, unit, joined, [], bytes)
       boot.set(unit.file.path, payload.bytes)
     }
   }
@@ -253,7 +256,7 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
     await sync(root)
     const scan = plan.scan ?? (previous ? await inspect(root, previous, signal) : undefined)
     const resolved = resolveGeneration(plan, id, scan)
-    const boot = await bootFiles(plan.image, signal, scan)
+    const boot = await bootFiles(plan, scan)
     signal.throwIfAborted()
     try {
       await reserve(root, id, signal, prior)

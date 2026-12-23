@@ -10,7 +10,7 @@ import { PreviewDemos } from './demos'
 import type { HostCommandDelegate, StatusSnapshot } from './host-commands'
 import { HostControlServer, type InitLifecycleEvent } from './host-control'
 import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
-import { SystemLoad, type ObserveLoad } from './load'
+import { observed, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import type { PendingPrograms } from './pending'
 import { Provisioner } from './provision'
@@ -105,9 +105,7 @@ export class GuestServices {
     const control = new AbortController()
     const warmupSignal = AbortSignal.any([signal, control.signal])
     const network = startRuntimeService(() =>
-      observeLoad
-        ? observeLoad(SystemLoad.Network, () => runtime.network(), warmupSignal)
-        : runtime.network(),
+      observed(observeLoad, SystemLoad.Network, () => runtime.network(), warmupSignal),
     )
     return {
       network,

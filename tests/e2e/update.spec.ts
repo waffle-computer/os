@@ -115,6 +115,9 @@ const networkIsolated: readonly string[] = [
 ]
 // Boot needs all three. Wafflify's loader is a static import of the process broker.
 const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
+const system = networkIsolated.concat(bootIsolated)
+/** The entry is no import. The others expire with everything else, and an import can fail first. */
+const anyRoute: readonly string[] = ['index', 'runtime', 'boot-system']
 const isolated: readonly string[] = ['terminal-io'].concat(networkIsolated, bootIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
   isolated,
@@ -146,8 +149,11 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     }
     if (name === Target.NetworkDependency) expect(site.required).toContain(site.target)
     await expect.poll(() => events.some((event) => event.includes(site.target))).toBe(true)
-    if (name !== 'index')
-      await expect.poll(() => events.some((event) => event.includes('vite'))).toBe(true)
+    if (!anyRoute.includes(name)) {
+      // A script of the system is found missing before anything imports it.
+      const imported = !system.includes(name)
+      await expect.poll(() => events.some((event) => event.includes('vite'))).toBe(imported)
+    }
     await test.info().attach('load evidence', {
       body: JSON.stringify({ events, heads, requests: site.requests }),
       contentType: 'application/json',
@@ -437,10 +443,11 @@ test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cl
   expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
 })
 
-test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
+test('a speculative miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, Target.Wafflify, Scenario.Evaluate)
+  // No start names this file, so the first request for it comes from the code that throws.
+  await using site = await switchSite(stages, 'run-command', Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')

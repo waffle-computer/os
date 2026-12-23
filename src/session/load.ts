@@ -20,3 +20,23 @@ export type ObserveLoad = <T>(
   load: () => Promise<T>,
   signal: AbortSignal,
 ) => Promise<T>
+
+/** Runs `load`, watched when the page asked for that. */
+export function observed<T>(
+  observe: ObserveLoad | undefined,
+  owner: SystemLoad,
+  load: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  return observe ? observe(owner, load, signal) : load()
+}
+
+/** `fetch`, or what the page puts in its place because it has asked for some files already. */
+export type FetchFile = (url: string | URL, init: { signal: AbortSignal }) => Promise<Response>
+
+/** What the page adds to a boot, because it has asked for the first files already. */
+export interface EarlyFilesPort {
+  readonly request: FetchFile
+  /** Runs before the boot's first Worker. It can fail the boot with a `FailedLoad`. */
+  beforeWorkers(signal: AbortSignal): Promise<void>
+}

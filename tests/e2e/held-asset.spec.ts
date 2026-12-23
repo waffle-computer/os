@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { Phase } from '../../src/session/state'
 import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -9,19 +9,23 @@ test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 test.describe.configure({ timeout: 120_000 })
 
-test('a request that arrives after the wait starts is still held', async ({ page }) => {
+/** The page has asked for bash, and the boot has yet to want it. */
+const untakenBash = (page: Page) =>
+  page.evaluate(() => {
+    const files = Array.from(globalThis.waffleEarly!.downloads.keys())
+    return files.some((file) => file.endsWith('/bash.wasm'))
+  })
+
+test('a file that the boot wants after the wait starts is still held', async ({ page }) => {
   const terminal = await holdAsset(page, TERMINAL_WASM)
   const boot = await holdAsset(page, BOOT_PACKAGE)
   await navigate(page, '/')
   await waitForAsset(page, terminal)
-  let requested = false
-  page.on('request', (request) => {
-    if (request.url().endsWith('/bash.wasm')) requested = true
-  })
+  expect(await untakenBash(page)).toBe(true)
   const waiting = waitForAsset(page, boot)
   terminal.release()
   await waiting
-  expect(requested).toBe(true)
+  expect(await untakenBash(page)).toBe(false)
   await expect(page.getByRole('status')).toContainText('Booting')
   boot.release()
 })

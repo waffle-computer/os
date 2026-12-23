@@ -1,3 +1,4 @@
+import type { FetchFile } from './load'
 import { readPayloadArchive } from './archive'
 import { Mode, type FileRecord, type Image, type PayloadDescriptor, type Unit } from './catalog'
 import { digest } from './disk'
@@ -42,7 +43,13 @@ function failed(response: Response, url: string | URL) {
   return new Permanent(message)
 }
 
-async function attempt(url: string | URL, length: number, stop: AbortSignal, stallMs: number) {
+async function attempt(
+  url: string | URL,
+  length: number,
+  stop: AbortSignal,
+  stallMs: number,
+  request: FetchFile,
+) {
   const abort = new AbortController()
   const signal = AbortSignal.any([stop, abort.signal])
   let quiet = 0
@@ -52,7 +59,7 @@ async function attempt(url: string | URL, length: number, stop: AbortSignal, sta
   }, stallMs / STALL_CHECKS)
   try {
     signal.throwIfAborted()
-    const response = await fetch(url, { signal })
+    const response = await request(url, { signal })
     if (!response.ok || !response.body) throw failed(response, url)
     const reader = response.body.getReader()
     const bytes = new Uint8Array(length)
@@ -94,11 +101,11 @@ export async function download(
   url: string | URL,
   length: number,
   stop: AbortSignal,
-  policy = RETRY,
+  { policy = RETRY, request = fetch }: { policy?: RetryPolicy; request?: FetchFile } = {},
 ) {
   for (let tries = 1; ; tries++) {
     try {
-      return await attempt(url, length, stop, policy.stallMs)
+      return await attempt(url, length, stop, policy.stallMs, request)
     } catch (error) {
       if (stop.aborted || error instanceof Permanent || tries >= policy.attempts) throw error
     }
