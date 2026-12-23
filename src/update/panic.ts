@@ -15,8 +15,17 @@ const UPDATE: Offer = { title: UPDATED, label: RELOAD }
 /** The page has no code yet, so only a new document can try again. */
 const START: Offer = { title: 'Waffle OS could not start', label: RETRY }
 
-/** Before a shell exists a native button owns keyboard activation. Each offer reloads the page. */
-function show(panic: HTMLElement, offer: Offer, detail: string, signal?: AbortSignal): void {
+/**
+ * Before a shell exists a native button owns keyboard activation. Each offer reloads the page, and
+ * says so through `pressed` first.
+ */
+function show(
+  panic: HTMLElement,
+  offer: Offer,
+  detail: string,
+  signal?: AbortSignal,
+  pressed?: () => void,
+): void {
   if (signal?.aborted) return
   const button = document.createElement('button')
   button.type = 'button'
@@ -30,8 +39,9 @@ function show(panic: HTMLElement, offer: Offer, detail: string, signal?: AbortSi
     () => {
       if (button.disabled || !button.isConnected) return
       button.disabled = true
+      pressed?.()
       void reloadPage().catch((error: unknown) => {
-        if (button.isConnected) show(panic, offer, String(error), signal)
+        if (button.isConnected) show(panic, offer, String(error), signal, pressed)
       })
     },
     { signal },
@@ -42,6 +52,11 @@ export function offerReload(panic: HTMLElement, detail: string, signal?: AbortSi
   show(panic, UPDATE, detail, signal)
 }
 
-export function offerRetry(panic: HTMLElement, detail: string, signal?: AbortSignal): void {
-  show(panic, START, detail, signal)
+export function offerRetry(
+  panic: HTMLElement,
+  detail: string,
+  signal: AbortSignal,
+  pressed: () => void,
+): void {
+  show(panic, START, detail, signal, pressed)
 }

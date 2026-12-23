@@ -12,7 +12,7 @@ After an update the console's files, the session's files or both can be missing.
 
 The page holds a failure back for up to three seconds while it checks the file. It shows the failure after that and lets the check run for up to 30 seconds. **Reload** replaces the failure if the check then proves an update. A retry or the boot menu cancels the check. The boot menu and its reset view keep their own message, because they offer other choices beside it.
 
-If the page's own first script does not arrive, nothing else can start. The page checks that script in the same way and offers **Retry**, which loads the page again, unless the check proves an update.
+If the page's own first script does not arrive, nothing else can start. The page checks that script in the same way and offers **Retry**, which loads the page again, unless the check proves an update. Pressing **Retry** ends the check.
 
 The first program that forks makes the runtime download `wafflify.wasm`. Init forks to start the first shell, so this happens during startup. The runtime asks again once after a dropped connection or a 5xx answer. If the file still does not load, it tells the page why. The page then asks the user to check the connection and try again, or to reload if the site refused the file or sent something else. Console mode halts with **Retry**. Desktop shows the message in the bar until a shell starts.
 
