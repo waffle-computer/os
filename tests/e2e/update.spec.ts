@@ -401,6 +401,17 @@ for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
   })
 }
 
+test('an entry without a connection offers Retry', async ({ page }) => {
+  const entry = '**/assets/index-*.js'
+  await page.route(entry, (route) => route.abort('internetdisconnected'))
+  await navigate(page, '/?shell=console')
+  await expect(button(page, 'Retry')).toBeVisible()
+  await page.unroute(entry)
+  await button(page, 'Retry').click()
+  await ready(page)
+  await expect(page.locator('#panic')).toBeHidden()
+})
+
 for (const [name, scenario] of [
   ['bootloader', Scenario.Expire],
   ['mode', Scenario.Isolated],
