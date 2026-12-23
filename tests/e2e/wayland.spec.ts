@@ -90,7 +90,7 @@ test('failed compositor worker download disconnects waiting and subsequent Wayla
 }) => {
   await context.route(COMPOSITOR_WORKER_CHUNK, (route) => route.abort('failed'))
   const requests = trackRequests(page)
-  const desktop = await openDesktop(page)
+  await openDesktop(page)
 
   const guestWasm = await buildWaylandShmGuestWasm()
   await installBinary(page, '/home/user/wl-shm', guestWasm)

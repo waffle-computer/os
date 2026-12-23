@@ -216,13 +216,18 @@ test('a kernel panic closes the windows and shows the messages, the reason and R
   await expectOneShell(page)
 })
 
-test('the text on the stage reads like a terminal, can be copied and is not announced', async ({
-  page,
-}) => {
+/** Powers off a Desktop, which leaves only the system's text on the stage. */
+async function haltedLog(page: Page) {
   await openDesktop(page)
   await submit(page, 'poweroff')
   await expect(confirmBar(page, RecoveryBanner.Halted)).toBeVisible({ timeout: 30_000 })
-  const text = log(page)
+  return log(page)
+}
+
+test('the text on the stage reads like a terminal, can be copied and is not announced', async ({
+  page,
+}) => {
+  const text = await haltedLog(page)
   await expect(text).toContainText('waffle init: kernel')
   await expect(text).toHaveCSS('font-family', /^"JetBrains Mono/)
   await expect(text.locator('xpath=ancestor-or-self::*[@aria-live or @role="log"]')).toHaveCount(0)
@@ -353,10 +358,7 @@ test.describe('on a phone', () => {
   test('a tap on the text of a halted system opens no keyboard, and the lines wrap', async ({
     page,
   }) => {
-    await openDesktop(page)
-    await submit(page, 'poweroff')
-    await expect(confirmBar(page, RecoveryBanner.Halted)).toBeVisible({ timeout: 30_000 })
-    const text = log(page)
+    const text = await haltedLog(page)
     const box = (await text.boundingBox())!
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
     const typing = await page.evaluate(() => document.activeElement?.matches('input, textarea'))
