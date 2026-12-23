@@ -357,7 +357,8 @@ export class LocalTerminals {
     const sought = this.first?.disconnected()
     const reason = this.host.terminalOpenError
     for (const entry of Array.from(this.terminals.values())) {
-      if (entry.pid !== undefined) this.watchShell(entry, entry.pid)
+      // The end of Console mode's shell powers off, which must not get ahead of a halt or reboot.
+      if (entry.pid !== undefined && !entry.primary) this.watchShell(entry, entry.pid)
       if (entry.handshakeDone || entry.closed || entry === sought) continue
       entry.handshakeDone = true
       this.retireTerminal(entry)

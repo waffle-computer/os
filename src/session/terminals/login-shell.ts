@@ -102,8 +102,9 @@ export async function findLoginShell(
 }
 
 /**
- * Waits until the process `pid` is gone or `signal` aborts. A kernel never uses a PID twice.
- * Rejects if the process list can't be read.
+ * Waits until the process `pid` is gone or `signal` aborts. A kernel never uses a PID twice. The
+ * first look is not at once, because init also hangs up when it halts the system, and then the end
+ * of the boot is the news. Rejects if the process list can't be read.
  */
 export async function shellEnded(
   files: ProcessFiles,
@@ -111,8 +112,8 @@ export async function shellEnded(
   signal: AbortSignal,
 ): Promise<void> {
   while (!signal.aborted) {
+    await pause(WATCH_MS)
     const found = await processState(files, pid)
     if (!found || found.state === ZOMBIE) return
-    await pause(WATCH_MS)
   }
 }

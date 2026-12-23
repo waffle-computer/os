@@ -137,6 +137,14 @@ async function expectOneShell(page: Page) {
   await expect(terminals(page)).toHaveCount(1)
 }
 
+/** The last shell is gone, with its window, and the system runs on. */
+async function expectNoShell(page: Page) {
+  await expect(terminals(page)).toHaveCount(0)
+  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
+  await expect.poll(() => loginShells(page)).toEqual([])
+  expect(await phase(page)).toBe(Phase.Ready)
+}
+
 test('a Desktop boot has one shell, and its window shows the welcome text and a clean prompt', async ({
   page,
 }) => {
@@ -145,10 +153,7 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
   await expect(page.locator('#console')).toBeHidden()
 
   await submit(page, 'exit')
-  await expect(terminals(page)).toHaveCount(0)
-  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
-  await expect.poll(() => loginShells(page)).toEqual([])
-  expect(await phase(page)).toBe(Phase.Ready)
+  await expectNoShell(page)
 
   await hint(page).getByRole('button', { name: 'New terminal' }).click()
   await ready(page)
@@ -361,11 +366,9 @@ test.describe('init gave up on the page', () => {
 
       if (end === 'exit') await submit(page, 'exit')
       else await close(page, FIRST_TERMINAL)
-      await expect(terminals(page)).toHaveCount(0)
-      await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
-      await expect.poll(() => loginShells(page)).toEqual([])
+      await expectNoShell(page)
       // Init and the kernel run on. Only a reboot brings a shell back.
-      expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
+      expect((await sessionState(page)).bootId).toBe(bootId)
       await hint(page).getByRole('button', { name: 'New terminal' }).click()
       await expect(confirmBar(page, NOTICE)).toContainText(LOST_INIT)
       await expect(terminals(page)).toHaveCount(0)
@@ -421,10 +424,7 @@ test('init lost before it reported leaves the shell where init started it', asyn
   await command(page, 'echo named', 'named')
 
   await submit(page, 'exit')
-  await expect(terminals(page)).toHaveCount(0)
-  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
-  await expect.poll(() => loginShells(page)).toEqual([])
-  expect(await phase(page)).toBe(Phase.Ready)
+  await expectNoShell(page)
 })
 
 test('a window goes with its shell after init is lost', async ({ page }) => {

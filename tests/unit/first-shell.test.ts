@@ -54,7 +54,7 @@ afterEach(async () => {
   }
 })
 
-async function boot(processes: Processes = new Map()) {
+async function boot(processes: Processes = new Map(), title: string | null = TITLE) {
   const harness = fixture()
   running.push(harness)
   const { session, fs, boots } = harness
@@ -66,7 +66,7 @@ async function boot(processes: Processes = new Map()) {
       path === '/proc' ? files.root(path, options) : root(path, options),
   })
   const printed: string[] = []
-  session.firstWindowTitle = TITLE
+  session.firstWindowTitle = title ?? undefined
   session.output = (bytes) => void printed.push(decode(bytes))
   await session.open()
   const { consoleHandle: console, extraHandles } = boots[0]!
@@ -318,6 +318,32 @@ test('a terminal whose shell init reported ends with that shell when init is gon
   processes.delete(7)
   await exited
   expect(news).toEqual(['exited'])
+})
+
+test('a system that halts is not taken for shells that exited', async () => {
+  for (const [mode, terminal] of Object.entries({ Desktop: ON_WINDOW, Console: ON_CONSOLE })) {
+    const desktop = terminal === ON_WINDOW
+    const processes: Processes = new Map([[7, { terminal }]])
+    const booted = await boot(processes, desktop ? TITLE : null)
+    const { boots, console, session, tty } = booted
+    const news: string[] = []
+    session.onPrimaryExited = () => void news.push('power off')
+    const { peer } = await init(booted)
+    const consoleTty = { ...console, slavePath: '/dev/console' }
+    report(peer, 'tty-started', desktop ? tty : consoleTty)
+    const window = desktop ? show(booted) : undefined
+    await window?.port
+
+    jest.useFakeTimers()
+    processes.clear()
+    peer.close()
+    await peer.closed
+    // Console mode waits for the kernel, however long its last save takes.
+    await look(desktop ? 0.5 : 10)
+    expect([mode, news, window?.news ?? []]).toEqual([mode, [], []])
+    jest.useRealTimers()
+    boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  }
 })
 
 test('a window closed before its shell prompted counts as ended, wherever that shell is', async () => {
