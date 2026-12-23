@@ -364,7 +364,9 @@ test('Console parts follow kiosk focus, retain Bash and show EOF after a swap', 
 
 test.describe('phone controls', () => {
   test.use(PHONE)
-  test('custom touches change the look, and Escape leaves the overview', async ({ page }) => {
+  test('custom touches change the look and interrupt the shell, and Escape leaves the overview', async ({
+    page,
+  }) => {
     await shellConsumer(page)
     await openDesktop(page)
     await custom(page)
@@ -379,6 +381,9 @@ test.describe('phone controls', () => {
     await expect(keys(page)).toBeHidden()
     await page.keyboard.press('Escape')
     await expect(keys(page)).toBeVisible()
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await button(page, 'Ctrl-C').tap()
+    await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
     await detach(page)
     await button(page, 'Stock shell').click()
     await button(page, 'Waffle OS').tap()

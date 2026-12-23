@@ -936,16 +936,21 @@ export class Session {
         ? await this.observeLoad(SystemLoad.Boot, start, signal)
         : await start()
       this.booted = boot
-      const terminals = new LocalTerminals(boot, hostControl, this, attempt, this.startup, () =>
-        this.shareTerminals(),
+      const terminals = new LocalTerminals(
+        boot,
+        hostControl,
+        this,
+        attempt,
+        this.startup,
+        runtime.filesystem,
+        () => this.shareTerminals(),
       )
       this.terminals = terminals
       bound.terminals = terminals
-      const title = this.firstWindowTitle
       const firstShell = await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
-        title === undefined ? undefined : { title, processes: runtime.filesystem },
+        this.firstWindowTitle,
       )
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)

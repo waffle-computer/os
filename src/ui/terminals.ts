@@ -558,8 +558,9 @@ export class Terminals {
     this.#stage = new EarlyField(this.#options.consoleMount, first, () => this.#admitted())
   }
 
-  /** No first shell is on its way any more. */
+  /** No first shell is on its way any more, nor a window for the terminal made for it. */
   forgetFirst(): void {
+    discard(this.#takePrepared())
     this.#stage?.remove()
     this.#stage = undefined
     this.#takeFirst()?.discard()

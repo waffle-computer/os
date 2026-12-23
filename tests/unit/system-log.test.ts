@@ -24,6 +24,9 @@ test('a carriage return starts a line, and never two', () => {
   expect(plain('one\r\ntwo\r\r\nthree\n')).toBe('one\ntwo\nthree\n')
   expect(plain('one\r', '\ntwo')).toBe('one\ntwo')
   expect(plain('10%\r20%')).toBe('10%\n20%')
+  expect(plain('one\r', '\r', '\r\ntwo')).toBe('one\ntwo')
+  // Work that grew with the square of this would take minutes.
+  expect(plain('\r'.repeat(1_000_000), '\ntwo')).toBe('\ntwo')
 })
 
 test('a character split between writes stays whole', () => {
@@ -68,6 +71,17 @@ test('the page keeps the newest lines in one text node', () => {
   expect(size).toBeLessThanOrEqual(80 * 1024)
   screen.clear()
   expect(screen.visibleLines()).toEqual([''])
+})
+
+test('a line longer than the log keeps its end, and what came before it goes first', () => {
+  const { screen } = log()
+  screen.write(encode('before\n'))
+  screen.write(encode(`${'x'.repeat(100_000)}end\n`))
+  const lines = screen.visibleLines()
+  expect(lines).toHaveLength(2)
+  expect(lines[0]).toMatch(/^x{60000,65536}end$/)
+  screen.write(encode('after\n'))
+  expect(screen.visibleLines().slice(1)).toEqual(['after', ''])
 })
 
 test('it follows the font and colours of the terminals until it goes', () => {

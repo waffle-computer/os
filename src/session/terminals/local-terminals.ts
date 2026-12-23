@@ -2,8 +2,9 @@ import type { BootedSystem, RuntimeFileError } from '@waffle-os/runtime'
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
 import { notifySafely } from '../announcer'
 import type { Attempt } from '../attempt'
-import { FirstShell, type FirstShellPort, type FirstWindow } from './first-shell'
+import { FirstShell, type FirstShellPort } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
+import { shellEnded, type ProcessFiles } from './login-shell'
 import type { ShellSignal, StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
@@ -39,7 +40,11 @@ export interface TrackedTerminal extends LocalTerminal {
   readonly key: string
   readonly tty: string
   readonly generation: number
+  /** Its name among the pseudo-terminals. `/dev/console` has one too. */
+  readonly path: string
   readonly io: TerminalIo
+  /** Its shell, from init's report or the process list. */
+  pid?: number
   bindReply?: BindReply
   closed: boolean
   drainPromise?: Promise<void>
@@ -76,6 +81,7 @@ export class LocalTerminals {
   private readonly terminalClosures = new TerminalClosures()
   private readonly terminalDrains = new Set<Promise<void>>()
   private retired = false
+  private readonly over = new AbortController()
   private first?: FirstShell
 
   constructor(
@@ -84,6 +90,7 @@ export class LocalTerminals {
     private readonly host: TerminalHost,
     private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted'>,
     private readonly startup: StartupOptions,
+    private readonly processes: ProcessFiles,
     private readonly shareTerminals: () => void,
   ) {}
 
@@ -111,15 +118,16 @@ export class LocalTerminals {
 
   /**
    * Attaches the console, and tells init where its login shell goes: to `primary`, or to the
-   * terminal of `window`. Then the console prints to `primary`'s output and is one boot's only, so
-   * that the window can take it over without holding the next one. Returns that shell's signal.
+   * terminal of a first window with `title`. Then the console prints to `primary`'s output and is
+   * one boot's only, so that the window can take it over without holding the next one. Returns that
+   * shell's signal.
    */
   async attachConsole(
     primary: TerminalIo,
     current: () => boolean,
-    window?: FirstWindow,
+    title?: string,
   ): Promise<Pick<ShellSignal, 'ready'>> {
-    const shared = shareTerminal(this.boot.console, { title: window?.title ?? CONSOLE_TITLE })
+    const shared = shareTerminal(this.boot.console, { title: title ?? CONSOLE_TITLE })
     const consoleReady = await shared.local.ready.catch((error: unknown) => {
       shared.local.close()
       throw error
@@ -128,22 +136,24 @@ export class LocalTerminals {
       shared.local.close()
       throw new Error('Session ended before console attachment.')
     }
-    const { generation } = consoleReady
-    const io = window ? new TerminalIo(undefined, this.startup) : primary
-    if (window) io.output = (bytes) => primary.output?.(bytes)
+    const { generation, slavePath } = consoleReady
+    const windowed = title !== undefined
+    const io = windowed ? new TerminalIo(undefined, this.startup) : primary
+    if (windowed) io.output = (bytes) => primary.output?.(bytes)
     const console: TrackedTerminal = {
       key: terminalKey(CONSOLE_TTY, generation),
       tty: CONSOLE_TTY,
       generation,
-      primary: !window,
+      path: slavePath,
+      primary: !windowed,
       shared,
-      opened: !window,
+      opened: !windowed,
       io,
       handshakeDone: true,
       callerClosed: false,
       closed: false,
     }
-    if (window) return this.openFirst(console, window)
+    if (windowed) return this.openFirst(console, title)
     let failure: ShellFailure | undefined
     console.onFailed = (error, startup) => {
       failure = { error, errno: startup?.errno, file: startup?.file }
@@ -165,10 +175,7 @@ export class LocalTerminals {
   }
 
   /** The console only prints, and init's shell gets a terminal of its own. */
-  private async openFirst(
-    console: TrackedTerminal,
-    { title, processes }: FirstWindow,
-  ): Promise<FirstShell> {
+  private async openFirst(console: TrackedTerminal, title: string): Promise<FirstShell> {
     console.onFailed = (message) => this.host.onOutputError?.(new Error(message))
     const { geometry } = console.io
     const tty = this.boot.openTerminal(geometry)
@@ -181,6 +188,7 @@ export class LocalTerminals {
       key: terminalKey(ready.slavePath, ready.generation),
       tty: ready.slavePath,
       generation: ready.generation,
+      path: ready.slavePath,
       primary: false,
       shared: shareTerminal(tty, { title }),
       opened: true,
@@ -189,19 +197,34 @@ export class LocalTerminals {
       callerClosed: false,
       closed: false,
     }
-    this.first = new FirstShell(entry, console, processes, {
-      port: (shown) => this.portOf(shown),
-      close: (shown) => this.closeTrackedTerminal(shown),
-      exited: (shown) => this.shellGone(shown),
-    })
+    const terminals = {
+      port: (shown: TrackedTerminal) => this.portOf(shown),
+      close: (shown: TrackedTerminal) => this.closeTrackedTerminal(shown),
+      found: (shown: TrackedTerminal, pid: number) => this.found(shown, pid),
+    }
+    this.first = new FirstShell(entry, console, this.processes, terminals, this.over.signal)
     this.attachTerminal(console)
     this.attachTerminal(entry)
     this.nameShell(entry)
     return this.first
   }
 
+  private found(entry: TrackedTerminal, pid: number): void {
+    entry.handshakeDone = true
+    this.shareTerminals()
+    this.watchShell(entry, pid)
+  }
+
+  /** Init can't report the end of this shell any more, so the process list has to tell. */
+  private watchShell(entry: TrackedTerminal, pid: number): void {
+    void shellEnded(this.processes, pid, this.over.signal).then(
+      () => this.shellGone(entry),
+      (error: unknown) => console.error('The process list could not be read.', error),
+    )
+  }
+
   private shellGone(entry: TrackedTerminal): void {
-    if (this.retired || entry.closed) return
+    if (this.over.signal.aborted || entry.closed) return
     this.retireTerminal(entry)
     this.finishTerminalDrain(entry)
   }
@@ -248,6 +271,7 @@ export class LocalTerminals {
   }
 
   async drain(): Promise<void> {
+    this.over.abort()
     this.first?.retire()
     for (const entry of Array.from(this.terminals.values())) {
       this.retireTerminal(entry)
@@ -294,6 +318,7 @@ export class LocalTerminals {
       this.firstStarted()
       if (!entry) return
       entry.handshakeDone = true
+      entry.pid = event.pid
       this.first?.reported(entry)
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       else this.shareTerminals()
@@ -329,10 +354,11 @@ export class LocalTerminals {
   disconnected(): void {
     if (this.retired) return
     this.cancelWaits()
-    this.first?.disconnected()
+    const sought = this.first?.disconnected()
     const reason = this.host.terminalOpenError
     for (const entry of Array.from(this.terminals.values())) {
-      if (entry.handshakeDone || entry.closed) continue
+      if (entry.pid !== undefined) this.watchShell(entry, entry.pid)
+      if (entry.handshakeDone || entry.closed || entry === sought) continue
       entry.handshakeDone = true
       this.retireTerminal(entry)
       this.finishTerminalDrain(entry, reason ? { error: reason } : undefined)
@@ -343,6 +369,7 @@ export class LocalTerminals {
     if (entry.closed) return
     this.watchTerminalClose(entry)
     this.retireTerminal(entry)
+    this.first?.reported(entry)
     if (entry.primary) {
       notifySafely(() => this.host.onOutputError?.(error))
     } else if (!entry.callerClosed) {
@@ -400,6 +427,7 @@ export class LocalTerminals {
       key,
       tty: ready.slavePath,
       generation: ready.generation,
+      path: ready.slavePath,
       primary: false,
       shared: shareTerminal(tty, { title: callbacks.title }),
       bindReply: callbacks.bindReply,

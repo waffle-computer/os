@@ -11,7 +11,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
-import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal } from './early'
+import { aroundOpens, BOOT_PACKAGE, FORK_WASM, openWithoutTerminal } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
@@ -26,6 +26,7 @@ import {
   test,
   waitForReboot,
   WorkspaceProfile,
+  type Fixture,
 } from './workspace'
 
 const WELCOME = 'Waffle OS (wasm32-wasi)'
@@ -66,34 +67,61 @@ async function loginShells(page: Page): Promise<readonly string[]> {
   })
 }
 
-/** The page answers init only once init stopped waiting and runs its shell on `/dev/console`. */
-async function openWithoutInit(page: Page) {
+interface HostControl {
+  setBootContext(context: unknown): void
+  readonly lifecycleConn: unknown
+  dropClient(connection: unknown): void
+}
+
+/** Runs in the page before the boot: `answer` tells init its terminal, and `drop` cuts it off. */
+function controlInit(session: Fixture) {
+  const services = Reflect.get(session, 'services') as {
+    bindHostControl(...args: unknown[]): Promise<HostControl>
+  }
+  const bind = services.bindHostControl.bind(services)
+  const answered = Promise.withResolvers<void>()
+  const init = { answer: answered.resolve, drop: () => {} }
+  services.bindHostControl = async (...args) => {
+    services.bindHostControl = bind
+    const control = await bind(...args)
+    const setBootContext = control.setBootContext.bind(control)
+    control.setBootContext = (context) =>
+      void answered.promise.then(setBootContext.bind(null, context))
+    init.drop = () => control.dropClient(control.lifecycleConn)
+    return control
+  }
+  return init
+}
+
+/** Opens Desktop mode, where init has no answer yet. */
+async function openBeforeInit(page: Page) {
   const wasm = await openWithoutTerminal(page)
   await loaded(page)
-  const session = await current(page)
-  const reply = await session.evaluateHandle((s) => {
-    interface Control {
-      setBootContext(context: unknown): void
-    }
-    const services = Reflect.get(s, 'services') as {
-      bindHostControl(...args: unknown[]): Promise<Control>
-    }
-    const { promise: allowed, resolve: allow } = Promise.withResolvers<void>()
-    const bind = services.bindHostControl.bind(services)
-    services.bindHostControl = async (...args) => {
-      services.bindHostControl = bind
-      const control = await bind(...args)
-      const answer = control.setBootContext.bind(control)
-      control.setBootContext = (context) => void allowed.then(() => answer(context))
-      return control
-    }
-    return { allow }
-  })
+  const init = await (await current(page)).evaluateHandle(controlInit)
   wasm.release()
+  return {
+    answer: () => init.evaluate(({ answer }) => answer()),
+    drop: () => init.evaluate(({ drop }) => drop()),
+  }
+}
+
+/** The page answers init only once init stopped waiting and runs its shell on `/dev/console`. */
+async function openWithoutInit(page: Page) {
+  const init = await openBeforeInit(page)
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
   await expect.poll(() => loginShells(page), { timeout: 60_000 }).toHaveLength(1)
-  await reply.evaluate(({ allow }) => allow())
+  await init.answer()
   await ready(page)
+}
+
+/** Terminal 1 waits for its shell, and whoever asks for that is told nothing yet. */
+async function expectStarting(page: Page) {
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
+  await expect(status(page)).toHaveText('Starting shell…')
+  const session = await current(page)
+  const waiting = () =>
+    session.evaluate((s) => Promise.race([s.firstShell!.ready, Promise.resolve('waiting')]))
+  expect(await waiting()).toBe('waiting')
 }
 
 async function launch(page: Page, item: string) {
@@ -274,6 +302,17 @@ test('an error of the page shows in the bar while the windows cover the stage', 
   await command(page, 'echo typing', 'typing')
 })
 
+/** The first window has no view, so it takes no terminal, until the test shows it. */
+async function holdFirstView(page: Page) {
+  const around = await aroundOpens(await current(page))
+  const view = await around.evaluateHandle((wrap) => {
+    const { promise: shown, resolve: show } = Promise.withResolvers<void>()
+    wrap((open, ...args) => shown.then(() => open(...args)))
+    return { show }
+  })
+  return () => view.evaluate(({ show }) => show())
+}
+
 test.describe('during cold boot', () => {
   test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -283,20 +322,12 @@ test.describe('during cold boot', () => {
     const boot = await holdAsset(page, BOOT_PACKAGE)
     await navigate(page, shellUrl('/', ShellMode.Desktop))
     await waitForAsset(page, boot)
-    const around = await aroundOpens(await current(page))
-    const gate = await around.evaluateHandle((wrap) => {
-      const view = Promise.withResolvers<void>()
-      wrap(async (open, ...args) => {
-        await view.promise
-        return open(...args)
-      })
-      return view
-    })
+    const showView = await holdFirstView(page)
     boot.release()
     await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
     await expect.poll(() => loginShells(page)).toHaveLength(1)
     await expect(status(page)).toHaveText('Starting shell…')
-    await gate.evaluate((view) => view.resolve())
+    await showView()
     await ready(page)
     await expectOneShell(page)
     await expectGuestSize(page)
@@ -349,6 +380,19 @@ test.describe('init gave up on the page', () => {
     })
   }
 
+  test('a shell whose files take long is starting, and never ended', async ({ page }) => {
+    const fork = await holdAsset(page, FORK_WASM)
+    const init = await openBeforeInit(page)
+    await waitForAsset(page, fork)
+    await init.answer()
+    await expectStarting(page)
+    fork.release()
+    await ready(page)
+    await expectOneShell(page)
+    await expect.poll(() => screen(page)).toMatch(/waffle init: kernel/)
+    await command(page, 'echo console', 'console')
+  })
+
   test('a second terminal is refused with the reason while the first one works on', async ({
     page,
   }) => {
@@ -358,6 +402,43 @@ test.describe('init gave up on the page', () => {
     await expect(terminals(page)).toHaveCount(1)
     await command(page, 'echo still', 'still')
   })
+})
+
+test('init lost before it reported leaves the shell where init started it', async ({ page }) => {
+  const fork = await holdAsset(page, FORK_WASM)
+  const init = await openBeforeInit(page)
+  await init.answer()
+  await waitForAsset(page, fork)
+  await init.drop()
+  await expectStarting(page)
+  expect(await loginShells(page)).toEqual([])
+  fork.release()
+  await ready(page)
+  await expectOneShell(page)
+  // This is the terminal that the page named. The system's messages went elsewhere.
+  expect(await screen(page)).not.toContain('waffle init: kernel')
+  await expect(log(page)).toContainText('waffle init: kernel')
+  await command(page, 'echo named', 'named')
+
+  await submit(page, 'exit')
+  await expect(terminals(page)).toHaveCount(0)
+  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
+  await expect.poll(() => loginShells(page)).toEqual([])
+  expect(await phase(page)).toBe(Phase.Ready)
+})
+
+test('a window goes with its shell after init is lost', async ({ page }) => {
+  const init = await openBeforeInit(page)
+  await init.answer()
+  await ready(page)
+  await openTerminalWindow(page, await loadDesktopModule(page))
+  await init.drop()
+  for (const left of [1, 0]) {
+    await submit(page, 'exit')
+    await expect(terminals(page)).toHaveCount(left)
+    await expect.poll(() => loginShells(page)).toHaveLength(left)
+  }
+  await expect(status(page)).toHaveText(SHELL_ENDED)
 })
 
 test.describe('on a phone', () => {

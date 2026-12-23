@@ -4,7 +4,8 @@ import { RecoveryBanner } from '../../src/ui/recovery'
 import { capped, pageLocks } from './settle'
 import { BOOT_TIMEOUT_MS, confirmBar, isWarmContext, sessionState } from './workspace'
 
-const PACKAGE_ASSET_GLOB = /(?:\.tgz|(?<!ghostty-vt-\*)\.wasm)$/
+/** The site's own files, unlike packages, load in every boot. */
+const PACKAGE_ASSET_GLOB = /(?:\.tgz|(?<!(?:ghostty-vt|wafflify)-\*)\.wasm)$/
 
 const READ_TIMEOUT_MS = 2_000
 interface PackageRequest {

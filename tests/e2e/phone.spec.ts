@@ -233,6 +233,14 @@ test('moving focus to a card off the screen brings it to the middle, with its wi
   await expectInPlace(card(page, front))
 })
 
+test('the app pill leaves the status bar with the last app', async ({ page }) => {
+  await openDesktop(page)
+  await expect(appPill(page)).toBeVisible()
+  await submit(page, 'exit')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await expect(appPill(page)).toBeHidden()
+})
+
 test('the overview belongs to a live shell: powering off closes it, and it stays shut', async ({
   page,
 }) => {

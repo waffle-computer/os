@@ -2,10 +2,12 @@ import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
-import { current, shellUrl } from './workspace'
+import { current, shellUrl, type Fixture } from './workspace'
 
 /** The terminal's code, which every view needs. */
 export const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
+/** What the first fork of a boot waits for. */
+export const FORK_WASM = '**/wafflify-*.wasm'
 /** A package every boot installs before it starts init. */
 export const BOOT_PACKAGE = '**/bash.wasm'
 
@@ -30,32 +32,31 @@ interface Requests {
   closed: number
 }
 
+type Open = Fixture['openExtraTerminal']
+type Port = NonNullable<Fixture['firstShell']>
+type Around = (open: Open, ...args: Parameters<Open>) => ReturnType<Open>
+
+/** Runs in the page. */
+function opensOf(session: Fixture) {
+  const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), 'firstShell')!
+  return (use: Around) => {
+    session.openExtraTerminal = use.bind(null, session.openExtraTerminal.bind(session))
+    const get = () => {
+      const port: Port | undefined = own.get!.call(session)
+      if (!port) return undefined
+      const open = use.bind(null, port.open.bind(port))
+      return { ready: port.ready, close: port.close.bind(port), open }
+    }
+    Object.defineProperty(session, 'firstShell', { configurable: true, get })
+  }
+}
+
 /**
  * A function in the page that puts `use` around every way a window gets its terminal: the first
  * window takes the shell that init starts, and later ones ask for theirs.
  */
 export function aroundOpens(session: Awaited<ReturnType<typeof current>>) {
-  return session.evaluateHandle((s) => {
-    type Open = typeof s.openExtraTerminal
-    type Port = NonNullable<typeof s.firstShell>
-    return (use: (open: Open, ...args: Parameters<Open>) => ReturnType<Open>) => {
-      const open = s.openExtraTerminal.bind(s)
-      s.openExtraTerminal = (...args) => use(open, ...args)
-      const found = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(s), 'firstShell')!
-      const wrap = (port: Port): Port => ({
-        ready: port.ready,
-        close: () => port.close(),
-        open: (...args) => use((...rest) => port.open(...rest), ...args),
-      })
-      Object.defineProperty(s, 'firstShell', {
-        configurable: true,
-        get: () => {
-          const port = found.get!.call(s) as Port | undefined
-          return port && wrap(port)
-        },
-      })
-    }
-  })
+  return session.evaluateHandle(opensOf)
 }
 
 /**

@@ -1,6 +1,6 @@
 import { BootOutcomeKind, type RootedFilesystem } from '@waffle-os/runtime'
-import { afterEach, expect, test } from 'bun:test'
-import { consoleShellEnded, type ProcessFiles } from '../../src/session/terminals/console-shell'
+import { afterEach, expect, jest, test } from 'bun:test'
+import type { ProcessFiles } from '../../src/session/terminals/login-shell'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
@@ -11,8 +11,18 @@ const encode = (text: string) => new TextEncoder().encode(text)
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const PROMPT = `${LINE_EDITOR_READS}~ $ `
 
-/** Init's children by PID: their state and session. */
-type Processes = Map<number, { state: string; session: number }>
+/** The device numbers of `/dev/console`, which is the first terminal, and of the one for the window. */
+const ON_CONSOLE = 0x8800
+const ON_WINDOW = 0x8801
+const NOWHERE = 0
+
+interface Child {
+  readonly terminal: number
+  readonly state?: string
+  readonly session?: number
+}
+/** Init's children by PID. A session of its own is the usual one. */
+type Processes = Map<number, Child>
 
 function processFiles(processes: Processes): ProcessFiles {
   const root = {
@@ -28,13 +38,16 @@ function processFiles(processes: Processes): ProcessFiles {
       const pid = Number(path.split('/')[2])
       if (pid === 1) return encode('1 (init) S 0 1 1 0 -1')
       const found = processes.get(pid)
-      return found && encode(`${pid} (-ba) sh) ${found.state} 1 ${pid} ${found.session} 0 -1`)
+      if (!found) return undefined
+      const { state = 'S', session = pid, terminal } = found
+      return encode(`${pid} (-ba) sh) ${state} 1 ${pid} ${session} ${terminal} -1`)
     },
   }
 }
 
 const running: ReturnType<typeof fixture>[] = []
 afterEach(async () => {
+  jest.useRealTimers()
   for (const { session, boots } of running.splice(0)) {
     boots.at(-1)?.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
     await session.close()
@@ -82,6 +95,10 @@ function report(
   fields: object = { pid: 7 },
 ) {
   peer.send(`${JSON.stringify({ event, tty: slavePath, generation, ...fields })}\n`)
+}
+
+async function until(done: () => unknown) {
+  while (!done()) await Bun.sleep(1)
 }
 
 /** The first window, as its view opens. */
@@ -180,7 +197,7 @@ test('the first prompt settles when the boot ends before it', async () => {
 })
 
 test('the window takes the console when init gave up, with all it printed', async () => {
-  const processes: Processes = new Map([[7, { state: 'S', session: 7 }]])
+  const processes: Processes = new Map([[7, { terminal: ON_CONSOLE }]])
   const booted = await boot(processes)
   const { console, tty, session, printed } = booted
   console.pushOutput(encode('init: no page\n'))
@@ -206,7 +223,7 @@ test('the window takes the console when init gave up, with all it printed', asyn
 })
 
 test('closing the window hangs up the console shell of an init that gave up', async () => {
-  const booted = await boot(new Map([[7, { state: 'S', session: 7 }]]))
+  const booted = await boot(new Map([[7, { terminal: ON_CONSOLE }]]))
   const closing = booted.session.firstShell!.close()
   await giveUp(booted)
   await closing
@@ -215,18 +232,126 @@ test('closing the window hangs up the console shell of an init that gave up', as
   expect(booted.session.state.phase).toBe(Phase.Ready)
 })
 
-test('the end of the console shell is that of the process which leads its own session', async () => {
-  const processes: Processes = new Map([
-    [5, { state: 'S', session: 1 }],
-    [7, { state: 'S', session: 7 }],
-  ])
-  let ended = false
-  const watch = consoleShellEnded(processFiles(processes), new AbortController().signal, 1)
-  void watch.then(() => (ended = true))
-  processes.delete(5)
-  await Bun.sleep(20)
-  expect(ended).toBe(false)
-  processes.set(7, { state: 'Z', session: 7 })
-  await watch
-  await consoleShellEnded(processFiles(new Map()), new AbortController().signal, 1)
+/** Lets the page look at the process list for `seconds`, without waiting that long. */
+async function look(seconds: number) {
+  for (let ms = 0; ms < seconds * 1_000; ms += 250) {
+    jest.advanceTimersByTime(250)
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+  }
+}
+
+test('a shell that is not there yet is starting, however long its files take', async () => {
+  const processes: Processes = new Map()
+  const booted = await boot(processes)
+  const { console, tty, session } = booted
+  jest.useFakeTimers()
+  await giveUp(booted)
+  const { port, seen } = show(booted)
+  let readiness: string | undefined
+  void session.firstShell!.ready.then((settled) => (readiness = settled))
+  await look(60)
+  // Forked, but on no terminal yet. Neither is a child without a session of its own.
+  processes.set(5, { terminal: ON_CONSOLE, session: 1 }).set(7, { terminal: NOWHERE })
+  await look(5)
+  expect(readiness).toBeUndefined()
+  expect(tty.closed).toBe(false)
+  expect(console.closed).toBe(false)
+
+  processes.set(7, { terminal: ON_CONSOLE })
+  await look(1)
+  await port
+  jest.useRealTimers()
+  console.pushOutput(encode(PROMPT))
+  expect(await session.firstShell!.ready).toBe(ShellReadiness.Ready)
+  expect(seen).toEqual([PROMPT])
+  expect(tty.closed).toBe(true)
+  // The shell drew its prompt for the window.
+  expect(console.resizes.at(-1)).toEqual(SIZE)
+})
+
+test('init that goes after its answer leaves the shell on the terminal it was given', async () => {
+  const processes: Processes = new Map()
+  const booted = await boot(processes)
+  const { console, tty, session, printed } = booted
+  const { port, seen, news, exited } = show(booted)
+  await giveUp(booted)
+  expect(tty.closed).toBe(false)
+
+  processes.set(7, { terminal: ON_WINDOW })
+  const { io } = (await port)!
+  tty.pushOutput(encode(PROMPT))
+  console.pushOutput(encode('init: up\n'))
+  expect(await session.firstShell!.ready).toBe(ShellReadiness.Ready)
+  await io.send(encode('ls\r'))
+  expect(tty.writes.map(decode)).toEqual(['ls\r'])
+  expect(seen).toEqual([PROMPT])
+  expect(printed).toEqual(['init: up\n'])
+  expect(console.closed).toBe(false)
+
+  processes.set(7, { terminal: ON_WINDOW, state: 'Z' })
+  await exited
+  expect(news).toEqual(['exited'])
+})
+
+test('a terminal whose shell init reported ends with that shell when init is gone', async () => {
+  const processes: Processes = new Map([[7, { terminal: ON_WINDOW }]])
+  const booted = await boot(processes)
+  const { peer } = await init(booted)
+  const { port, news, exited } = show(booted)
+  report(peer, 'tty-started', booted.tty)
+  await port
+
+  const other = Promise.withResolvers<void>()
+  const next = await booted.session.openExtraTerminal(SIZE, {
+    output() {},
+    onExited: other.resolve,
+  })
+  processes.set(9, { terminal: 0x8802 })
+  report(peer, 'tty-started', booted.extraHandles[1]!, { pid: 9 })
+  await until(() => next?.io.attached)
+  peer.close()
+  await peer.closed
+
+  processes.delete(9)
+  await other.promise
+  expect(news).toEqual([])
+  processes.delete(7)
+  await exited
+  expect(news).toEqual(['exited'])
+})
+
+test('a window closed before its shell prompted counts as ended, wherever that shell is', async () => {
+  const booted = await boot(new Map([[7, { terminal: ON_CONSOLE }]]))
+  const { console, session } = booted
+  const closing = session.firstShell!.close()
+  expect(await session.firstShell!.ready).toBe(ShellReadiness.Ended)
+  console.pushOutput(encode(PROMPT))
+  await giveUp(booted)
+  await closing
+  expect(console.closed).toBe(true)
+  expect(await session.firstShell!.ready).toBe(ShellReadiness.Ended)
+})
+
+test('a terminal that breaks before init reports on it ends the wait for its prompt', async () => {
+  const booted = await boot()
+  const { port, news, exited } = show(booted)
+  booted.tty.failOutput(new Error('out of memory'))
+  expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ended)
+  await port
+  await exited
+  expect(news).toEqual(['out of memory', 'exited'])
+})
+
+test('a window that takes the console gets the newest part of what it printed', async () => {
+  const booted = await boot(new Map([[7, { terminal: ON_CONSOLE }]]))
+  for (let line = 0; line < 100; line++) booted.console.pushOutput(new Uint8Array(1024).fill(line))
+  booted.console.pushOutput(encode('newest'))
+  await until(() => booted.printed.at(-1) === 'newest')
+  await giveUp(booted)
+  const { port, seen } = show(booted)
+  await port
+  await until(() => seen.at(-1) === 'newest')
+  const text = seen.join('')
+  expect(text.length).toBeGreaterThanOrEqual(64 * 1024)
+  expect(text.length).toBeLessThan(66 * 1024)
 })

@@ -107,6 +107,10 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   const frame = windowFrame(page, FIRST_TERMINAL)
   await expect(frame.locator('.wos-win-title')).toHaveText('Terminal 1')
   await expect(page.locator('.wos-top-title')).toHaveText('Terminal 1')
+  await expectShortcutTitle(page.locator('.wos-top-new-term'), 'New terminal', {
+    spelled: 'Alt+Shift+Enter',
+    symbols: '⌥ ⇧ ↵',
+  })
   await expectShortcutTitle(frame.locator('.wos-win-max'), 'Maximize', {
     spelled: 'Alt+Shift+M',
     symbols: '⌥ ⇧ M',

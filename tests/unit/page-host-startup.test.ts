@@ -801,3 +801,24 @@ test('a Desktop closed while its terminal is made leaves nothing behind', async 
     }
   })
 })
+
+test('a Desktop whose system does not start keeps no terminal out of sight', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDesktop((session) => Promise.resolve(session))
+    let disposed = 0
+    const main = ctx.page.roots.main as unknown as FakeElement
+    const mount = () => main.findFirst((el) => el.className.includes('wos-terminal-mount'))
+    try {
+      ctx.terminal.resolve(() => disposed++)
+      await ctx.starting
+      expect(mount()).not.toBeNull()
+      expect(disposed).toBe(0)
+      ctx.session.onChange!({ phase: Phase.Failed, message: 'The network is down.' })
+      expect(mount()).toBeNull()
+      expect(disposed).toBe(1)
+    } finally {
+      await ctx.cleanup()
+    }
+    expect(disposed).toBe(1)
+  })
+})

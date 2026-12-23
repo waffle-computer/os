@@ -29,9 +29,12 @@ const NEWLINE = '\n'
 const CONTROLS =
   /\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g
 /** What a write ended in the middle of. */
-const UNFINISHED = /(?:\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)|\r+)$/
+const UNFINISHED = /(?:\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)|\r)$/
 /* oxlint-enable no-control-regex */
-const LINE_ENDS = /\r*\n|\r+/g
+const RETURN = '\r'
+/** Several in a row do no more than one. */
+const RETURNS = /\r+/g
+const LINE_ENDS = /\r?\n|\r/g
 
 /** Guest output as plain text, across writes that split a character or a sequence. */
 export class PlainText {
@@ -39,7 +42,8 @@ export class PlainText {
   #pending = ''
 
   read(bytes: Uint8Array): string {
-    const text = this.#pending + this.#decoder.decode(bytes, { stream: true })
+    const output = this.#pending + this.#decoder.decode(bytes, { stream: true })
+    const text = output.replace(RETURNS, RETURN)
     const cut = UNFINISHED.exec(text)
     const end = cut && text.length - cut.index < PENDING_LIMIT ? cut.index : text.length
     this.#pending = text.slice(end)
@@ -109,8 +113,11 @@ export class SystemLog implements SystemScreen {
     const text = this.#text
     text.appendData(more)
     if (text.length <= KEPT + SLACK) return
-    const line = text.data.indexOf(NEWLINE, text.length - KEPT)
-    text.deleteData(0, line < 0 ? text.length - KEPT : line + 1)
+    const start = text.length - KEPT
+    const line = text.data.indexOf(NEWLINE, start)
+    // A line longer than the slack loses its start instead of taking what is left with it.
+    const whole = line >= 0 && line - start < SLACK
+    text.deleteData(0, whole ? line + 1 : start)
   }
 
   #draw({ font, foreground, selection }: ResolvedTerminalAppearance): void {

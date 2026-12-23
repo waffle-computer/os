@@ -81,12 +81,12 @@ for (const stage of ['build', 'update', 'retired build', 'retired update']) {
     await command(page, 'echo recovered', 'recovered')
     const desktop = await loadDesktopModule(page)
     expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
-    await page.locator('.wos-top-console').click()
-    if (retire) expect(await screen(page)).not.toContain('AbortError')
-    else
-      await expect
-        .poll(async () => (await screen(page)).match(/Frame setup failed/g))
-        .toHaveLength(1)
+    // The windows cover the system's messages, which have each error of the page once.
+    const log = page.locator('.wos-system-log')
+    await expect(log).toContainText('waffle init: kernel')
+    const failures = async () => (await log.textContent())!.match(/Frame setup failed/g) ?? []
+    await expect.poll(failures).toHaveLength(retire ? 0 : 1)
+    await expect(log).not.toContainText('AbortError')
     expect(errors).toEqual([])
   })
 }
