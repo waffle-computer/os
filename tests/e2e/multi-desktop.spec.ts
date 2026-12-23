@@ -190,9 +190,9 @@ test.describe('by touch', () => {
       await submit(second, 'for i in {1..200}; do echo row $i; done')
       await expect.poll(() => screen(page)).toMatch(/\nrow 200\n~ \$$/)
     })
-    // The terminal keeps this tap to itself, and gives its scrollbar the focus.
-    const thumb = (await mounts(second).locator('.ghostty-webgpu-scrollbar-thumb').boundingBox())!
-    await second.touchscreen.tap(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
+    // At the last row the thumb is at the end of its track. The terminal keeps a tap on it to itself.
+    const track = (await mounts(second).getByRole('scrollbar').boundingBox())!
+    await second.touchscreen.tap(track.x + track.width / 2, track.y + track.height - 8)
     await expect(launcher).toBeHidden()
     await checkInput(page, second, pid, 1)
   })
