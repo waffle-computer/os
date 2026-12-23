@@ -6,6 +6,7 @@ import { Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { PreparedTerminal, View } from '../../src/terminal/terminal'
+import { prepareControlledFakeTerminal } from './fixtures/desktop'
 import { bindTyping } from '../../src/terminal/typing'
 import { EarlyInput } from '../../src/ui/early-input'
 import { DesktopOutputs } from '../../src/ui/shell/outputs'
@@ -40,7 +41,11 @@ const openTerminal = mock(openView)
 afterEach(() => {
   openTerminal.mockImplementation(openView)
 })
-await mock.module('../../src/terminal/terminal', () => ({ openTerminal }))
+await mock.module('../../src/terminal/terminal', () => ({
+  openTerminal,
+  // The module stays replaced for the test files after this one.
+  prepareTerminal: prepareControlledFakeTerminal,
+}))
 const { consoleFailed, Terminals, openConsole } = await import('../../src/ui/terminals')
 
 /** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
