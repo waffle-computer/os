@@ -111,7 +111,6 @@ export interface DesktopModuleApi {
     focusedId: string | null
     windowIds: readonly string[]
     consoleInFront: boolean
-    consoleOpen: boolean
     overviewOpen: boolean
     cursorCss: string | null
     cursorHotspot: { x: number; y: number } | null

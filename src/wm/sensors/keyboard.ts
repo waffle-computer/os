@@ -81,7 +81,6 @@ export interface KeyboardRouterOptions {
   /** The shared keymap; the router owns this document's dispatcher for it. */
   readonly keymap: Keymap
   readonly onNewTerminal: () => void
-  /** Shows or hides the `/dev/console` panel (Desktop mode). */
   /** Opens or closes the phone overview; `false` leaves the key to the page. */
   readonly onToggleOverview: () => boolean
   /** The window that shortcuts move and size. */

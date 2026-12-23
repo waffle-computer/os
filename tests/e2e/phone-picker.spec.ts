@@ -211,7 +211,6 @@ test('a closed card gives its place to the next one, or the one before it at the
 
 /** Let Bash exit under the finger without moving focus or waiting for sleep to install. */
 async function openWaitingShell(page: Page, number: number) {
-  // Until the preceding window has its own view, the console can supply a prompt.
   await openTerminals(page, number - 1)
   await ready(page)
   const session = await current(page)

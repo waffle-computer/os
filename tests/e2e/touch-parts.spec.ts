@@ -73,7 +73,7 @@ test('custom keys share the pre-console field and keep one Bash across row chang
   await command(page, 'echo id-$first', 'id-123')
 })
 
-test('touch Ctrl belongs to one shell and the console takes the row above inert card pictures', async ({
+test('touch Ctrl belongs to one shell and the cards of the picker keep inert pictures of the row', async ({
   page,
 }) => {
   await touchConsumer(page)
@@ -92,15 +92,6 @@ test('touch Ctrl belongs to one shell and the console takes the row above inert 
   await expect(row(page)).toBeHidden()
   const pictures = page.getByText('Return · Modifier · Back · Break · End · / · a', { exact: true })
   await expect(pictures.first()).toHaveJSProperty('inert', true)
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(row(page)).toBeVisible()
-  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
-  await ready(page)
-  await page.keyboard.type('do not run')
-  await button(page, 'Break').tap()
-  await expect.poll(() => screen(page)).toMatch(/do not run\^C\s+.*~ \$$/)
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(row(page)).toBeHidden()
   await card(page, 'terminal-1').tap()
   await expectFront(page, 'terminal-1')
   await expect(modifier(page)).toHaveAttribute('aria-pressed', 'true')

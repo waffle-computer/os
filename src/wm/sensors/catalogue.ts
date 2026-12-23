@@ -93,7 +93,7 @@ function placeIn(region: RegionValue): (id: string) => ArrangeCommand {
 /**
  * Window manager chords: explicit Alt+Shift on physical keys, so browser Ctrl/Meta shortcuts,
  * Alt+Arrow navigation and readline Alt bindings stay with the page and the terminal. Console
- * mode keeps focus stepping and close; it has no layouts, terminal windows or console panel.
+ * mode keeps focus stepping and close; it has no layouts or terminal windows.
  */
 export const SHORTCUT_ENTRIES: readonly CatalogueEntry[] = [
   {

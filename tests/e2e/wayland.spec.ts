@@ -101,9 +101,6 @@ test('failed compositor worker download disconnects waiting and subsequent Wayla
   expect(requests.fetched(COMPOSITOR_WORKER_CHUNK)).toBe(true)
   await expectNoCompositorDom(page)
 
-  if (await desktop.evaluate((d) => d.desktopSnapshot().consoleOpen)) {
-    await page.getByRole('button', { name: 'Console', exact: true }).click()
-  }
   await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().consoleInFront)).toBe(false)
   await expect.poll(() => screen(page)).toContain('FIRST_DONE\n~ $')
 

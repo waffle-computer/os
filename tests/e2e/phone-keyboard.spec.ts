@@ -143,10 +143,6 @@ test('focus that moves between text fields, or leaves and returns, resizes no te
   await swipeHandle(page, 240, 0)
   await expect(terminalInput(page, FIRST_TERMINAL)).toBeFocused()
   await expectUntouched()
-
-  await page.locator('.wos-top-console').tap()
-  await expect(page.locator('#console').locator(INPUT)).toBeFocused()
-  await expectUntouched()
 })
 
 /**

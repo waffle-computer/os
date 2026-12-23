@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { command, rendered } from './console'
-import { openDesktop, openTerminalWindow, windowFrame } from './desktop'
+import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { softEdit, softType } from './early'
 import { appPill, card, glass, PHONE, snapshot, visiblePart } from './phone'
 import { raw } from './raw'
@@ -37,23 +37,30 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
   await command(page, 'term=one; echo $term', 'one')
   await openTerminalWindow(page, desktop)
   await command(page, 'term=two; echo $term', 'two')
-  await page.getByRole('button', { name: 'Console', exact: true }).tap()
-  await command(page, 'term=main; echo $term', 'main')
+  await openTerminalWindow(page, desktop)
+  await command(page, 'term=three; echo $term', 'three')
 
   const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(3)
   await mirrorReady(other)
-  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(2)
-  await selected(other, 'main', 'first')
-  for (const name of ['one', 'two', 'main']) {
+  const names = ['one', 'two', 'three']
+  await expect.poll(() => screen(other)).toMatch(/\n(one|two|three)\n~ \$$/)
+  const text = await screen(other)
+  const first = names.find((name) => text.includes(`\n${name}\n`))!
+  const from = names.indexOf(first)
+  const order = names.slice(from + 1).concat(names.slice(0, from + 1))
+  await selected(other, first, 'first')
+  for (const name of order) {
     await next(other).tap()
     await selected(other, name, 'cycle')
   }
 
   await softCommand(other, 'exit')
-  await expect.poll(async () => (await snapshot(other)).consoleInFront).toBe(false)
-  await expect.poll(() => screen(other)).toMatch(/\ncycle-(one|two)\n~ \$$/)
-  const active = (await screen(other)).includes('cycle-one') ? 'one' : 'two'
-  const survivor = active === 'one' ? 'two' : 'one'
+  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(2)
+  await expect.poll(() => screen(other)).toMatch(/\ncycle-(one|two|three)\n~ \$$/)
+  const left = await screen(other)
+  const active = names.find((name) => left.includes(`cycle-${name}`))!
+  const survivor = names.find((name) => name !== active && name !== first)!
   await selected(other, active, 'fallback')
   await next(other).tap()
   await selected(other, survivor, 'after')
@@ -97,16 +104,18 @@ test('the phone overview enables New terminal only after the follower takes over
   await command(other, 'echo promoted', 'promoted')
 })
 
-test('removing a background console preserves the selected terminal’s armed Ctrl key', async ({
+test('removing a background terminal preserves the selected one’s armed Ctrl key', async ({
   page,
 }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 720 })
-  await openDesktop(page)
+  const desktop = await openDesktop(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
+  await openTerminalWindow(page, desktop)
   await expect(next(other)).toBeVisible()
-  if ((await snapshot(other)).consoleInFront) await next(other).tap()
+  const { focusedId } = await snapshot(other)
+  if (focusedId !== FIRST_TERMINAL) await next(other).tap()
   await mirrorReady(other)
   // Start the guest from the follower so the first Ctrl+D does not also transfer the PTY size.
   await raw(page, other)
@@ -117,11 +126,7 @@ test('removing a background console preserves the selected terminal’s armed Ct
   const ctrl = other.getByRole('button', { name: 'Ctrl', exact: true })
   await ctrl.tap()
   await expect(ctrl).toHaveAttribute('aria-pressed', 'true')
-  // The Desktop leader takes a click. In Firefox a tap into the other tab can leave
-  // its previous terminal focused even after the console panel opens.
-  await page.getByRole('button', { name: 'Console', exact: true }).click()
-  await expect(page.locator('#console textarea')).toBeFocused()
-  await softCommand(page, 'exit')
+  await windowFrame(page, 'terminal-2').getByRole('button', { name: 'Close window' }).click()
   await expect(next(other)).toBeHidden()
   await mirrorReady(other)
   await rendered(other)
@@ -144,8 +149,6 @@ for (const pick of [false, true]) {
     await command(page, 'term=two; echo $term', 'two')
     const other = await follower(page, shellUrl('/', ShellMode.Desktop))
     await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(2)
-    if ((await snapshot(other)).consoleOpen)
-      await other.getByRole('button', { name: 'Console', exact: true }).tap()
     await mirrorReady(other)
     const { focusedId, windowIds } = await snapshot(other)
     const target = pick ? windowIds.find((id) => id !== focusedId)! : focusedId!

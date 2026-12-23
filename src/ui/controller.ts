@@ -7,9 +7,8 @@ export interface ShellSnapshot {
   readonly layout: LayoutModeValue
   readonly focusedId: string | null
   readonly windowIds: readonly string[]
-  /** `/dev/console` is what the user sees (full stage, the open panel, or kiosk console). */
+  /** What the system writes is what the user sees: Console mode's terminal, or the stage's text. */
   readonly consoleInFront: boolean
-  /** Desktop mode's console panel is open. */
   /** The phone overview of app cards is open. */
   readonly overviewOpen: boolean
   readonly cursorCss: string | null
