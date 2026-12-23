@@ -81,6 +81,7 @@ export {
   type PickerAvailability,
 } from './view/picker'
 export type { CardFooter } from './view/card-frames'
+export { STAND_IN } from './view/frame-dom'
 export type { WindowPlace } from './view/frames'
 export { MoveRefusal, type MoveRefusalValue, WmViews, type WmViewsOptions } from './view/views'
 export type { OutputDrop } from './view/output-drag'

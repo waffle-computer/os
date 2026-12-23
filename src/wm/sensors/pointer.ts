@@ -12,6 +12,8 @@ export const PointerActivation = {
   TouchHoldMs: 250,
   /** …that stays within this distance of the press. */
   TouchTolerancePx: 5,
+  /** A touch that never gets this far from its press is a tap. Ghostty's own limit. */
+  TapSlopPx: 6,
 } as const
 
 export const PointerDomEvent = {
@@ -185,10 +187,14 @@ interface TrackedPointer {
   readonly pointerId: number
   readonly touch: boolean
   readonly press: Point
+  /** The window that had the focus before it was pressed. */
+  readonly focusedId: string | null
   /** Only a press observed by this binding can activate its retained frame part. */
   hit: PartHit | null
   at: Point
   down: boolean
+  /** It has stayed where it was pressed, and no other finger came down. */
+  still: boolean
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -285,6 +291,7 @@ export class PointerSensor implements EventListenerObject {
     for (const type of LISTENED) {
       doc.addEventListener(type, this, { capture: true, passive: PASSIVE.has(type), signal })
     }
+    doc.addEventListener(PointerDomEvent.PointerUp, (event) => this.#onTap(event), { signal })
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
   }
 
@@ -399,13 +406,17 @@ export class PointerSensor implements EventListenerObject {
 
   /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
-    if (!event.isPrimary) return
+    const before = this.#tracked
+    if (!event.isPrimary) {
+      if (before) before.still = false
+      return
+    }
     const { pointerId } = event
     const at = pointOf(event)
-    const before = this.#tracked
     const start = event.type === PointerDomEvent.PointerDown
     if (!start && before?.pointerId === pointerId) {
       before.at = at
+      before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx
       before.down &&= down
       return
     }
@@ -414,7 +425,9 @@ export class PointerSensor implements EventListenerObject {
       touch: isTouch(event),
       at,
       press: at,
+      focusedId: this.#engine.focusedId,
       down: start && down,
+      still: start,
       hit: down ? (hit ?? null) : null,
     }
   }
@@ -459,7 +472,7 @@ export class PointerSensor implements EventListenerObject {
     const resizes = starts && !grabs && hit.part === WmPart.Edge
     if (isPrimaryPress(event)) this.#press(event.pointerId, hit.windowId)
     const commands: WmCommand[] = []
-    // Terminals take touch focus on pointerup so Ghostty keeps tap and scroll ownership.
+    // A terminal is picked by a finished tap (`#onTap`), so Ghostty keeps tap and scroll ownership.
     if (!touch || kind !== WindowKind.Terminal) {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
     }
@@ -707,6 +720,21 @@ export class PointerSensor implements EventListenerObject {
     this.#grab = null
   }
 
+  /**
+   * A finished tap picks its terminal, even one that already has the focus of its document. This
+   * comes after Ghostty has read the tap, because the pick can move what is under the finger.
+   */
+  #onTap(event: PointerEvent): void {
+    const tracked = this.#tracked
+    if (!isTouch(event) || tracked?.pointerId !== event.pointerId || !tracked.still) return
+    const hit = this.#windows.hit(event.target)
+    if (hit?.part !== WmPart.Body || tracked.hit !== hit) return
+    if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return
+    // Ghostty may have moved the focus on the same tap, which picked the window already.
+    if (this.#engine.focusedId === hit.windowId) return
+    this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
+  }
+
   /** A gesture goes on until the primary button is up, whatever the others do. */
   #follow(event: PointerEvent): void {
     const { pointerId } = event
@@ -952,7 +980,18 @@ export class PointerSensor implements EventListenerObject {
         this.#clicks.set(hit, event)
       }
     }
-    if (padding) this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
+    if (padding && !this.#pickedByTap(hit)) {
+      this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
+    }
+  }
+
+  /** Whether the touch that led to this click has already given the window the focus. */
+  #pickedByTap({ windowId }: PartHit): boolean {
+    const tracked = this.#tracked
+    return (
+      Boolean(tracked?.touch && tracked.focusedId !== windowId) &&
+      this.#engine.focusedId === windowId
+    )
   }
 
   /** The host can replace the binding between document capture and activation. */

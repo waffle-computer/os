@@ -33,6 +33,7 @@ export interface FakeEventInit {
   timeStamp?: number
   /** A click's press count: 0 for keyboard and scripted clicks, as `el.click()` makes. */
   detail?: number
+  relatedTarget?: FakeElement | null
 }
 
 export class FakeEvent {
@@ -60,6 +61,7 @@ export class FakeEvent {
   readonly deltaMode = 0
   readonly timeStamp: number
   readonly detail: number
+  readonly relatedTarget: FakeElement | null
   target: FakeElement | FakeWindow | null = null
   defaultPrevented = false
   propagationStopped = false
@@ -91,6 +93,7 @@ export class FakeEvent {
     this.deltaY = init.deltaY ?? 0
     this.timeStamp = init.timeStamp ?? 0
     this.detail = init.detail ?? 0
+    this.relatedTarget = init.relatedTarget ?? null
   }
 
   getModifierState(): boolean {
