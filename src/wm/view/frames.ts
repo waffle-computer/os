@@ -27,7 +27,7 @@ import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
-import { buildFrame, concealFrame, detach, retire, writeFrame } from './frame-dom'
+import { buildFrame, concealFrame, detach, retire, STAND_IN, writeFrame } from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
 import { WindowDrag, type HeldPose } from './window-drag'
 
@@ -43,7 +43,7 @@ export interface FrameViewActions {
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
   takeActivation(event: MouseEvent, hit: PartHit): boolean
-  /** Focus came into window `id`, or only moved inside it (`keepLayers`). */
+  /** Focus came into window `id`: the user picked it, or nobody did (`keepLayers`). */
   focus(id: string, keepLayers: boolean): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void
@@ -871,10 +871,12 @@ export class FrameView {
     const hit = this.hit(event.target)
     if (!hit || hit.part === WmPart.Control || isAction(hit.part)) return
     if (this.#actions.focusedId() === hit.windowId) return
-    // A terminal's view takes over from the field that stood in for it. The user picked nothing.
-    const from = this.hit(event.relatedTarget)
-    const inside = from?.part === WmPart.Body && from.windowId === hit.windowId
-    this.#actions.focus(hit.windowId, inside)
+    this.#actions.focus(hit.windowId, this.#tookOver(event.relatedTarget, hit.windowId))
+  }
+
+  /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */
+  #tookOver(from: EventTarget | null, id: string): boolean {
+    return this.hit(from)?.windowId === id && (from as Element).hasAttribute(STAND_IN)
   }
 
   /** Keep live mounts and their last positions while the output has no presentation. */

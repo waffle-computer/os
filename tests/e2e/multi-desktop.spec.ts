@@ -149,11 +149,12 @@ async function openLauncher(page: Page) {
 }
 
 /** Terminal 1 is on the second desktop and focused there, under the launcher of the main one. */
-async function launcherOverSecond(page: Page) {
+async function launcherOverSecond(page: Page, setUp?: (second: Page) => Promise<void>) {
   const pid = await startShell(page)
   const second = await secondDesktop(page)
   await chooser(page).selectOption({ label: Desktop.Second })
   await expectTerminal(second, page)
+  await setUp?.(second)
   const launcher = await openLauncher(page)
   await second.bringToFront()
   await expect(launcher).toBeVisible()
@@ -178,6 +179,20 @@ test.describe('by touch', () => {
   }) => {
     const { pid, second, launcher } = await launcherOverSecond(page)
     await mounts(second).tap()
+    await expect(launcher).toBeHidden()
+    await checkInput(page, second, pid, 1)
+  })
+
+  test('a tap on the scrollbar of a terminal of the second desktop closes the launcher', async ({
+    page,
+  }) => {
+    const { pid, second, launcher } = await launcherOverSecond(page, async (second) => {
+      await submit(second, 'for i in {1..200}; do echo row $i; done')
+      await expect.poll(() => screen(page)).toMatch(/\nrow 200\n~ \$$/)
+    })
+    // The terminal keeps this tap to itself, and gives its scrollbar the focus.
+    const thumb = (await mounts(second).locator('.ghostty-webgpu-scrollbar-thumb').boundingBox())!
+    await second.touchscreen.tap(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
     await expect(launcher).toBeHidden()
     await checkInput(page, second, pid, 1)
   })

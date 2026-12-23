@@ -727,6 +727,8 @@ export class PointerSensor implements EventListenerObject {
     const hit = this.#windows.hit(event.target)
     if (hit?.part !== WmPart.Body || tracked.hit !== hit) return
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return
+    // Ghostty may have moved the focus on the same tap, which picked the window already.
+    if (this.#engine.focusedId === hit.windowId) return
     this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
   }
 

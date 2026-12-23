@@ -7,6 +7,7 @@ import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
+  STAND_IN,
   WmCommandKind as Cmd,
   type KeyboardClient,
   type LayerEntry,
@@ -226,20 +227,22 @@ describe('multi-desktop keyboard routing', () => {
     const canvas = add('canvas')
     const send = (type: string, init: FakeEventInit = {}, on = canvas) =>
       on.dispatchEvent(new FakeEvent(type, { pointerType: 'touch', ...init }))
-    return { h, side, canvas, field: add('textarea'), send }
+    const standIn = add('textarea')
+    standIn.setAttribute(STAND_IN, '')
+    return { h, side, canvas, standIn, field: add('textarea'), send }
   }
 
-  test('focus that moves inside a terminal here leaves the launcher open', () => {
-    const { h, side, canvas, field, send } = setupSideTerminal()
+  test('only the view of a terminal here that takes over from its stand-in leaves the launcher open', () => {
+    const { h, side, canvas, standIn, field, send } = setupSideTerminal()
     openLauncher(h)
-    // Its view opened, and takes over from the field that stood in for it.
-    send('focusin', { relatedTarget: field })
+    send('focusin', { relatedTarget: standIn }, field)
     expect(h.engine.layers).toEqual([launcher])
     h.engine.run([{ kind: Cmd.LayerEscape }])
     expect(h.engine.focusedId).toBe('term-side')
 
     const close = side.root.findFirst((el) => el.className.includes('wos-win-close'))!
-    for (const from of [null, side.root, close]) {
+    // `field` is the terminal's own, which gives the focus to its scrollbar or takes it back.
+    for (const from of [null, side.root, close, field]) {
       openLauncher(h)
       send('focusin', { relatedTarget: from }, canvas)
       expect(h.engine.layers).toEqual([])
@@ -273,13 +276,32 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
-  test('a scroll, a cancelled touch and a second finger on a terminal here pick nothing', () => {
+  test('a tap on a terminal here has one focus effect, whoever moves the focus', () => {
     const { h, field, send } = setupSideTerminal()
+    const effects = () => [h.log.focusChanged.splice(0), h.log.focusRefreshed.splice(0)]
+    const focus = () => send('focusin', { relatedTarget: field })
+    const up = () => send('pointerup')
+    // Ghostty moves the focus on its own, before the tap counts, after it or not at all.
+    for (const steps of [[focus, up], [up, focus], [up]]) {
+      openLauncher(h)
+      effects()
+      send('pointerdown', { buttons: 1 })
+      for (const step of steps) step()
+      expect(effects()).toEqual([['term-side'], []])
+    }
+    send('pointerdown', { buttons: 1 })
+    up()
+    expect(effects()).toEqual([[], []])
+    h.abort.abort()
+  })
+
+  test('a scroll, a cancelled touch and a second finger on a terminal here pick nothing', () => {
+    const { h, standIn, send } = setupSideTerminal()
     openLauncher(h)
     const unpicked = () => {
       expect(h.engine.layers).toEqual([launcher])
       // The touch is forgotten when the focus moves by itself later.
-      send('focusin', { relatedTarget: field })
+      send('focusin', { relatedTarget: standIn })
       expect(h.engine.layers).toEqual([launcher])
     }
     // Back where it began, a scroll is still one.
