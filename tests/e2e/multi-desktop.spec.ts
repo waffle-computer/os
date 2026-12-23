@@ -140,17 +140,21 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
   )
 })
 
+async function openLauncher(page: Page) {
+  await page.bringToFront()
+  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  const launcher = page.locator('.wos-launcher')
+  await expect(launcher).toBeVisible()
+  return launcher
+}
+
 /** Terminal 1 is on the second desktop and focused there, under the launcher of the main one. */
 async function launcherOverSecond(page: Page) {
   const pid = await startShell(page)
   const second = await secondDesktop(page)
   await chooser(page).selectOption({ label: Desktop.Second })
   await expectTerminal(second, page)
-  await page.bringToFront()
-  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
-  const launcher = page.locator('.wos-launcher')
-  await expect(launcher).toBeVisible()
-
+  const launcher = await openLauncher(page)
   await second.bringToFront()
   await expect(launcher).toBeVisible()
   expect(await mounts(second).evaluate((el) => el.contains(document.activeElement))).toBe(true)
@@ -222,10 +226,7 @@ test('Tab into a terminal of the second desktop gives it the keyboard over the l
   await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
   await rendered(second)
 
-  await page.bringToFront()
-  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
-  const launcher = page.locator('.wos-launcher')
-  await expect(launcher).toBeVisible()
+  const launcher = await openLauncher(page)
   await second.bringToFront()
   await create.focus()
   await expect(launcher).toBeVisible()
