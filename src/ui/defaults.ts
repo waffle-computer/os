@@ -1,8 +1,9 @@
+import { ShellReadiness } from '../session/shell-startup'
 import type { TouchKeysBuilder } from './accessory'
 import { noControls } from './shell/controls'
 import { defaultLauncher } from './shell/default-launcher'
 import { defaultTopBar } from './shell/top-bar'
-import type { ConsoleBuilder, ConsolePanelBuilder, EmptyHintBuilder } from './shell/parts'
+import type { ConsoleBuilder, EmptyHintBuilder } from './shell/parts'
 import { defaultWindowParts } from '../wm/defaults'
 import type { ShellParts } from './host'
 import type { BannerAction } from './confirm-bar'
@@ -75,22 +76,28 @@ export const defaultPrompts: PromptPresentation = (context, signal) => {
 
 export { defaultLauncher, defaultTopBar }
 
+const NO_WINDOWS = 'No windows open'
+
 export const defaultEmptyHint: EmptyHintBuilder = ({ slot, bind }) => {
   slot.className = 'wos-desktop-hint'
   const doc = slot.ownerDocument
   const text = doc.createElement('p')
-  text.textContent = 'No windows open'
   const open = doc.createElement('button')
   open.type = 'button'
   open.className = 'wos-btn'
   open.textContent = 'New terminal'
   slot.append(text, open)
   bind.newTerminal(open)
-  return { update() {}, dispose: () => slot.replaceChildren() }
+  return {
+    update({ readiness, status }) {
+      const line = readiness === ShellReadiness.Ended ? status : NO_WINDOWS
+      if (text.textContent !== line) text.textContent = line
+    },
+    dispose: () => slot.replaceChildren(),
+  }
 }
 
-// The stock desktop puts its toggle in the bar. Both console placements leave the grid clear.
-export const defaultConsolePanel: ConsolePanelBuilder = noControls
+/** Console mode leaves the stage to its terminal. */
 export const defaultConsoleMode: ConsoleBuilder = noControls
 
 const keys = [
@@ -135,6 +142,5 @@ export const defaultParts: ShellParts = {
   topBar: defaultTopBar,
   launcher: defaultLauncher,
   emptyHint: defaultEmptyHint,
-  consolePanel: defaultConsolePanel,
   consoleMode: defaultConsoleMode,
 }

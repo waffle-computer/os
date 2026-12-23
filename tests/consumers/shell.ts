@@ -15,7 +15,7 @@ const labelled: FrameBuilder = ({ bar, window }) => {
   }
 }
 
-const panelFailure = new Error('Failed panel')
+const hintFailure = new Error('Failed hint')
 
 function interrupt(
   host: ShellHost,
@@ -28,16 +28,16 @@ function interrupt(
   let disposed = 0
   const interrupted: ShellParts = {
     ...custom,
-    consolePanel(context) {
-      const panel = modes.consolePanel(context)
+    emptyHint(context) {
+      const hint = modes.emptyHint(context)
       if (retire) owner.abort()
       return {
         update() {
-          throw panelFailure
+          throw hintFailure
         },
         dispose() {
           disposed++
-          panel.dispose()
+          hint.dispose()
         },
       }
     },
@@ -85,9 +85,7 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
   add('Dispose shell', () => view.dispose())
   add('Stock shell', () => attach(parts))
   add('Custom shell', () => attach(custom))
-  add('Mixed shell', () =>
-    attach({ ...parts, topBar: modes.topBar, consolePanel: modes.consolePanel }),
-  )
+  add('Mixed shell', () => attach({ ...parts, topBar: modes.topBar, emptyHint: modes.emptyHint }))
   const editor = doc.createElement('input')
   editor.setAttribute('aria-label', 'Notebook')
   controls.append(editor)
@@ -112,8 +110,8 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
       feedback.textContent = String(error)
     }
   })
-  add('Fail panel', () => interrupt(host, slots, custom, feedback, false))
-  add('Retire panel', () => interrupt(host, slots, custom, feedback, true))
+  add('Fail hint', () => interrupt(host, slots, custom, feedback, false))
+  add('Retire hint', () => interrupt(host, slots, custom, feedback, true))
   add('Start twice', () => {
     feedback.textContent = host.start() === host.start() ? 'Joined startup' : 'Started twice'
   })
@@ -134,8 +132,7 @@ function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal
   let failures = 0
   return (cause: unknown) => {
     failures++
-    feedback.textContent =
-      cause === panelFailure ? 'Panel failure ' + failures : 'Unexpected failure'
+    feedback.textContent = cause === hintFailure ? 'Hint failure ' + failures : 'Unexpected failure'
     attach(custom)
   }
 }

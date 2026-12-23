@@ -82,7 +82,6 @@ export interface KeyboardRouterOptions {
   readonly keymap: Keymap
   readonly onNewTerminal: () => void
   /** Shows or hides the `/dev/console` panel (Desktop mode). */
-  readonly onToggleConsole: () => void
   /** Opens or closes the phone overview; `false` leaves the key to the page. */
   readonly onToggleOverview: () => boolean
   /** The window that shortcuts move and size. */
@@ -286,14 +285,13 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #handlers(): WmHandlers {
-    const { onNewTerminal, onToggleConsole, onToggleOverview, output } = this.#options
+    const { onNewTerminal, onToggleOverview, output } = this.#options
     const main = output === MAIN_OUTPUT
     const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
     const arrange = ARRANGE_ENTRIES.map((entry) => [entry.id, run(() => this.#arrange(entry))])
     return {
       ...Object.fromEntries(arrange),
       [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
-      [WmShortcut.ToggleConsole]: main ? once(onToggleConsole) : () => false,
       [WmShortcut.ToggleOverview]: (event) => main && !event.input?.repeat && onToggleOverview(),
       [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
       [WmShortcut.FocusPrev]: run(() => this.#adjacent(-1)),

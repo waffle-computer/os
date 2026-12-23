@@ -54,10 +54,8 @@ export const modes: ModeParts = {
     slot.append(title)
     const overview = button(slot, 'Windows')
     const copy = button(slot, 'Allow copy')
-    const consoleButton = button(slot, 'Log')
     bind.toggleLauncher(menu)
     bind.toggleOverview(overview)
-    bind.toggleConsole(consoleButton)
     bind.confirmClipboard(copy)
     return {
       update(model) {
@@ -69,7 +67,6 @@ export const modes: ModeParts = {
           moveButtons(moves, destinations, () => updates)
         }
         menu.setAttribute('aria-expanded', String(model.launcherOpen))
-        consoleButton.setAttribute('aria-pressed', String(model.panelOpen))
         note.hidden = model.phone
         overview.hidden = !model.phone
         copy.hidden = !model.pendingClipboard
@@ -109,12 +106,6 @@ export const modes: ModeParts = {
     bind.newTerminal(start)
     return { update() {}, dispose: () => start.remove() }
   },
-  consolePanel({ slot, bind }) {
-    Object.assign(slot.style, { position: 'absolute', top: '4px', right: '4px', zIndex: '1' })
-    const close = button(slot, 'Hide log')
-    bind.close(close)
-    return { update() {}, dispose: () => close.remove() }
-  },
   consoleMode({ slot, bind }) {
     editor(slot, 'Console note')
     const focus = button(slot, 'Type here')
@@ -144,7 +135,6 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
   const releaseLook = bind.setCardLook(look, CardLook.SideBySide)
   const desktop = item('Add desktop')
   const releaseDesktop = bind.openDesktop(desktop)
-  const releaseLog = bind.toggleConsole(item('Show log'))
   return {
     update(model: LauncherModel) {
       desktop.hidden = model.phone
@@ -158,7 +148,6 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
       releaseLayout()
       releaseLook()
       releaseDesktop()
-      releaseLog()
       slot.replaceChildren()
     },
   }

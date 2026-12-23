@@ -1,28 +1,46 @@
-/* A single console mount fills the stage or stays measured behind its panel controls. */
+/* Holds Console mode's terminal, or the system's messages while Desktop mode has no windows. */
 .wos-console {
   background: var(--wos-terminal-background, #11131a);
   position: absolute;
   inset: 0;
   display: flex;
 }
-[data-shell='desktop'] .wos-console[data-placement='stage'] {
+.wos-console[hidden] {
+  display: none;
+}
+[data-shell='desktop'] .wos-console {
   z-index: 2;
 }
-.wos-console[data-placement='panel'] {
-  z-index: 3;
-  inset: 0 0 auto;
-  height: 45%;
-  visibility: hidden;
+/* Reversed, a scroller stays at its newest line until the user scrolls away from it. */
+.wos-system-log {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  height: 100%;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  color: var(--wos-log-foreground);
+  line-height: normal;
+  font-variant-ligatures: none;
 }
-.wos-console[data-placement='panel'][data-open] {
-  visibility: visible;
+.wos-system-log > pre {
+  margin: 0 0 auto;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.wos-system-log ::selection {
+  color: var(--wos-log-selected-foreground);
+  background: var(--wos-log-selected-background);
 }
 
 /* No terminal to type into, or none in reach under the overview. */
 [data-wos-touch][hidden] {
   display: none;
 }
-/* Over a phone's cards, which reach down here, when the console is open over them. */
+/* A phone's cards reach down here. */
 [data-wos-touch] {
   position: relative;
   translate: 0 var(--wos-keyboard-travel, 0px);

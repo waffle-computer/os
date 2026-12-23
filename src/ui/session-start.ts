@@ -184,12 +184,15 @@ type PageHooks = Required<
   >
 >
 
+/** How the page shows a session. `firstWindowTitle` is only for Desktop mode. */
+type PageConnection = PageHooks & Pick<Session, 'firstWindowTitle'>
+
 /** Connect once per page. Keep the output sink and stopping callback through the final drain. */
 export function connectSession(
   session: Session,
   doc: Document,
   output: NonNullable<Session['output']>,
-  hooks: PageHooks,
+  hooks: PageConnection,
   signal: AbortSignal,
 ): void {
   signal.throwIfAborted()

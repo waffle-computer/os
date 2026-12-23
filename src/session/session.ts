@@ -106,6 +106,7 @@ import {
   type ManagedTerminalPort,
   type ShellFailure,
 } from './local-terminals'
+import type { FirstShellPort } from './first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
@@ -113,7 +114,8 @@ import type { WaylandRuntimePort } from './wayland'
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
-export type { ManagedTerminalPort, ShellFailure } from './local-terminals'
+export type { ExtraTerminalCallbacks, ManagedTerminalPort, ShellFailure } from './local-terminals'
+export type { FirstShellPort } from './first-shell'
 
 function ignore(): void {}
 
@@ -135,6 +137,7 @@ export class Session {
     this.primaryIo,
     () => this.announcer.announce(this.state),
     (error) => notifySafely(() => this.onOutputError?.(error)),
+    () => this.firstWindowTitle !== undefined,
   )
   private terminals?: LocalTerminals
   private nextBootId = 1
@@ -176,6 +179,11 @@ export class Session {
   private resetting?: Promise<void>
   private offlineResetting?: Promise<ResetOutcome>
 
+  /**
+   * Desktop mode: the boot's first shell belongs to a window with this title, and the console only
+   * prints. Every shell of a followed page is a window too.
+   */
+  firstWindowTitle?: string
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
@@ -952,9 +960,11 @@ export class Session {
       )
       this.terminals = terminals
       bound.terminals = terminals
-      await terminals.attachConsole(
-        this.primaryIo,
+      const title = this.firstWindowTitle
+      const firstShell = await terminals.attachConsole(
+        title === undefined ? this.primaryIo : this.printingConsole(),
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
+        title === undefined ? undefined : { title, processes: runtime.filesystem },
       )
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)
@@ -978,7 +988,7 @@ export class Session {
       this.recovering = false
       if (!pinned && !signal.aborted) {
         this.services.scheduleBackgroundDownloads(
-          this.primaryIo.ready,
+          firstShell.ready,
           () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
         )
       }
@@ -993,6 +1003,13 @@ export class Session {
       await this.bootFailed(error, attempt, plan)
       return undefined
     }
+  }
+
+  /** One boot's console in Desktop mode. A window can take it over without holding the next one. */
+  private printingConsole(): TerminalIo {
+    const io = new TerminalIo(undefined, this.startup)
+    io.output = (bytes) => this.primaryIo.output?.(bytes)
+    return io
   }
 
   private async prepareOfflineReset(
@@ -1269,7 +1286,12 @@ export class Session {
 
   get terminalOpenError(): string | undefined {
     if (!this.canRequestTerminal || this.services.lifecycleAvailable) return undefined
-    return 'Init lifecycle channel disconnected.'
+    return 'Init has lost its connection to the page. Reboot to open new terminals.'
+  }
+
+  /** The boot's first shell, for the window that shows it. */
+  get firstShell(): FirstShellPort | undefined {
+    return this.terminals?.firstShell
   }
 
   openExtraTerminal(
@@ -1357,7 +1379,9 @@ export class Session {
     return this.services.listPrograms()
   }
 
-  status(geometry = this.primaryIo.geometry): Promise<StatusSnapshot> {
+  status(
+    geometry = this.terminals?.firstGeometry ?? this.primaryIo.geometry,
+  ): Promise<StatusSnapshot> {
     return this.services.status(
       geometry,
       () => this.state.backend!,

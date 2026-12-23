@@ -276,7 +276,7 @@ export class WmEngine {
   }
 
   serialize(): WmStateSnapshot {
-    return serializeState(this.#state, this.#consoleOpen)
+    return serializeState(this.#state)
   }
 
   /** One private, synchronous admission. The live solver and configure history stay untouched. */
@@ -464,15 +464,10 @@ export class WmEngine {
     return { windows, configures }
   }
 
-  /** The console panel is open, or the front window is a terminal. */
+  /** The front window is a terminal. */
   #terminalInFront(state: WmState): boolean {
-    if (this.#consoleOpen) return true
     const front = state.frontId
     return front !== null && state.windows.get(front)?.kind === WindowKind.Terminal
-  }
-
-  get #consoleOpen(): boolean {
-    return this.#layers.entries.some((layer) => layer.kind === LayerKind.ConsolePanel)
   }
 
   #currentPersistKey(): string {
@@ -803,9 +798,7 @@ export class WmEngine {
 
   #openLayer(layer: LayerEntry): boolean {
     if (layer.kind === LayerKind.Overview && !this.#overviewAllowed()) return false
-    if (!this.#layers.open(layer)) return false
-    if (layer.kind === LayerKind.ConsolePanel) this.#revision++
-    return true
+    return this.#layers.open(layer)
   }
 
   #dismissLayer(id: string, reason: DismissReasonValue, fx: PassEffects): boolean {
@@ -814,7 +807,6 @@ export class WmEngine {
     for (const entry of removed) {
       fx.dismissed.push(entry)
       if (!entry.layer.holdsFocus) fx.refreshAfterLayer = true
-      if (entry.layer.kind === LayerKind.ConsolePanel) this.#revision++
     }
     return true
   }

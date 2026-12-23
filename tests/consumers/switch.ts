@@ -39,7 +39,6 @@ const views: WmViews = new WmViews({
   onNewTerminal: () => {
     shortcuts.value = String(++count)
   },
-  onToggleConsole: () => {},
   onToggleOverview: () => views.toggleOverview(),
   onLayoutApplied: () => {},
   onWindowHeld: () => {},

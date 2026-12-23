@@ -154,10 +154,9 @@ export interface TouchKeysMountOptions {
  * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
  * frame has a terminal to type into, and stays in place but out of reach while the overview
  * covers the windows, so opening the overview never resizes them. The overview's cards show it
- * under their terminals, where it moves with them. The console may open over the overview: the row
- * is then in use for it, in its own place over the cards. It also stays while `held`: an app in
- * front is about to say whether the on-screen keyboard is for it, which resizes the windows as
- * well, and both belong in one resize.
+ * under their terminals, where it moves with them. It also stays while `held`: an app in front is
+ * about to say whether the on-screen keyboard is for it, which resizes the windows as well, and both
+ * belong in one resize.
  */
 export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
@@ -167,10 +166,6 @@ export class TouchKeys implements CardFooter {
   #part?: TouchKeysView
   #armed = false
   #available = false
-  /** Cards draw the row. */
-  #onCards = false
-  /** The console is open over the windows, and the row types into it. */
-  #underConsole = false
 
   constructor(
     row: HTMLElement,
@@ -346,8 +341,7 @@ export class TouchKeys implements CardFooter {
   }
 
   cover(covered: boolean): void {
-    this.#onCards = covered
-    this.#drawCovered()
+    this.#row.toggleAttribute(COVERED, covered)
   }
 
   render(frame: WmFrame, held: boolean): void {
@@ -358,15 +352,7 @@ export class TouchKeys implements CardFooter {
     if (this.#row.hidden === shown) this.#row.hidden = !shown
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state
-    const kinds = new Set(frame.layers.map((layer) => layer.kind))
-    this.#underConsole = kinds.has(LayerKind.ConsolePanel)
-    const suspended = kinds.has(LayerKind.Overview) && !this.#underConsole
+    const suspended = frame.layers.some((layer) => layer.kind === LayerKind.Overview)
     if (this.#row.inert !== suspended) this.#row.inert = suspended
-    this.#drawCovered()
-  }
-
-  /** The row gives way to the cards' pictures of it, unless it is in use for the console. */
-  #drawCovered(): void {
-    this.#row.toggleAttribute(COVERED, this.#onCards && !this.#underConsole)
   }
 }

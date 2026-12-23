@@ -10,7 +10,6 @@ export interface ShellSnapshot {
   /** `/dev/console` is what the user sees (full stage, the open panel, or kiosk console). */
   readonly consoleInFront: boolean
   /** Desktop mode's console panel is open. */
-  readonly consoleOpen: boolean
   /** The phone overview of app cards is open. */
   readonly overviewOpen: boolean
   readonly cursorCss: string | null

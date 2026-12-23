@@ -30,7 +30,7 @@ async function load(answers: Record<string, () => Response>) {
       return answers[path]!()
     }),
   )
-  const result = await loadWasmFiles(EMULATOR, BRIDGE).catch((error: unknown) => error)
+  const result = await loadWasmFiles([EMULATOR, BRIDGE]).catch((error: unknown) => error)
   return { requests, result }
 }
 
@@ -71,3 +71,28 @@ test.each(['application/wasm', 'application/octet-stream'])(
     expect(missing).toEqual([undefined, undefined])
   },
 )
+
+test('leaving after one file failed ends the download of the other', async () => {
+  const left = new AbortController()
+  const ended = Promise.withResolvers<void>()
+  using request = spyOn(globalThis, 'fetch')
+  request.mockImplementation(
+    fakeFetch((url, init) => {
+      if (url.endsWith(EMULATOR)) return Promise.resolve(new Response(null, { status: 404 }))
+      const { promise, reject } = Promise.withResolvers<Response>()
+      init!.signal!.addEventListener('abort', () => {
+        ended.resolve()
+        reject(init!.signal!.reason)
+      })
+      return promise
+    }),
+  )
+  const error: unknown = await loadWasmFiles([EMULATOR, BRIDGE], left.signal).catch(
+    (cause: unknown) => cause,
+  )
+  if (!(error instanceof AssetLoadError)) throw new Error('The files loaded')
+  left.abort()
+  await ended.promise
+  // It didn't fail to arrive, so nothing has to look for it.
+  expect(await Promise.all(error.failedDownloads)).toEqual([origin + EMULATOR, undefined])
+})

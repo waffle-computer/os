@@ -33,15 +33,15 @@ async function compile(response: Response): Promise<WebAssembly.Module> {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-async function loadWasm(file: string): Promise<WebAssembly.Module> {
+async function loadWasm(file: string, signal?: AbortSignal): Promise<WebAssembly.Module> {
   const { href } = new URL(file, location.href)
   try {
-    const response = await fetch(href)
+    const response = await fetch(href, { signal })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return await compile(response)
   } catch (cause) {
-    // The file arrived, so its contents are the problem.
-    if (cause instanceof WebAssembly.CompileError) throw cause
+    // Either the file arrived and its contents are the problem, or nobody needs it any more.
+    if (cause instanceof WebAssembly.CompileError || signal?.aborted) throw cause
     throw new DownloadError(href, cause)
   }
 }
@@ -53,10 +53,12 @@ function failedDownload(load: Promise<unknown>): Promise<string | undefined> {
   )
 }
 
+/** One failure rejects at once. `signal` then also ends the downloads that are still running. */
 export async function loadWasmFiles(
-  ...files: readonly string[]
+  files: readonly string[],
+  signal?: AbortSignal,
 ): Promise<readonly WebAssembly.Module[]> {
-  const loads = files.map(loadWasm)
+  const loads = files.map((file) => loadWasm(file, signal))
   try {
     return await Promise.all(loads)
   } catch (cause) {

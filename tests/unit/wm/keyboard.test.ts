@@ -146,11 +146,8 @@ describe('KeyboardRouter', () => {
     const newTerminal = press(h, { ...CHORD, code: 'Enter', key: 'Enter' })
     expect(newTerminal.down.defaultPrevented).toBe(false)
     expect(h.newTerminals).toBe(0)
-    for (const code of ['KeyC', 'KeyF']) {
-      const inactive = press(h, { ...CHORD, code, key: code.slice(-1) })
-      expect(inactive.down.defaultPrevented).toBe(false)
-    }
-    expect(h.consoleToggles).toBe(0)
+    const fullscreen = press(h, { ...CHORD, code: 'KeyF', key: 'F' })
+    expect(fullscreen.down.defaultPrevented).toBe(false)
     expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(false)
     // From the last-opened window, the next target is the console, then windows in open order.
     const steps = Array.from({ length: 4 }, () => {
@@ -161,11 +158,8 @@ describe('KeyboardRouter', () => {
     expect(steps).toEqual([null, 'term-1', 'term-2', 'wl-1'])
   })
 
-  test('Desktop mode chords toggle the console and full screen', () => {
+  test('Desktop mode chords toggle full screen', () => {
     const h = withWindows()
-    const toggle = press(h, { ...CHORD, code: 'KeyC', key: 'C' })
-    expect(toggle.down.defaultPrevented).toBe(true)
-    expect(h.consoleToggles).toBe(1)
     press(h, { ...CHORD, code: 'KeyF', key: 'F' })
     expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(true)
     press(h, { ...CHORD, code: 'KeyF', key: 'F' })
@@ -570,7 +564,7 @@ describe('On a Mac', () => {
 describe('Keymap labels', () => {
   test('macOS shows symbols; other platforms spell keys out', () => {
     expect(new Keymap('mac').label(WmShortcut.NewTerminal)).toBe('⌥ ⇧ ↵')
-    expect(new Keymap('mac').label(WmShortcut.ToggleConsole)).toBe('⌥ ⇧ C')
+    expect(new Keymap('mac').label(WmShortcut.ToggleOverview)).toBe('⌥ ⇧ O')
     expect(new Keymap('linux').label(WmShortcut.NewTerminal)).toBe('Alt+Shift+Enter')
     expect(new Keymap('windows').label(WmShortcut.CycleLayout)).toBe('Alt+Shift+Space')
     expect(new Keymap('linux').label('nothing.bound')).toBeNull()

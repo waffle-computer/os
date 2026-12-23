@@ -221,7 +221,9 @@ test('losing init ends a wait even if the shell never reports an exit', async ()
   await peer.closed
   expect(jest.getTimerCount()).toBe(0)
   expect(await opening).toBeNull()
-  expect(run.session.terminalOpenError).toBe('Init lifecycle channel disconnected.')
+  expect(run.session.terminalOpenError).toBe(
+    'Init has lost its connection to the page. Reboot to open new terminals.',
+  )
   expect(slots.closed()).toBe(1)
   await run.session.close()
 })

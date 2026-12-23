@@ -8,7 +8,6 @@ export const US_OPTION_SHIFT: Readonly<Record<string, string>> = {
   KeyQ: 'Œ',
   KeyM: 'Â',
   KeyF: 'Ï',
-  KeyC: 'Ç',
   KeyO: 'Ø',
   Enter: 'Enter',
   Space: '\u00a0',

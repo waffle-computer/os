@@ -111,7 +111,6 @@ describe('parseSnapshot on untrusted input', () => {
   const valid = {
     version: WM_SNAPSHOT_VERSION,
     shell: ShellMode.Desktop,
-    consoleOpen: false,
     outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Floating, tiling: null }],
     windows: [
       {
@@ -136,7 +135,6 @@ describe('parseSnapshot on untrusted input', () => {
       {},
       { ...valid, version: WM_SNAPSHOT_VERSION + 1 },
       { ...valid, shell: 'kiosk' },
-      { ...valid, consoleOpen: 'no' },
     ]
     for (const input of rejected) expect(parseSnapshot(input)).toBeNull()
   })

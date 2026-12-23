@@ -540,6 +540,35 @@ export function stubGlobalWindow(
   }
 }
 
+/** A text node, kept among the elements around it. */
+class FakeText extends FakeElement {
+  constructor(data: string, ownerDocument: FakeDocument) {
+    super('#text', ownerDocument)
+    this.textContent = data
+  }
+
+  get data(): string {
+    return this.textContent
+  }
+
+  set data(data: string) {
+    this.textContent = data
+  }
+
+  get length(): number {
+    return this.textContent.length
+  }
+
+  appendData(data: string): void {
+    this.textContent += data
+  }
+
+  deleteData(offset: number, count: number): void {
+    const { textContent } = this
+    this.textContent = textContent.slice(0, offset) + textContent.slice(offset + count)
+  }
+}
+
 export class FakeDocument {
   readonly nodeType = 9
   readonly documentElement: FakeElement
@@ -563,6 +592,10 @@ export class FakeDocument {
 
   createElement(tag: string): FakeElement {
     return new FakeElement(tag, this)
+  }
+
+  createTextNode(data: string): FakeText {
+    return new FakeText(data, this)
   }
 
   adoptNode(node: FakeElement): FakeElement {

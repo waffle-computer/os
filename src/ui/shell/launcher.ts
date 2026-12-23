@@ -19,7 +19,6 @@ const LAUNCHER: LayerEntry = {
 
 export const LauncherItem = {
   NewTerminal: 'new-terminal',
-  Console: 'console',
   Layout: 'layout',
   OpenDesktop: 'open-desktop',
   CardLook: 'card-look',
@@ -60,7 +59,6 @@ export interface LauncherActions {
   active(): boolean
   newTerminal(): void
   openDesktop(): void
-  toggleConsole(): void
   setLayout(layout: LayoutModeValue): void
   setCardLook(look: CardLookValue): void
   reboot(): void
@@ -72,7 +70,7 @@ export interface LauncherActions {
 
 /**
  * Desktop mode's launcher: one menu under the top bar's "Waffle OS" button for new terminals,
- * the console, how windows are laid out and power. It is a focus-holding layer, so `Escape` and outside
+ * how windows are laid out and power. It is a focus-holding layer, so `Escape` and outside
  * presses close it through the window manager like every other transient surface.
  */
 export class Launcher {
@@ -203,8 +201,6 @@ export class Launcher {
         item(button, this.#actions.newTerminal, (state) => state.newTerminalAvailable),
       openDesktop: (button) =>
         item(button, this.#actions.openDesktop, (state) => state.live && !state.phone),
-      toggleConsole: (button) =>
-        item(button, this.#actions.toggleConsole, (state) => state.consoleAvailable),
       setLayout: (button, layout) =>
         item(
           button,

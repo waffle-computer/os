@@ -3,7 +3,7 @@ import bridgeFile from 'ghostty-webgpu/bridge.wasm?url'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
 import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles } from './asset'
-import { TerminalStyles } from './appearance'
+import { TerminalStyles, type ResolvedTerminalAppearance } from './appearance'
 import { connectInput, type TerminalPort } from './input'
 
 const BULK = 4096
@@ -12,6 +12,10 @@ const READY = 'ready'
 
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
+  /** Without it, a new terminal is made. */
+  readonly prepared?: PreparedTerminal
+  /** Ends the downloads for a new terminal. */
+  readonly signal?: AbortSignal
   resize(cols: number, rows: number): void
 }
 
@@ -66,37 +70,54 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
 let emulator: Promise<GhosttyRuntime> | undefined
 
 /** The page fetches the emulator itself, so that a failure says which files did not arrive. */
-async function loadEmulator(): Promise<GhosttyRuntime> {
-  const [wasm, bridge] = await loadWasmFiles(emulatorFile, bridgeFile)
+async function loadEmulator(signal?: AbortSignal): Promise<GhosttyRuntime> {
+  const [wasm, bridge] = await loadWasmFiles([emulatorFile, bridgeFile], signal)
   return GhosttyRuntime.create({ wasm, bridge })
 }
 
 /**
  * The one emulator every terminal runs on, for as long as the page lives. A browser gives a page few
- * WebAssembly memories, and each shell and command needs one.
+ * WebAssembly memories, and each shell and command needs one. `signal` ends its download.
  */
-function sharedEmulator(): Promise<GhosttyRuntime> {
-  emulator ??= loadEmulator().catch((error: unknown) => {
+function sharedEmulator(signal?: AbortSignal): Promise<GhosttyRuntime> {
+  emulator ??= loadEmulator(signal).catch((error: unknown) => {
     emulator = undefined
     throw error
   })
   return emulator
 }
 
-export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
-  const styles = callbacks.styles ?? new TerminalStyles()
-  const initial = styles.snapshot()
+/** A terminal that is not on the page yet. Whoever has it either opens or disposes it. */
+export interface PreparedTerminal {
+  readonly terminal: Terminal
+  readonly appearance: ResolvedTerminalAppearance
+}
+
+/** Downloads what every terminal needs and makes one, ahead of its window. */
+export async function prepareTerminal(
+  styles: TerminalStyles,
+  signal?: AbortSignal,
+): Promise<PreparedTerminal> {
+  const appearance = styles.snapshot()
+  const { font, theme } = appearance
   // Not awaited first, so that the renderer downloads while the emulator does.
   const terminal = await Terminal.create({
-    appearance: { font: initial.font, theme: initial.theme, backgroundOpacity: 0 },
+    appearance: { font, theme, backgroundOpacity: 0 },
     clipboardWrite: () => DENY,
-    runtime: { kind: 'borrowed', runtime: sharedEmulator() },
+    runtime: { kind: 'borrowed', runtime: sharedEmulator(signal) },
   })
+  return { terminal, appearance }
+}
+
+export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
+  const styles = callbacks.styles ?? new TerminalStyles()
+  const { terminal, appearance } =
+    callbacks.prepared ?? (await prepareTerminal(styles, callbacks.signal))
   let unbind: (() => void) | undefined
   try {
     terminal.setAccessibleLabel('Waffle OS terminal')
     await terminal.open(container)
-    unbind = styles.bind(terminal, initial)
+    unbind = styles.bind(terminal, appearance)
     return connect(terminal, callbacks, container, unbind)
   } catch (error) {
     unbind?.()

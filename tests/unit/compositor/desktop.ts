@@ -163,7 +163,6 @@ export class Desktop {
       clock,
       client: () => null,
       onNewTerminal: () => {},
-      onToggleConsole: () => {},
       onToggleOverview: () => false,
       onLayoutApplied: () => {
         this.#layOutFrames()

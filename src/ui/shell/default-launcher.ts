@@ -58,25 +58,13 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
   }
 
   const terminal = item(LauncherItem.NewTerminal, 'New terminal')
-  const consoleButton = item(LauncherItem.Console, 'Console')
   const reboot = item(LauncherItem.Reboot, 'Reboot')
   const powerOff = item(LauncherItem.PowerOff, 'Power off')
   const desktop = item(LauncherItem.OpenDesktop, 'Open desktop')
   const layouts = group('Window layout')
   const cardLooks = group(CARD_LOOKS_TITLE)
-  menu.append(
-    terminal,
-    consoleButton,
-    separator(),
-    layouts,
-    desktop,
-    cardLooks,
-    separator(),
-    reboot,
-    powerOff,
-  )
+  menu.append(terminal, separator(), layouts, desktop, cardLooks, separator(), reboot, powerOff)
   bind.newTerminal(terminal)
-  bind.toggleConsole(consoleButton)
   const layoutButtons = new Map<LayoutModeValue, HTMLButtonElement>()
   for (const layout of LAYOUT_CYCLE) {
     const el = item(LauncherItem.Layout, LAYOUT_LABELS[layout])

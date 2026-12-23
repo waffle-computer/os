@@ -3,10 +3,16 @@ import { HaltReason, Phase, type State } from '../../src/session/state'
 import { createShellHost } from '../../src/ui/host'
 import { SessionStart } from '../../src/ui/session-start'
 import { ShellMode } from '../../src/wm'
-import { createStubSession, desktopPage, openControlledFakeTerminal } from './fixtures/desktop'
+import {
+  createStubSession,
+  desktopPage,
+  openControlledFakeTerminal,
+  prepareControlledFakeTerminal,
+} from './fixtures/desktop'
 
 await mock.module('../../src/terminal/terminal', () => ({
   openTerminal: openControlledFakeTerminal,
+  prepareTerminal: prepareControlledFakeTerminal,
 }))
 
 function makeStubSession(settledState: State) {

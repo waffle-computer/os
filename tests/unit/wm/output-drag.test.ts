@@ -357,8 +357,7 @@ test('a secondary routes local layouts without dispatching to the main layer, se
   }
   side.doc.body.dispatchEvent(new FakeEvent('pointerdown'))
   side.doc.body.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', code: 'Escape' }))
-  for (const code of ['KeyQ', 'KeyC', 'KeyO', 'KeyF', 'KeyM', 'KeyH', 'KeyA', 'Space'])
-    key(side.doc, code)
+  for (const code of ['KeyQ', 'KeyO', 'KeyF', 'KeyM', 'KeyH', 'KeyA', 'Space']) key(side.doc, code)
   h.doc.focused = false
   key(h.doc, 'KeyQ')
   side.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
@@ -368,7 +367,6 @@ test('a secondary routes local layouts without dispatching to the main layer, se
   expect(h.engine.focusedId).toBe('wl')
   expect(h.engine.get('wl')?.requested.maximized).toBe(false)
   expect(h.engine.get('wl')?.requested.fullscreen).toBe(false)
-  expect(h.consoleToggles).toBe(0)
   expect(h.engine.layers).toHaveLength(1)
   expect(h.log.closes).toHaveLength(0)
   expect(guest).toEqual([])

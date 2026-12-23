@@ -7,7 +7,7 @@ import type { SerializedSplit } from './layout-tiling'
 import type { WmState } from './state'
 
 /** What a later session restores: the windows that have a restore key, and their outputs. */
-export function serializeState(state: WmState, consoleOpen: boolean): WmStateSnapshot {
+export function serializeState(state: WmState): WmStateSnapshot {
   const keyOf = (id: string) => state.windows.get(id)?.restoreKey ?? null
   const windows = state.windowsOf(state.windowIds).filter((win) => win.restoreKey !== null)
   return {
@@ -30,7 +30,6 @@ export function serializeState(state: WmState, consoleOpen: boolean): WmStateSna
       }
     }),
     focusOrder: state.recentIds.map(keyOf).filter((key) => key !== null),
-    consoleOpen,
   }
 }
 

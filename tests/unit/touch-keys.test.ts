@@ -59,19 +59,6 @@ test('the row gives way to the picker’s cards, and comes back with the app', (
   expect(inUse()).toBe(true)
 })
 
-test('a console opened over the picker has the row, whichever comes first', () => {
-  const { keys, render, inUse } = touchKeys()
-  keys.cover(true)
-  render(LayerKind.Overview, LayerKind.ConsolePanel)
-  expect(inUse()).toBe(true)
-  // The cards are still moving under the console.
-  keys.cover(false)
-  keys.cover(true)
-  expect(inUse()).toBe(true)
-  render(LayerKind.Overview)
-  expect(inUse()).toBe(false)
-})
-
 test('disposing touch keys retires their controls and leaves unrelated children alone', () => {
   const { row, owner, render, state } = touchKeys()
   const target = client(false)
@@ -98,7 +85,7 @@ test('Ctrl reflects the current terminal on selection and on unselected latch ch
   render()
   expect(ctrl.ariaPressed).toBe('true')
   state.target = client(false)
-  render(LayerKind.ConsolePanel)
+  render(LayerKind.Launcher)
   expect(ctrl.ariaPressed).toBe('false')
   ctrl.click()
   first.keys.toggleControl()

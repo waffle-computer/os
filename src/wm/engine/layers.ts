@@ -4,7 +4,6 @@ export const LayerKind = {
   /** A pending host confirmation request (banners are not layers). */
   Confirm: 'confirm',
   Launcher: 'launcher',
-  ConsolePanel: 'console-panel',
   Overview: 'overview',
 } as const
 

@@ -8,14 +8,12 @@ export interface ShellAvailability {
   /** Either the local boot or a group of shared terminals is on stage. */
   readonly live: boolean
   readonly following: boolean
-  readonly consoleAvailable: boolean
 }
 
-export interface ConsoleModel extends ShellAvailability {
+export interface ShellModel extends ShellAvailability {
   readonly readiness: ShellReadiness
   readonly status: string
   readonly focused: WindowView | undefined
-  readonly consoleInFront: boolean
   readonly pendingClipboard: boolean
 }
 
@@ -33,7 +31,7 @@ export interface DesktopDestination {
   move(): void
 }
 
-export interface DesktopModel extends ConsoleModel, LauncherModel {
+export interface DesktopModel extends ShellModel, LauncherModel {
   readonly secondaryName?: string
   readonly dragHint?: string
   readonly destinations?: readonly DesktopDestination[]
@@ -41,12 +39,10 @@ export interface DesktopModel extends ConsoleModel, LauncherModel {
   readonly front: WindowView | undefined
   readonly frontTitle: string
   readonly windowCount: number
-  readonly panelOpen: boolean
   readonly overviewOpen: boolean
   readonly empty: boolean
   readonly shortcuts: {
     readonly newTerminal: string | null
-    readonly toggleConsole: string | null
     readonly toggleOverview: string | null
   }
 }
@@ -65,7 +61,6 @@ export type TopBarBuilder = Builder<
   {
     toggleLauncher: Button
     newTerminal: Button
-    toggleConsole: Button
     setLayout: LayoutButton
     confirmClipboard: Button
     exitFullscreen: Button
@@ -77,7 +72,6 @@ export type LauncherBuilder = Builder<
   LauncherModel,
   {
     newTerminal: Button
-    toggleConsole: Button
     setLayout: LayoutButton
     openDesktop: Button
     setCardLook(button: HTMLButtonElement, look: CardLookValue): () => void
@@ -87,8 +81,11 @@ export type LauncherBuilder = Builder<
 >
 
 export type EmptyHintBuilder = Builder<DesktopModel, { newTerminal: Button }>
-export type ConsolePanelBuilder = Builder<DesktopModel, { close: Button; focusConsole: Button }>
-export interface ConsoleModeModel extends ConsoleModel {
+
+export interface ConsoleModeModel extends ShellModel {
+  /** `false` while a followed page shares no console. */
+  readonly consoleAvailable: boolean
+  readonly consoleInFront: boolean
   readonly canCycle: boolean
 }
 
@@ -101,6 +98,5 @@ export interface ModeParts {
   readonly topBar: TopBarBuilder
   readonly launcher: LauncherBuilder
   readonly emptyHint: EmptyHintBuilder
-  readonly consolePanel: ConsolePanelBuilder
   readonly consoleMode: ConsoleBuilder
 }

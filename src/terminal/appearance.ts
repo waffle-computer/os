@@ -121,6 +121,8 @@ function resolve(options: TerminalAppearance) {
   return {
     font: fontSettings(font),
     background,
+    foreground,
+    selection: { background: selectionBackground, foreground: selectionForeground },
     ansi: ansiRgb,
     theme,
   }
@@ -139,6 +141,7 @@ export class TerminalStyles {
   #current: ResolvedTerminalAppearance
   readonly #targets = new Set<Target>()
   readonly #stages = new Map<HTMLElement, BoundStage>()
+  readonly #followers = new Set<(appearance: ResolvedTerminalAppearance) => void>()
 
   constructor(options: TerminalAppearance = {}) {
     this.#current = resolve(options)
@@ -180,6 +183,14 @@ export class TerminalStyles {
       stage.style.setProperty(BACKDROP, this.#current.background)
     }
     for (const target of this.#targets) this.#apply(target)
+    for (const follow of this.#followers) follow(this.#current)
+  }
+
+  /** For plain text that has to look like a terminal: called now and after each change. */
+  follow(apply: (appearance: ResolvedTerminalAppearance) => void): () => void {
+    apply(this.#current)
+    this.#followers.add(apply)
+    return () => this.#followers.delete(apply)
   }
 
   bind(target: Target, applied?: ResolvedTerminalAppearance): () => void {

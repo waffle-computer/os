@@ -92,7 +92,7 @@ test('losing init after the port opens leaves one refusal after the window close
   await expect(windowFrame(page, id!)).toHaveCount(0)
   const bar = confirmBar(page, NOTICE)
   await expect(bar.locator('.wos-confirm-title')).toHaveText(
-    'Terminal 2 could not open. Init lifecycle channel disconnected.',
+    'Terminal 2 could not open. Init has lost its connection to the page. Reboot to open new terminals.',
   )
   await command(page, 'echo back', 'back')
   await expect(bar).toBeVisible()
