@@ -65,29 +65,31 @@ function script(path: string): Promise<void> {
   return promise
 }
 
-/** Settles once the server has answered, or cannot be reached. */
-async function download({ downloads }: EarlyPage, file: string): Promise<Response | undefined> {
+function download({ downloads }: EarlyPage, file: string): Promise<Response> | undefined {
   const url = new URL(file, location.href).href
   if (downloads.has(url)) return
   const stop = new AbortController()
   const response = fetch(url, { signal: stop.signal })
   downloads.set(url, { response, stop })
   // Whoever takes the download hears of its failure.
-  return response.catch(() => undefined)
+  response.catch(() => {})
+  return response
 }
 
-/** Reads the whole answer, which leaves the file in the browser's cache. */
-async function cache(page: EarlyPage, file: string): Promise<void> {
-  const response = await download(page, file)
-  await response?.arrayBuffer().catch(() => {})
+/** Settles once the whole file is here, or has failed. Reading a copy leaves the answer to its user. */
+async function arrival(page: EarlyPage, file: string): Promise<void> {
+  await download(page, file)
+    ?.then((response) => response.clone().arrayBuffer())
+    .catch(() => {})
 }
 
 /** The terminal shows first, so the many files of the system may not share the line with its own. */
 async function ask(page: EarlyPage, files: EarlyFiles): Promise<void> {
+  if (page.ended) return
   const renderer = files.renderers[automaticGpuBackends()[0]!] ?? []
   const scripts = files.terminal.concat(renderer).map(script)
-  const downloads: Promise<unknown>[] = files.downloads.map((file) => download(page, file))
-  await Promise.all(downloads.concat(scripts, cache(page, files.supportWorker)))
+  const downloads = files.downloads.concat(files.supportWorker)
+  await Promise.all(scripts.concat(downloads.map((file) => arrival(page, file))))
   if (page.ended) return
   for (const path of files.system) void script(path)
   if (installed(page.programs)) return
@@ -96,7 +98,8 @@ async function ask(page: EarlyPage, files: EarlyFiles): Promise<void> {
 
 /**
  * Asks for everything that the first prompt needs. Otherwise the browser learns of these files one
- * after the other, as each one that needs them runs. A development server gives no list.
+ * after the other, as each one that needs them runs. A development server gives no list, and a tab in
+ * the background draws no frame, so it asks for nothing ahead.
  */
 export function askForFirstFiles(): void {
   const list = document.getElementById(FIRST_FILES_ID)?.textContent
@@ -107,7 +110,8 @@ export function askForFirstFiles(): void {
   const page: EarlyPage = { downloads: new Map(), supportWorker, ended: false, programs }
   globalThis.waffleEarly = page
   window.addEventListener('pagehide', cancelEarlyDownloads)
-  void ask(page, files)
+  // WebKit can hold back a page's first frame for the scripts that it has asked for by then.
+  requestAnimationFrame(() => setTimeout(() => void ask(page, files)))
 }
 
 function take(url: string): EarlyDownload | undefined {

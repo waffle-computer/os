@@ -133,16 +133,6 @@ test('a system that fails to start ends the downloads that nobody has taken', as
   program.release()
 })
 
-test('the page draws while its scripts are still on their way', async ({ page, baseURL }) => {
-  await using site = await startFirstFilesSite(baseURL!)
-  site.override(DESKTOP, silence)
-  await navigate(page, `${site.origin}/`, { waitUntil: 'commit' })
-  const paints = () =>
-    page.evaluate(() => performance.getEntriesByName('first-contentful-paint').length)
-  await expect.poll(paints).toBe(1)
-  await expect(page.getByText('Booting default target...')).toBeVisible()
-})
-
 test('the support check does not wait for a download of the page', async ({ page, baseURL }) => {
   await using site = await startFirstFilesSite(baseURL!)
   // The browser says for whom it asks: this is a `fetch` of the page, and the Worker gets its file.

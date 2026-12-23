@@ -10,13 +10,20 @@ import { fakeFetch } from './fixtures/built-page'
 
 const ORIGIN = 'https://os.example'
 const FILE = '/assets/bridge.wasm'
-const { document, localStorage, location, navigator, window } = globalThis
+const { document, localStorage, location, navigator, requestAnimationFrame, window } = globalThis
 
 beforeEach(() => {
   Object.assign(globalThis, { location: new URL(ORIGIN) })
 })
 afterEach(() => {
-  Object.assign(globalThis, { document, localStorage, location, window, waffleEarly: undefined })
+  Object.assign(globalThis, {
+    document,
+    localStorage,
+    location,
+    requestAnimationFrame,
+    window,
+    waffleEarly: undefined,
+  })
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator })
 })
 
@@ -118,7 +125,13 @@ const LINUX = 'Linux x86_64'
 const turn = () => new Promise((resolve) => setTimeout(resolve))
 
 /** Starts a built page in a browser on `platform` whose programs on the disk are `installed`. */
-function startPage({ platform = LINUX, installed = '' } = {}) {
+async function startPage({
+  platform = LINUX,
+  installed = '',
+  frame = true,
+  emulator = new Response(''),
+} = {}) {
+  const frames: (() => void)[] = []
   const links: Link[] = []
   const removed: string[] = []
   const createElement = () => {
@@ -133,15 +146,26 @@ function startPage({ platform = LINUX, installed = '' } = {}) {
       head: { append: (link: Link) => links.push(link) },
     },
     localStorage: { getItem: () => installed },
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
     window: new EventTarget(),
   })
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: { platform, userAgent: '' },
   })
-  const request = answerLater('')
+  const request = answerLater('').mockImplementation(
+    fakeFetch(async (url) =>
+      String(url).endsWith('/emulator.wasm') ? emulator : new Response(''),
+    ),
+  )
   askForFirstFiles()
+  const draw = () => {
+    for (const callback of frames.splice(0)) callback()
+    return turn()
+  }
+  if (frame) await draw()
   return {
+    draw,
     links,
     removed,
     request,
@@ -160,14 +184,16 @@ async function loadAll(links: readonly Link[]) {
 test.each([
   [LINUX, '/webgl.js'],
   ['MacIntel', '/webgpu.js'],
-])('on %s the page asks for the renderer that the terminal tries first', (platform, renderer) => {
-  using page = startPage({ platform })
-  expect(page.scripts()).toEqual(['/terminal.js', renderer])
-})
+])(
+  'on %s the page asks for the renderer that the terminal tries first',
+  async (platform, renderer) => {
+    using page = await startPage({ platform })
+    expect(page.scripts()).toEqual(['/terminal.js', renderer])
+  },
+)
 
 test('the system comes after the terminal', async () => {
-  using page = startPage()
-  await turn()
+  using page = await startPage()
   expect(page.scripts()).not.toContain('/runtime.js')
   const early = [ORIGIN + '/emulator.wasm', ORIGIN + '/support.js']
   expect(page.fetched()).toEqual(early)
@@ -177,29 +203,54 @@ test('the system comes after the terminal', async () => {
 })
 
 test('the page leaves out programs that are on the disk', async () => {
-  using page = startPage({ installed: 'bash' })
+  using page = await startPage({ installed: 'bash' })
   await loadAll(page.links)
   expect(page.scripts()).toContain('/runtime.js')
   expect(page.fetched()).not.toContain(PROGRAM)
 })
 
 test('a program that somebody has asked for by then is not asked for twice', async () => {
-  using page = startPage()
+  using page = await startPage()
   await earlyFetch(PROGRAM, {}, text)
   await loadAll(page.links)
   expect(page.fetched().filter((url) => url === PROGRAM)).toHaveLength(1)
 })
 
-test('a script that did not arrive leaves the page, so an import asks for it again', () => {
-  using page = startPage()
+test('a script that did not arrive leaves the page, so an import asks for it again', async () => {
+  using page = await startPage()
   page.links[0]!.onerror()
   expect(page.removed).toEqual(['/terminal.js'])
 })
 
 test('a page that has given up asks for nothing more', async () => {
-  using page = startPage()
+  using page = await startPage()
   const asked = page.scripts()
   cancelEarlyDownloads()
   await loadAll(page.links)
   expect(page.scripts()).toEqual(asked)
+})
+
+test('the page asks for nothing before its first frame', async () => {
+  using page = await startPage({ frame: false })
+  await turn()
+  expect(page.scripts().concat(page.fetched())).toEqual([])
+  await page.draw()
+  expect(page.scripts()).toContain('/terminal.js')
+})
+
+test('a page that gives up before its first frame asks for nothing', async () => {
+  using page = await startPage({ frame: false })
+  cancelEarlyDownloads()
+  await page.draw()
+  expect(page.scripts().concat(page.fetched())).toEqual([])
+})
+
+test('the system waits for the whole emulator, and not only for the answer', async () => {
+  const body = new TransformStream<Uint8Array, Uint8Array>()
+  using page = await startPage({ emulator: new Response(body.readable) })
+  await loadAll(page.links)
+  expect(page.scripts()).not.toContain('/runtime.js')
+  await body.writable.close()
+  await turn()
+  expect(page.scripts()).toContain('/runtime.js')
 })

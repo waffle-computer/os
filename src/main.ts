@@ -365,7 +365,6 @@ function start(): void {
     return
   }
   void autoBoot(bootloader, panic)
-  // The import of the desktop has asked for its files by now, so those come first.
   askForFirstFiles()
 }
 

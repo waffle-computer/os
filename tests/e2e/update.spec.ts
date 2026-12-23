@@ -524,7 +524,7 @@ test('an ignored speculative preload cannot offer an update', async ({ page }) =
 })
 
 test('an expired Worker keeps ordinary boot recovery', async ({ page }) => {
-  await using site = await switchSite(stages, 'support')
+  await using site = await switchSite(stages, 'support', Scenario.Isolated)
   await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await unverified(page, site)
