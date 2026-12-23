@@ -218,7 +218,7 @@ export const prompts: PromptPresentation = (context, signal) => {
 }
 ```
 
-Pass a `PromptBuilder` in place of `defaultPrompt` to supply your own controls. Insert a root in `parent` before `before` and return `{ root, update, dispose }`. Use a non-interactive root that can take focus, with native buttons inside it. The builder receives a signal for its listeners. Remove only the elements you created on disposal.
+Pass a `PromptBuilder` in place of `defaultPrompt` to supply your own controls. Insert a root in `parent` before `before` and return `{ root, update, dispose }`. Use a non-interactive root that can take focus, with native buttons inside it. If a recovery prompt with a single action replaces one whose button has focus, the new button takes the focus. The builder receives a signal for its listeners. Remove only the elements you created on disposal.
 
 - `update(prompt)` runs immediately and when the visible prompt changes. Hide the root for `null`. Render `title`, `detail` and action labels as text. Show only the supplied actions, respect `primary` and `danger`, and call the corresponding `onClick` on explicit activation. A retained callback expires when its prompt or presenter changes. Check `prompt.isCurrent()` before deferred painting.
 - The binding handles `takeFocus` and shortcuts through the window manager's hosted keys. Use the shell's own parent so fields outside it keep focus. Recovery can take Enter or R at the root. Page fallback requires `pageKeys` on both the presentation and the WM. Enter and Space on buttons use native activation. Keep destructive controls out of autofocus and shortcuts.

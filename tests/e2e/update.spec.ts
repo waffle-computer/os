@@ -589,8 +589,17 @@ test('an ignored speculative preload cannot offer an update', async ({ page }) =
   await unverified(page, site)
 })
 
-// Init cannot run without these, so it exits.
-const initWorkers: readonly string[] = ['notification-worker', 'preview1-worker']
+const PANIC = 'Kernel panic: init exited'
+/** What the page says without each Worker. Init cannot run without two of them, so it exits. */
+const WITHOUT: Readonly<Record<string, string | RegExp>> = {
+  support: 'The module worker could not start.',
+  'opfs-io-worker': 'Waffle OS storage failed. OPFS worker lost before open.',
+  'fs-worker': 'Waffle OS storage stopped working. VFS Kernel Worker crashed.',
+  // Which of the two it says depends on how far the boot got.
+  'process-owner-worker': /host tty request was not sent|Process broker is disposed/,
+  'notification-worker': PANIC,
+  'preview1-worker': PANIC,
+}
 for (const name of BOOT_WORKERS) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     await using site = await switchSite(stages, name, Scenario.Isolated)
@@ -606,7 +615,8 @@ for (const name of BOOT_WORKERS) {
     expect(site.documents).toBe(2)
   })
 
-  const label = initWorkers.includes(name) ? 'Reboot' : 'Retry'
+  const message = WITHOUT[name]!
+  const label = message === PANIC ? 'Reboot' : 'Retry'
   test(`a retained ${name} after a 502 response offers ${label}`, async ({ page }) => {
     await using site = await switchSite(stages, name, Scenario.Gateway)
     await cross(page, site)
@@ -614,10 +624,24 @@ for (const name of BOOT_WORKERS) {
     await expect
       .poll(() => site.requests)
       .toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+    await expect(page.getByRole('alertdialog')).toContainText(message)
     await expect(button(page)).toHaveCount(0)
+    expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 502 })
     expect(site.documents).toBe(1)
   })
 }
+
+test('a reload that replaces a focused Reboot keeps the focus', async ({ page }) => {
+  await using site = await switchSite(stages, 'notification-worker', Scenario.SlowCheck)
+  await cross(page, site)
+  await button(page, 'Reboot').focus()
+  site.answer()
+  await expect(button(page)).toBeFocused()
+  await expect(page.getByRole('alertdialog')).toContainText(PANIC)
+  await Promise.all([page.waitForEvent('framenavigated'), page.keyboard.press('Enter')])
+  await ready(page)
+  expect(site.documents).toBe(2)
+})
 
 test('a second stale document also needs an explicit click', async ({ page }) => {
   await using site = await switchSite(stages, 'browser', Scenario.Stale)

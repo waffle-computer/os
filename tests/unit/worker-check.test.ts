@@ -1,12 +1,16 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test'
 import { BootOutcomeKind, OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { BOOT_WORKERS } from '../../scripts/update-contract'
 import { download } from '../../src/session/download'
 import { LifecycleEvent } from '../../src/session/host-control'
 import { SystemLoad } from '../../src/session/load'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
+import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
+import { Recovery } from '../../src/ui/recovery'
+import { StatusLine } from '../../src/ui/status'
+import { RELOAD as RELOAD_LABEL, RETRY, UPDATED } from '../../src/update/panic'
 import { checkWorkers } from '../../src/update/workers'
 import { fixture, joining, RELOAD } from './fixture'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
@@ -26,23 +30,28 @@ const encode = (text: string) => new TextEncoder().encode(text)
 
 interface Question {
   readonly signal: AbortSignal
-  answer(): void
+  /** What the page showed when it asked. */
+  readonly state?: State
+  answer(response?: Response): void
 }
 /** What the page asked about its Workers. Each question stays open until the test answers it. */
 let questions: Question[] = []
+let asking: Harness | undefined
 let request: ReturnType<typeof spyOn<typeof globalThis, 'fetch'>>
 
 beforeEach(() => {
   Object.assign(globalThis, { document: new EventTarget(), location: { origin } })
   markBuiltPage(BOOT_WORKERS, FILES)
   questions = []
+  asking = undefined
   request = spyOn(globalThis, 'fetch')
   request.mockImplementation(
     fakeFetch((url, init) => {
       const { promise, resolve, reject } = Promise.withResolvers<Response>()
       const signal = init.signal!
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      questions.push({ signal, answer: () => resolve(missingFrom(url)) })
+      const answer = (response = missingFrom(url)) => resolve(response)
+      questions.push({ signal, state: asking?.session.state, answer })
       return promise
     }),
   )
@@ -67,6 +76,7 @@ async function prove() {
 
 function page(harness = fixture()) {
   harness.session.checkWorkers = checkWorkers
+  asking = harness
   return harness
 }
 
@@ -138,6 +148,8 @@ for (const [name, fail] of FAILURES) {
     const h = await fail()
     const { phase, message, haltReason } = h.session.state
     expect(open()).toHaveLength(FILES.length)
+    // The page showed the failure before it asked for the first Worker.
+    expect(questions[0]!.state).toMatchObject({ phase, message: message! })
     expect(h.session.state.remedy).not.toBe(Remedy.Reload)
     await prove()
     const { state } = h.session
@@ -158,6 +170,48 @@ for (const [name, fail] of FAILURES) {
     expect(state.phase).toBe(Phase.Closed)
     await prove()
     expect(session.state).toBe(state)
+  })
+}
+
+/** The banner that the page shows for `state`. */
+function banner(state: State): Prompt {
+  let shown: Prompt | null = null
+  const bar = new ConfirmBar({ open: () => {}, close: () => {} })
+  bar.attach(() => ({ update: (prompt) => (shown = prompt), dispose: () => {} }))
+  new Recovery(bar, new StatusLine(), {
+    isCurrent: () => true,
+    reload: () => {},
+    reopen: () => {},
+    eraseWorkspace: () => {},
+    startFresh: () => {},
+    settleFailedReset: async () => {},
+    report: () => {},
+  }).render(state)
+  return shown!
+}
+
+const NO_SHARING = 'SharedArrayBuffer is unavailable across threads.'
+for (const [name, status, title, detail, label] of [
+  ['with', 404, UPDATED, NO_SHARING, RELOAD_LABEL],
+  ['without', 200, NO_SHARING, undefined, RETRY],
+] as const) {
+  test(`a failure with a known cause keeps its message and offers ${label} ${name} the proof`, async () => {
+    const h = page()
+    h.platform.probeRuntimeSupport = async () => ({
+      worker: true,
+      sharedArrayBuffer: false,
+      webgpu: false,
+    })
+    await h.session.open()
+    expect(questions).toHaveLength(FILES.length)
+    for (const { answer } of questions) answer(status === 200 ? new Response() : undefined)
+    await settle()
+    const { state } = h.session
+    expect(state).toMatchObject({ phase: Phase.Failed, message: NO_SHARING })
+    const prompt = banner(state)
+    expect([prompt.title, prompt.detail]).toEqual([title, detail])
+    expect(prompt.actions.map((action) => action.label)).toEqual([label])
+    await h.session.close()
   })
 }
 
@@ -289,6 +343,21 @@ for (const [evidence, start] of SHELLS) {
     await h.session.close()
   })
 }
+
+test('a terminal that only waited out its deadline is no sign of a shell', async () => {
+  jest.useFakeTimers()
+  const h = page()
+  try {
+    await h.session.open()
+    jest.advanceTimersByTime(10 * 60_000)
+    expect(h.session.console.readiness).toBe(ShellReadiness.Ready)
+  } finally {
+    jest.useRealTimers()
+  }
+  await panic(h)
+  expect(open()).toHaveLength(FILES.length)
+  await h.session.close()
+})
 
 test('init that exits in the boot after a reset is not checked', async () => {
   const h = page()

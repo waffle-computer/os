@@ -13,7 +13,9 @@ export type ShellReadiness = (typeof ShellReadiness)[keyof typeof ShellReadiness
 export const StartupEnd = {
   /** Its line editor is reading: the program is at its prompt. */
   LineEditor: 'line-editor',
-  /** A wait ran out, so it may be at a plain prompt or still busy. */
+  /** Its last line stood unfinished, as a plain prompt does. */
+  Prompt: 'prompt',
+  /** The longest wait ran out, which says nothing about the program. */
   Waited: 'waited',
   /** The terminal went. */
   Gone: 'gone',
@@ -123,7 +125,7 @@ export class ShellStartup implements ShellSignal {
     private readonly onSettled: (end: StartupEnd) => void,
   ) {
     this.waits = options.waits ?? DEFAULT_WAITS
-    this.limit = this.readyAfter(this.waits.limitMs)
+    this.limit = this.readyAfter(this.waits.limitMs, StartupEnd.Waited)
   }
 
   get readiness(): ShellReadiness {
@@ -146,7 +148,7 @@ export class ShellStartup implements ShellSignal {
     this.tail = text.slice(1 - LINE_EDITOR_READS.length)
     this.line = lastLine(this.line + output)
     this.prompt?.pause()
-    this.prompt = this.line ? this.readyAfter(this.waits.promptMs) : undefined
+    this.prompt = this.line ? this.readyAfter(this.waits.promptMs, StartupEnd.Prompt) : undefined
   }
 
   /** The storage was parked or came back: the waits stop, or go on with the time they had left. */
@@ -163,8 +165,8 @@ export class ShellStartup implements ShellSignal {
     this.settle(StartupEnd.Gone)
   }
 
-  private readyAfter(ms: number): Countdown {
-    const wait = new Countdown(ms, () => this.settle(StartupEnd.Waited))
+  private readyAfter(ms: number, end: StartupEnd): Countdown {
+    const wait = new Countdown(ms, () => this.settle(end))
     if (!this.options.parked?.()) wait.run()
     return wait
   }

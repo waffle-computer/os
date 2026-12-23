@@ -108,7 +108,7 @@ import type { FirstShellPort } from './terminals/first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
-import { mayLackWorker, namesFile, WorkerCheck, type CheckWorkers } from './worker-check'
+import { mayOfferUpdate, namesFile, WorkerCheck, type CheckWorkers } from './worker-check'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
@@ -1131,11 +1131,11 @@ export class Session {
     this.recover(membership)
   }
 
-  /** A missing Worker can be behind the failure on the screen. A proven update offers Reload. */
+  /** A proven update offers Reload for the failure on the screen. */
   private checkShown(): void {
     const { checkWorkers } = this
     const dismissed = this.stopped || Boolean(this.closing)
-    if (!checkWorkers || !mayLackWorker(this.attempt, this.state, dismissed)) return
+    if (!checkWorkers || !mayOfferUpdate(this.attempt, this.state, dismissed)) return
     void this.workerCheck.run(checkWorkers, () => this.update({ remedy: Remedy.Reload }))
   }
 

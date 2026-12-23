@@ -66,6 +66,10 @@ export function mountPrompts(
   }, signal)
 }
 
+function isButton(element: Element | null): boolean {
+  return element?.tagName === 'BUTTON'
+}
+
 function bind(part: PromptPart, options: PromptOptions, signal: AbortSignal): PromptView {
   const { root } = part
   const doc = root.ownerDocument
@@ -90,6 +94,12 @@ function bind(part: PromptPart, options: PromptOptions, signal: AbortSignal): Pr
     return true
   }
 
+  /** Whoever was on a button stays on one, if the new prompt leaves no choice between several. */
+  function anchor(prompt: Prompt, onButton: boolean): HTMLElement {
+    if (!onButton || prompt.actions.length !== 1) return root
+    return root.querySelector('button') ?? root
+  }
+
   const scope = options.keys.scope(
     root,
     {
@@ -106,6 +116,7 @@ function bind(part: PromptPart, options: PromptOptions, signal: AbortSignal): Pr
   return {
     update(prompt) {
       const previous = current
+      const onButton = isButton(doc.activeElement) && root.contains(doc.activeElement)
       current = null
       for (const remove of release) remove()
       release = []
@@ -119,7 +130,7 @@ function bind(part: PromptPart, options: PromptOptions, signal: AbortSignal): Pr
       root.tabIndex = SCRIPT_FOCUS_TAB_INDEX
       const focused = doc.activeElement
       if (!focused || page.includes(focused as HTMLElement) || options.parent.contains(focused))
-        root.focus()
+        anchor(prompt, onButton).focus()
     },
     dispose() {
       scope.dispose()

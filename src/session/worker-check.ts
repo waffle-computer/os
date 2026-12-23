@@ -10,7 +10,7 @@ import { HaltReason, Phase, Remedy, type State } from './state'
  */
 export type CheckWorkers = (signal: AbortSignal) => Promise<boolean>
 
-/** How the storage reports a Worker that it lost. Every other code has a cause and advice of its own. */
+/** The codes of a lost storage Worker, which can have other causes too. The rest have advice of their own. */
 const WORKER_CODES: readonly VfsErrorCode[] = [VfsErrorCode.IoError, VfsErrorCode.OwnerLost]
 
 /** Whether `cause` is about a file that did not arrive, which has its own recovery. */
@@ -19,10 +19,15 @@ export function namesFile(cause: unknown): boolean {
 }
 
 /**
- * Whether a Worker that did not start can be behind what `attempt` ended in, so that an update may
- * have removed its file. `dismissed` says that the user is closing the session, or has closed it.
+ * Whether a proven update may offer Reload for what `attempt` ended in. The check does not say that
+ * a missing Worker caused the failure. It proves that another build is live and that the server no
+ * longer has a file every start needs, so Retry can work only while the browser still has that file
+ * in its cache. The original message stays as the detail, since Reload does not repair another cause.
+ *
+ * It says no where another remedy is better or a reload brings nothing. `dismissed` says that the
+ * user is closing the session, or has closed it.
  */
-export function mayLackWorker(
+export function mayOfferUpdate(
   { pinned, explained, shellWorked, ran }: Attempt,
   { phase, haltReason, saveError, code, remedy = Remedy.Retry }: State,
   dismissed: boolean,

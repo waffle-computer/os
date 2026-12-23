@@ -56,7 +56,7 @@ export class Attempt {
   fileError?: RuntimeFileError
   /** A shell started, so the runtime has every file that shells need. */
   shellStarted = false
-  /** A terminal's program took input, whatever init said about it. */
+  /** A terminal showed a prompt, whatever init said about its program. */
   prompted = false
 
   constructor(

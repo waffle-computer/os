@@ -5,7 +5,7 @@ import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
-import { ShellReadiness, type ShellSignal, type StartupOptions } from '../shell-startup'
+import { type ShellSignal, type StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from '../terminal-io'
@@ -245,8 +245,8 @@ export class LocalTerminals {
       this.unbindReply(entry)
     }
     io.attach(shared.local)
-    void io.ready.then((readiness) => {
-      if (readiness === ShellReadiness.Ready) this.loads.prompted = true
+    void io.ready.then(() => {
+      if (io.prompted) this.loads.prompted = true
       if (this.terminals.get(entry.key) === entry) this.shareTerminals()
     })
   }
