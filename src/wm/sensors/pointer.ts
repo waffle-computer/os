@@ -187,8 +187,6 @@ interface TrackedPointer {
   readonly pointerId: number
   readonly touch: boolean
   readonly press: Point
-  /** The window that had the focus before it was pressed. */
-  readonly focusedId: string | null
   /** Only a press observed by this binding can activate its retained frame part. */
   hit: PartHit | null
   at: Point
@@ -425,7 +423,6 @@ export class PointerSensor implements EventListenerObject {
       touch: isTouch(event),
       at,
       press: at,
-      focusedId: this.#engine.focusedId,
       down: start && down,
       still: start,
       hit: down ? (hit ?? null) : null,
@@ -980,18 +977,7 @@ export class PointerSensor implements EventListenerObject {
         this.#clicks.set(hit, event)
       }
     }
-    if (padding && !this.#pickedByTap(hit)) {
-      this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
-    }
-  }
-
-  /** Whether the touch that led to this click has already given the window the focus. */
-  #pickedByTap({ windowId }: PartHit): boolean {
-    const tracked = this.#tracked
-    return (
-      Boolean(tracked?.touch && tracked.focusedId !== windowId) &&
-      this.#engine.focusedId === windowId
-    )
+    if (padding) this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
   }
 
   /** The host can replace the binding between document capture and activation. */

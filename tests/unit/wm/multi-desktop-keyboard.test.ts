@@ -295,24 +295,6 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
-  test('the click after a tap on the padding of a terminal here adds a focus effect only if the tap had none', () => {
-    const { h, canvas, send } = setupSideTerminal()
-    const padding = canvas.parentElement!
-    const effects = () => [h.log.focusChanged.splice(0), h.log.focusRefreshed.splice(0)]
-    const tap = () => {
-      send('pointerdown', { buttons: 1 }, padding)
-      send('pointerup', {}, padding)
-      send('click', { detail: 1 }, padding)
-      return effects()
-    }
-    openLauncher(h)
-    effects()
-    expect(tap()).toEqual([['term-side'], []])
-    // The window had the focus already, but the page may have moved the caret elsewhere.
-    expect(tap()).toEqual([[], ['term-side']])
-    h.abort.abort()
-  })
-
   test('a scroll, a cancelled touch and a second finger on a terminal here pick nothing', () => {
     const { h, standIn, send } = setupSideTerminal()
     openLauncher(h)
