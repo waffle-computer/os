@@ -84,6 +84,29 @@ test('an app under a maximized terminal is not shown, and is again when an edge 
   expect(h.views.isShown(BACK)).toBe(true)
 })
 
+/** Closes `back` under a maximized terminal, with motion on. */
+function closeCovered(back: ReturnType<typeof addTerminal>) {
+  const h = createViews()
+  h.mount(back)
+  h.mount(addTerminal(FRONT, { requested: { maximized: true } }))
+  h.clock.tick()
+  expect(covered(h, BACK)).toBe(true)
+  h.doc.defaultView.prefersReducedMotion = false
+  const frame = h.frameOf(BACK)
+  h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: BACK }])
+  h.clock.tick()
+  return frame
+}
+
+test('a covered terminal that closes leaves at once, and an app still fades', () => {
+  const terminal = closeCovered(addTerminal(BACK))
+  expect(terminal.isConnected).toBe(false)
+  const app = closeCovered(addWayland(BACK, { width: 300, height: 200 }))
+  expect(app.isConnected).toBe(true)
+  app.animations.at(-1)!.finish()
+  expect(app.isConnected).toBe(false)
+})
+
 test('uncovering one edge restores the canvas in the move frame', () => {
   const h = createViews({ viewport: { ...DEFAULT_VIEWPORT, width: 700, height: 498 } })
   h.mount(addTerminal('first'))

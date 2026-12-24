@@ -22,7 +22,7 @@ import type { OutputDrag } from './output-drag'
 import type { DragPoint, HeldWindow } from '../sensors/pointer'
 import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
-import { updateCoverage } from './coverage'
+import { isHiddenByCover, updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
@@ -832,13 +832,14 @@ export class FrameView {
       // A card already left (flicked away, or out of the overview): no fade where it was.
       this.#motion.stop(nodes.frame)
       nodes.decoration?.retire()
-      // A relocated window is still live elsewhere. Only a closing client can fade here.
+      // A relocated window is still live elsewhere. Only a closing client that shows can fade here.
       const moved = this.#frame?.windows.has(id)
       if (
         moved ||
         this.#placing !== pass ||
         !nodes.view?.visible ||
         !this.#presented ||
+        isHiddenByCover(nodes) ||
         this.#phone?.posed(id)
       ) {
         detach(nodes)

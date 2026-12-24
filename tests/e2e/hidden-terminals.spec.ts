@@ -124,6 +124,28 @@ test('a covered window gives its picture up and shows what it missed at once', a
   expect(await empty()).toEqual([])
 })
 
+test('a covered terminal that closes never comes back into view', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  await submit(page, 'until [ -e go ]; do sleep 0.1; done; exit')
+  const second = await openTerminalWindow(page, desktop)
+  await page.keyboard.press('Alt+Shift+KeyM')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCSS('opacity', '0')
+  const seen = await page.evaluateHandle((front) => {
+    const others = new Set<string>()
+    const watch = () => {
+      for (const frame of document.querySelectorAll<HTMLElement>('.wos-win'))
+        if (frame.dataset.windowId !== front && getComputedStyle(frame).opacity !== '0')
+          others.add(frame.className)
+      requestAnimationFrame(watch)
+    }
+    watch()
+    return others
+  }, second)
+  await submit(page, 'touch go')
+  await expect(page.locator('.wos-win')).toHaveCount(1)
+  expect(await seen.evaluate((others) => Array.from(others))).toEqual([])
+})
+
 test('a terminal that lost its GPU out of sight shows its text until it is drawn', async ({
   page,
 }) => {

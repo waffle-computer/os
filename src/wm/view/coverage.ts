@@ -1,3 +1,4 @@
+import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
 import { COVERED } from './shown'
 
@@ -14,6 +15,11 @@ function covers(front: WindowView, back: WindowView): boolean {
   return (
     a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height
   )
+}
+
+/** The style sheet hides a covered terminal. An app's surfaces can reach out of its frame. */
+export function isHiddenByCover({ frame, view }: Frame): boolean {
+  return view?.kind === WindowKind.Terminal && frame.hasAttribute(COVERED)
 }
 
 /**
