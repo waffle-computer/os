@@ -121,8 +121,11 @@
   visibility: hidden;
 }
 
-/* Opacity keeps the input focusable. An exit fade must not bring a covered frame back. */
-.wos-win[data-wm-covered] {
+/*
+ * Opacity keeps the input focusable. An exit fade must not bring a covered frame back. An app's
+ * surfaces can reach out of its frame, so covering that does not hide them.
+ */
+.wos-terminal-window[data-wm-covered] {
   opacity: 0 !important;
 
   canvas {

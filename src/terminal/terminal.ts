@@ -5,6 +5,7 @@ import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles, type FetchFile } from './asset'
 import { TerminalStyles, type ResolvedTerminalAppearance } from './appearance'
 import { connectInput, type TerminalPort } from './input'
+import { TerminalPicture } from './picture'
 
 const BULK = 4096
 const DENY = 'denied'
@@ -33,6 +34,7 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     callbacks.resize(cols, rows)
   })
   const input = connectInput(terminal, callbacks)
+  const picture = new TerminalPicture(terminal, () => mount, callbacks.report)
   return {
     ...input,
     get mount() {
@@ -46,6 +48,8 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
       if ((await terminal.prepareSurface()) !== READY)
         throw new Error('Terminal surface unavailable')
     },
+    release: () => picture.release(),
+    show: () => picture.show(),
     geometry: () => terminal.geometry(),
     clear: () => {
       input.keys.reset()
@@ -53,14 +57,17 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     },
     notice(text: string) {
       terminal.write(`\r\n${text}\r\n`)
+      picture.refreshText()
     },
     async write(bytes: Uint8Array) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)
+      picture.refreshText()
     },
     visibleLines: () => terminal.visibleLines(),
     dispose() {
       unbind()
+      picture.dispose()
       input.dispose()
       size.dispose()
       terminal.clear()

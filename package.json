@@ -18,7 +18,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@shaulavo/hotkeys": "0.1.1",
     "@waffle-os/runtime": "0.0.211",
-    "ghostty-webgpu": "0.3.48"
+    "ghostty-webgpu": "0.3.49"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

@@ -100,6 +100,8 @@ function setupEnvironment() {
       retireRoute: () => events.push(`term:retire:${id}`),
       covered: () => events.push(`term:covered:${id}`),
       reveal: () => events.push(`term:reveal:${id}`),
+      release() {},
+      show() {},
     }
     const term: TerminalClient = {
       id,

@@ -12,6 +12,8 @@ import type { ShellWm } from './shell/wm'
 const MOUNT_CLASS = 'wos-terminal-mount'
 const STAGING = 'is-staging'
 const COVERED = 'is-covered'
+/** How long a terminal that is out of sight keeps its picture. */
+const KEEP_PICTURE_MS = 10_000
 
 export function terminalMount(doc: Document, id: string) {
   const mount = doc.createElement('div')
@@ -36,6 +38,8 @@ export interface TerminalClient {
   view: View | undefined
   move?: Move
   placeholder?: HTMLElement
+  /** The timer that takes a hidden terminal's picture. */
+  hiding?: number
 }
 
 interface Move {
@@ -101,9 +105,48 @@ export class TerminalTransfers implements OutputRetirementParticipant {
     private readonly clients: ReadonlyMap<string, TerminalClient>,
     private readonly enabled: (id: string) => boolean,
   ) {
-    const { outputs } = wm
+    const { outputs, views } = wm
     outputs.registerRetirement(this, outputs.main.lifetime)
+    views.onShownChange((id) => this.followShown(id), outputs.main.lifetime)
     outputs.main.lifetime.addEventListener('abort', () => this.#retiring.clear(), { once: true })
+  }
+
+  /**
+   * A terminal in a hidden or covered window keeps its picture for a while, so that going back and
+   * forth between windows costs nothing.
+   */
+  followShown(id: string): void {
+    const term = this.clients.get(id)
+    const page = this.wm.outputs.main.stage.ownerDocument.defaultView
+    if (!term?.view || !page) return
+    this.cancelRelease(term)
+    if (this.wm.views.isShown(id)) return this.#show(term)
+    term.hiding = page.setTimeout(() => this.releaseHidden(term), KEEP_PICTURE_MS)
+  }
+
+  /** Also for a window that is gone, since the next boot can give its id to another one. */
+  cancelRelease(term: TerminalClient): void {
+    this.wm.outputs.main.stage.ownerDocument.defaultView?.clearTimeout(term.hiding)
+    term.hiding = undefined
+  }
+
+  #show(term: TerminalClient): void {
+    if (!this.#moves(term)) term.view?.show()
+  }
+
+  /** A move draws the terminal itself. */
+  #moves(term: TerminalClient): boolean {
+    return term.move !== undefined || term.placeholder !== undefined
+  }
+
+  /**
+   * Another desktop's terminals keep their pictures: when that desktop closes they come back here,
+   * and only a terminal with a picture can move.
+   */
+  releaseHidden(term: TerminalClient): void {
+    if (this.clients.get(term.id) !== term) return
+    if (!term.view || this.#moves(term) || this.wm.views.isShown(term.id)) return
+    if (this.wm.outputs.main.stage.contains(term.mount)) term.view.release()
   }
 
   subscribe(listener: () => void, signal: AbortSignal): void {
@@ -241,6 +284,7 @@ export class TerminalTransfers implements OutputRetirementParticipant {
   #finish(term: TerminalClient, move: Move) {
     term.move = undefined
     if (term.placeholder && !move.recovery) this.recover(term)
+    this.followShown(term.id)
     this.changed()
   }
 

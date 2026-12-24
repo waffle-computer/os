@@ -220,10 +220,17 @@ export class FakeAnimation {
   }
 }
 
+/** Browser tests cover what the page does when a window is hidden. */
+class FakeMutationObserver {
+  observe(): void {}
+  disconnect(): void {}
+}
+
 /** A `defaultView` with `blur` listeners and a manual timer queue. */
 export class FakeWindow extends FakeTarget {
   /** Motion is off unless a test turns it on (before the views are created or after). */
   prefersReducedMotion = true
+  readonly MutationObserver = FakeMutationObserver
   readonly #timers = new Map<number, () => void>()
   #nextTimer = 1
 

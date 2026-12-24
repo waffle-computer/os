@@ -1,3 +1,16 @@
+/* A terminal's text, over the canvas, while its picture has to wait. */
+.wos-terminal-text {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: inherit;
+  overflow: hidden;
+  background: var(--wos-terminal-background, #11131a);
+  white-space: pre;
+  pointer-events: none;
+}
+
 /* Holds Console mode's terminal, or the system's messages while Desktop mode has no windows. */
 .wos-console {
   background: var(--wos-terminal-background, #11131a);

@@ -34,6 +34,8 @@ const view = (inputEnabled = () => true) => ({
   type: mock(() => {}),
   notice: mock(() => {}),
   write: mock(async () => {}),
+  release: mock(() => {}),
+  show: mock(() => {}),
   dispose: mock(() => {}),
   geometry: () => ({ columns: 80, rows: 24 }),
 })
@@ -91,6 +93,8 @@ const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 interface BootOptions {
   readonly inputEnabled?: () => boolean
+  /** Whether the user sees the windows. */
+  readonly isShown?: () => boolean
   readonly doc?: FakeDocument
   readonly outputs?: DesktopOutputs
   /** Console mode's terminal. */
@@ -100,6 +104,7 @@ interface BootOptions {
 /** The terminals of a live boot, and each change of the shell in view they reported. */
 function boot({
   inputEnabled = () => true,
+  isShown = () => true,
   doc = new FakeDocument(),
   outputs,
   primary,
@@ -165,7 +170,11 @@ function boot({
   }
   const wm = {
     engine,
-    views: { mountOf: (id: string) => mounts.get(id) },
+    views: {
+      mountOf: (id: string) => mounts.get(id),
+      isShown,
+      onShownChange: () => {},
+    },
     outputs:
       outputs ??
       new DesktopOutputs(doc.body as unknown as HTMLElement, new AbortController().signal),
@@ -667,6 +676,18 @@ test('an old exit, failure or output cannot touch a reused window number', async
   current.callbacks.onExited()
   expect(open).toEqual([])
   expect(replacement.dispose).toHaveBeenCalledTimes(1)
+})
+
+test('a hidden window that goes with its boot takes its release along', async () => {
+  const doc = new FakeDocument()
+  const { terminals, requests } = boot({ doc, isShown: () => false })
+  const opening = terminals.open()
+  await settled()
+  await requests[0]!.open()
+  const id = (await opening)!
+  terminals.transfers.followShown(id)
+  terminals.disposeWindows()
+  expect(doc.defaultView.runTimers()).toBe(0)
 })
 
 test('a terminal view completed after stop is disposed before requesting a port', async () => {

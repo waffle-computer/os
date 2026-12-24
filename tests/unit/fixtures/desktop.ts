@@ -52,6 +52,8 @@ export async function openFakeTerminal(
     clear: input.keys.reset,
     notice() {},
     async write() {},
+    release() {},
+    show() {},
     geometry: () => ({ columns: 80, rows: 24 }),
     dispose() {
       input.dispose()

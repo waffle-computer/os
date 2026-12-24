@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { View } from '../../src/terminal/terminal'
 import { TerminalTransfers, type TerminalClient } from '../../src/ui/terminal-transfer'
 import { DesktopOutputs, followDesktopFocus, type DesktopOutput } from '../../src/ui/shell/outputs'
-import { LayoutMode, MAIN_OUTPUT, WmCommandKind as Command } from '../../src/wm'
+import { LayoutMode, MAIN_OUTPUT, WindowStateKey, WmCommandKind as Command } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
 import {
   createSecondaryDesktop,
@@ -44,6 +44,7 @@ function setup(enabled = (_id: string) => true) {
     const moves: { next: HTMLElement; signal: AbortSignal; done: PromiseWithResolvers<void> }[] = []
     const drawings: PromiseWithResolvers<void>[] = []
     const events: string[] = []
+    const pictures: string[] = []
     const view = {
       moveTo(next: HTMLElement, signal: AbortSignal) {
         const done = Promise.withResolvers<void>()
@@ -59,6 +60,8 @@ function setup(enabled = (_id: string) => true) {
       retireRoute: () => events.push('retire'),
       covered: () => events.push('covered'),
       reveal: () => events.push('revealed'),
+      release: () => pictures.push('released'),
+      show: () => pictures.push('shown'),
     }
     const term: TerminalClient = {
       id,
@@ -74,7 +77,7 @@ function setup(enabled = (_id: string) => true) {
       drawings.at(-1)!.resolve()
       await settle()
     }
-    return { term, moves, drawings, events, choose, finish }
+    return { term, moves, drawings, events, pictures, choose, finish }
   }
   return { h, main, side, clients, transfers, add, close, attach, ...add(ID) }
 }
@@ -120,6 +123,61 @@ test('the same view moves by identity before calibration, then by grip, only aft
   expect(events.slice(-3)).toEqual(['covered', 'revealed', 'focus'])
   transfers.choose(ID, original, side)
   expect(moves).toHaveLength(2)
+})
+
+test('a terminal that stays covered gives its picture up, except on another desktop', async () => {
+  const { h, side, transfers, add, pictures, choose, finish } = setup()
+  const { engine, views } = h
+  const page = h.doc.defaultView
+  const front = add('terminal-2')
+  const show = (id: string) => {
+    engine.run([{ kind: Command.Focus, id }])
+    engine.frame.flush()
+    transfers.followShown(ID)
+  }
+  show('terminal-2')
+  engine.run([{ kind: Command.ToggleState, id: 'terminal-2', state: WindowStateKey.Maximized }])
+  engine.frame.flush()
+  transfers.followShown(ID)
+  expect(pictures.at(-1)).not.toBe('released')
+
+  // Back in time: the picture is still there, and nothing takes it later.
+  show(ID)
+  page.runTimers()
+  expect(pictures).not.toContain('released')
+
+  show('terminal-2')
+  page.runTimers()
+  expect(pictures.at(-1)).toBe('released')
+  show(ID)
+  expect(pictures.at(-1)).toBe('shown')
+
+  const released = () => pictures.filter((what) => what === 'released').length
+  choose(side)
+  show('terminal-2')
+  page.runTimers()
+  expect(released()).toBe(1)
+  await finish()
+  expect(engine.get(ID)?.output).toBe(SIDE)
+
+  front.choose(side)
+  await front.finish()
+  engine.frame.flush()
+  transfers.followShown(ID)
+  page.runTimers()
+  expect(views.isShown(ID)).toBe(false)
+  expect(released()).toBe(1)
+})
+
+test('the release of a window that is gone does not reach the next one with its id', () => {
+  const { h, transfers, clients, term, pictures, add } = setup()
+  add('terminal-2')
+  h.engine.run([{ kind: Command.ToggleState, id: 'terminal-2', state: WindowStateKey.Maximized }])
+  h.engine.frame.flush()
+  transfers.followShown(ID)
+  clients.set(ID, { ...term })
+  expect(h.doc.defaultView.runTimers()).toBe(1)
+  expect(pictures).not.toContain('released')
 })
 
 test('losing a destination before the switch leaves the old input and registration intact', async () => {

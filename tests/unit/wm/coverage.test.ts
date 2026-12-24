@@ -8,7 +8,14 @@ import {
   WmCommandKind,
 } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { addTerminal, createViews, MOBILE_VIEWPORT, rectOf, type ViewHarness } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  createViews,
+  MOBILE_VIEWPORT,
+  rectOf,
+  type ViewHarness,
+} from './harness'
 
 const COVERED = 'data-wm-covered'
 const BACK = 'back'
@@ -60,6 +67,44 @@ test('a fading or sliding window cannot mask a live terminal until it lands', ()
   h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: FRONT }])
   h.clock.tick()
   expect(covered(h, BACK)).toBe(false)
+})
+
+test('an app under a maximized terminal is not shown, and is again when an edge shows', () => {
+  const h = createViews()
+  h.mount(addWayland(BACK, { width: 300, height: 200 }))
+  h.mount(addTerminal(FRONT, { requested: { maximized: true } }))
+  h.clock.tick()
+  expect([h.views.isShown(BACK), h.views.isShown(FRONT)]).toEqual([false, true])
+  h.engine.run([{ kind: WmCommandKind.ToggleState, id: FRONT, state: WindowStateKey.Maximized }])
+  h.clock.tick()
+  const { x, y, width } = rectOf(h, BACK)!
+  const to = { kind: DestinationKind.Position, x: x + width - 1, y }
+  h.engine.run([{ kind: WmCommandKind.Place, id: FRONT, to }])
+  h.clock.tick()
+  expect(h.views.isShown(BACK)).toBe(true)
+})
+
+/** Closes `back` under a maximized terminal, with motion on. */
+function closeCovered(back: ReturnType<typeof addTerminal>) {
+  const h = createViews()
+  h.mount(back)
+  h.mount(addTerminal(FRONT, { requested: { maximized: true } }))
+  h.clock.tick()
+  expect(covered(h, BACK)).toBe(true)
+  h.doc.defaultView.prefersReducedMotion = false
+  const frame = h.frameOf(BACK)
+  h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: BACK }])
+  h.clock.tick()
+  return frame
+}
+
+test('a covered terminal that closes leaves at once, and an app still fades', () => {
+  const terminal = closeCovered(addTerminal(BACK))
+  expect(terminal.isConnected).toBe(false)
+  const app = closeCovered(addWayland(BACK, { width: 300, height: 200 }))
+  expect(app.isConnected).toBe(true)
+  app.animations.at(-1)!.finish()
+  expect(app.isConnected).toBe(false)
 })
 
 test('uncovering one edge restores the canvas in the move frame', () => {

@@ -1,4 +1,5 @@
 import { WindowKind, type WindowKindValue } from '../contract'
+import { expectFrame } from './shown'
 import { cardTransform, drawnShare, isIdentity, RAISED, type CardPlacement } from './cards'
 
 /** What is on the screen under a phone's windows: each card shows it under its own. */
@@ -106,6 +107,14 @@ export class CardFrames {
     }
   }
 
+  /** Has the frames of `ids`, and no others, made ready to be drawn. */
+  expect(order: readonly string[], ids: readonly string[]): void {
+    for (const id of order) {
+      const el = this.#frame(id)
+      if (el) expectFrame(el, ids.includes(id))
+    }
+  }
+
   /** A footer picture can retire the entire strip. Return false to interrupt this draw. */
   draw(id: string, card: CardPlacement, level: number, showing: boolean): boolean {
     const el = this.#frame(id)
@@ -195,6 +204,7 @@ export class CardFrames {
   /** Puts every frame back as itself, shown where the engine shows it. */
   release(order: readonly string[], shown: (id: string) => boolean): void {
     this.suspend(order, false)
+    this.expect(order, [])
     this.raise(null)
     this.focus(null)
     for (const id of order) {
