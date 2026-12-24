@@ -119,9 +119,15 @@ export class TerminalTransfers implements OutputRetirementParticipant {
     const term = this.clients.get(id)
     const page = this.wm.outputs.main.stage.ownerDocument.defaultView
     if (!term?.view || !page) return
-    page.clearTimeout(term.hiding)
+    this.cancelRelease(term)
     if (this.wm.views.isShown(id)) return this.#show(term)
-    term.hiding = page.setTimeout(() => this.releaseHidden(id), KEEP_PICTURE_MS)
+    term.hiding = page.setTimeout(() => this.releaseHidden(term), KEEP_PICTURE_MS)
+  }
+
+  /** Also for a window that is gone, since the next boot can give its id to another one. */
+  cancelRelease(term: TerminalClient): void {
+    this.wm.outputs.main.stage.ownerDocument.defaultView?.clearTimeout(term.hiding)
+    term.hiding = undefined
   }
 
   #show(term: TerminalClient): void {
@@ -137,9 +143,9 @@ export class TerminalTransfers implements OutputRetirementParticipant {
    * Another desktop's terminals keep their pictures: when that desktop closes they come back here,
    * and only a terminal with a picture can move.
    */
-  releaseHidden(id: string): void {
-    const term = this.clients.get(id)
-    if (!term?.view || this.#moves(term) || this.wm.views.isShown(id)) return
+  releaseHidden(term: TerminalClient): void {
+    if (this.clients.get(term.id) !== term) return
+    if (!term.view || this.#moves(term) || this.wm.views.isShown(term.id)) return
     if (this.wm.outputs.main.stage.contains(term.mount)) term.view.release()
   }
 

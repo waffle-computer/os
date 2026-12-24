@@ -169,6 +169,17 @@ test('a terminal that stays covered gives its picture up, except on another desk
   expect(released()).toBe(1)
 })
 
+test('the release of a window that is gone does not reach the next one with its id', () => {
+  const { h, transfers, clients, term, pictures, add } = setup()
+  add('terminal-2')
+  h.engine.run([{ kind: Command.ToggleState, id: 'terminal-2', state: WindowStateKey.Maximized }])
+  h.engine.frame.flush()
+  transfers.followShown(ID)
+  clients.set(ID, { ...term })
+  expect(h.doc.defaultView.runTimers()).toBe(1)
+  expect(pictures).not.toContain('released')
+})
+
 test('losing a destination before the switch leaves the old input and registration intact', async () => {
   const { h, term, side, close, moves, choose, events } = setup()
   const original = term.mount

@@ -1,4 +1,3 @@
-import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
 import { COVERED } from './shown'
 
@@ -33,7 +32,7 @@ export function updateCoverage(
     if (!view) continue
     const still = !single && view.visible && !moving(frame)
     const covered = still && above.some((other) => covers(other, view))
-    if (view.kind === WindowKind.Terminal) frame.toggleAttribute(COVERED, covered)
+    frame.toggleAttribute(COVERED, covered)
     if (still && !covered) above.push(view)
   }
 }

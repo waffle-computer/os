@@ -767,7 +767,7 @@ export class Terminals {
     term.field = undefined
     this.transfers.recover(term)
     // A window that opens out of sight has no picture yet, and starts no GPU for one.
-    this.transfers.releaseHidden(term.id)
+    this.transfers.releaseHidden(term)
     this.transfers.changed()
     if (!current()) return this.#remove(term)
     if (term.offer) {
@@ -886,6 +886,7 @@ export class Terminals {
     term.view?.keys.reset()
     if (this.#windows.get(term.id) !== term) return false
     this.#windows.delete(term.id)
+    this.transfers.cancelRelease(term)
     term.move?.owner.abort()
     term.field?.remove()
     term.reply = undefined

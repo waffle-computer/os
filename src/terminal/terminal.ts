@@ -5,11 +5,11 @@ import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles, type FetchFile } from './asset'
 import { TerminalStyles, type ResolvedTerminalAppearance } from './appearance'
 import { connectInput, type TerminalPort } from './input'
+import { TerminalPicture } from './picture'
 
 const BULK = 4096
 const DENY = 'denied'
 const READY = 'ready'
-const RELEASED = 'released'
 
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
@@ -27,7 +27,6 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
   callbacks.resize(columns, rows)
   let previousCols = columns
   let previousRows = rows
-  let released = false
   const size = terminal.onResize(({ cols, rows }) => {
     if (cols === previousCols && rows === previousRows) return
     previousCols = cols
@@ -35,6 +34,7 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     callbacks.resize(cols, rows)
   })
   const input = connectInput(terminal, callbacks)
+  const picture = new TerminalPicture(terminal, () => mount, callbacks.report)
   return {
     ...input,
     get mount() {
@@ -48,16 +48,8 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
       if ((await terminal.prepareSurface()) !== READY)
         throw new Error('Terminal surface unavailable')
     },
-    /** Gives the graphics memory back. Nothing is drawn until `show`, but all else goes on. */
-    release() {
-      released = terminal.releaseSurface() === RELEASED
-    },
-    /** Draws a released terminal as it is now, before it returns if the page is visible. */
-    show() {
-      if (!released) return
-      released = false
-      void Promise.resolve(terminal.prepareSurface()).catch(callbacks.report)
-    },
+    release: () => picture.release(),
+    show: () => picture.show(),
     geometry: () => terminal.geometry(),
     clear: () => {
       input.keys.reset()
@@ -65,14 +57,17 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     },
     notice(text: string) {
       terminal.write(`\r\n${text}\r\n`)
+      picture.refreshText()
     },
     async write(bytes: Uint8Array) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)
+      picture.refreshText()
     },
     visibleLines: () => terminal.visibleLines(),
     dispose() {
       unbind()
+      picture.dispose()
       input.dispose()
       size.dispose()
       terminal.clear()

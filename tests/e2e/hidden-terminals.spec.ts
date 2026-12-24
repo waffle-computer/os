@@ -60,7 +60,8 @@ async function watchEmpty(page: Page) {
     const look = () => {
       for (const canvas of document.querySelectorAll<HTMLCanvasElement>('.wos-win canvas')) {
         const frame = canvas.closest<HTMLElement>('.wos-win')!
-        if (canvas.width === 0 && canvas.checkVisibility({ visibilityProperty: true }))
+        const text = frame.querySelector('.wos-terminal-text')
+        if (canvas.width === 0 && !text && canvas.checkVisibility({ visibilityProperty: true }))
           seen.add(frame.dataset.windowId!)
       }
     }
@@ -74,6 +75,23 @@ async function watchEmpty(page: Page) {
   })
   return () => empty.evaluate((seen) => Array.from(seen))
 }
+
+/** Takes the GPU away from the terminal in `id`, and keeps its replacement waiting. */
+const loseGpu = (page: Page, id: string) =>
+  windowFrame(page, id)
+    .locator('canvas')
+    .evaluateHandle((canvas: HTMLCanvasElement) => {
+      const context = canvas.getContext('webgl2')
+      const extension = context?.getExtension('WEBGL_lose_context')
+      if (!extension) return null
+      const adapter = Promise.withResolvers<null>()
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: { requestAdapter: () => adapter.promise },
+      })
+      extension.loseContext()
+      return { noAdapter: () => adapter.resolve(null) }
+    })
 
 /** The colour near the bottom of a terminal, below its text. */
 const colour = (page: Page, id: string) =>
@@ -103,6 +121,32 @@ test('a covered window gives its picture up and shows what it missed at once', a
   await expectPictures(page, [FIRST_TERMINAL])
   await page.keyboard.press('Alt+Shift+KeyL')
   await expectPictures(page, [second])
+  expect(await empty()).toEqual([])
+})
+
+test('a terminal that lost its GPU out of sight shows its text until it is drawn', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  await command(page, 'echo before', 'before')
+  const second = await openTerminalWindow(page, desktop)
+  await page.keyboard.press('Alt+Shift+KeyM')
+  await expectPictures(page, [second])
+  const lost = await loseGpu(page, FIRST_TERMINAL)
+  test.skip(
+    !(await lost.evaluate((gpu) => gpu !== null)),
+    'This browser has no GPU context to lose',
+  )
+
+  const empty = await watchEmpty(page)
+  await page.keyboard.press('Alt+Shift+KeyH')
+  const text = windowFrame(page, FIRST_TERMINAL).locator('.wos-terminal-text')
+  await expect(text).toContainText('before')
+  await submit(page, 'echo during')
+  await expect(text).toHaveText(/^during/m)
+  await lost.evaluate((gpu) => gpu!.noAdapter())
+  await expect(text).toHaveCount(0)
+  await expect.poll(async () => (await pictures(page))[FIRST_TERMINAL]).not.toBe(RELEASED)
   expect(await empty()).toEqual([])
 })
 
