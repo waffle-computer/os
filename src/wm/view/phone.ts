@@ -808,6 +808,8 @@ export class PhoneView {
     const origin = cards.handleOrigin(this.#motion.pose, drag.slot, this.#lastSlot)
     drag.baseX = origin.x
     drag.baseY = origin.y
+    const beside = this.#order.slice(Math.max(0, drag.slot - 1), drag.slot + 2)
+    this.#surface.frames.expect(this.#order, beside)
     return true
   }
 
@@ -824,6 +826,7 @@ export class PhoneView {
   }
 
   #endHandle(end: GestureEnd): void {
+    this.#surface.frames.expect(this.#order, [])
     const drag = this.#drag
     const cards = this.#cards
     if (drag?.kind !== DragKind.Handle || !cards) return

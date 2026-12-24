@@ -34,6 +34,8 @@ const view = (inputEnabled = () => true) => ({
   type: mock(() => {}),
   notice: mock(() => {}),
   write: mock(async () => {}),
+  release: mock(() => {}),
+  show: mock(() => {}),
   dispose: mock(() => {}),
   geometry: () => ({ columns: 80, rows: 24 }),
 })
@@ -165,7 +167,11 @@ function boot({
   }
   const wm = {
     engine,
-    views: { mountOf: (id: string) => mounts.get(id) },
+    views: {
+      mountOf: (id: string) => mounts.get(id),
+      isShown: () => true,
+      onShownChange: () => {},
+    },
     outputs:
       outputs ??
       new DesktopOutputs(doc.body as unknown as HTMLElement, new AbortController().signal),

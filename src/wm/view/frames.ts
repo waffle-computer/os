@@ -37,6 +37,7 @@ import {
   writeFrame,
 } from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
+import { FrameShownObserver, isFrameShown } from './shown'
 import { WindowDrag, type HeldPose } from './window-drag'
 
 export interface MountLookup {
@@ -60,6 +61,8 @@ export interface FrameViewActions {
   focusedId(): string | null
   /** Called after a frame changed window geometry or visibility in the DOM. */
   layoutApplied(): void
+  /** Window `id` was hidden, covered, shown or is about to be, and the browser has yet to paint. */
+  shownChanged(id: string): void
 }
 
 /**
@@ -191,6 +194,7 @@ export class FrameView {
   #hint: WmPartView<DragHint | null> | null = null
   readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
+  readonly #shown: FrameShownObserver
   /** The frame that is drawn, and this output in it. */
   #frame: WmFrame | null = null
   #output: OutputView | null = null
@@ -220,6 +224,7 @@ export class FrameView {
     this.#actions = actions
     this.#motion = new WindowMotion(this.#doc)
     this.#clock = clock
+    this.#shown = new FrameShownObserver(this.#doc, (frame) => this.#shownChanged(frame), lifetime)
     const layer = this.#doc.createElement('div')
     layer.className = 'wos-wm'
     this.#strip = this.#doc.createElement('div')
@@ -260,6 +265,18 @@ export class FrameView {
     )
   }
 
+  /** Whether the user sees window `id` here; `undefined` when another output has it. */
+  shown(id: string): boolean | undefined {
+    const frame = this.#frames.get(id)?.frame
+    return frame && isFrameShown(frame)
+  }
+
+  #shownChanged(frame: Node): void {
+    for (const [id, nodes] of this.#frames) {
+      if (nodes.frame === frame) return this.#actions.shownChanged(id)
+    }
+  }
+
   canPlace(before: WmFrame): boolean {
     return (
       this.#frame === before &&
@@ -297,6 +314,7 @@ export class FrameView {
       },
       promote: () => {
         this.#frames.set(view.id, placed.nodes)
+        this.#shown.observe(placed.nodes.frame)
         placed.nodes.frame.inert = false
         placed.nodes.frame.style.visibility = ''
       },
@@ -800,6 +818,7 @@ export class FrameView {
     if (!mount || mount.ownerDocument !== this.#doc) return undefined
     const nodes = buildFrame(this.#doc, view, mount)
     this.#frames.set(view.id, nodes)
+    this.#shown.observe(nodes.frame)
     this.#layer.insertBefore(nodes.frame, this.#phone?.handle ?? null)
     return nodes
   }

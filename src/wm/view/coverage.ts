@@ -1,12 +1,11 @@
 import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
+import { COVERED } from './shown'
 
 interface Frame {
   readonly frame: HTMLElement
   readonly view: WindowView | null
 }
-
-const COVERED = 'data-wm-covered'
 
 function covers(front: WindowView, back: WindowView): boolean {
   // A rounded corner can expose a square one underneath.

@@ -111,6 +111,7 @@ export class WmViews {
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
   #newTerminalAvailable = true
   readonly #terminalListeners = new Set<() => void>()
+  readonly #shownListeners = new Set<(id: string) => void>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -337,6 +338,21 @@ export class WmViews {
     return this.#newTerminalAvailable
   }
 
+  /**
+   * Whether the user sees window `id`, or can at any moment: one that is not hidden or covered by
+   * another, one elsewhere in the Scrolling strip, and one beside the app whose handle is pressed.
+   */
+  isShown(id: string): boolean {
+    return Array.from(this.#views.values()).some((view) => view.shown(id))
+  }
+
+  /** Runs after `isShown` may have changed for window `id`, and before the browser paints it. */
+  onShownChange(listener: (id: string) => void, signal: AbortSignal): void {
+    signal.throwIfAborted()
+    this.#shownListeners.add(listener)
+    signal.addEventListener('abort', () => this.#shownListeners.delete(listener), { once: true })
+  }
+
   /** A power request can disable launching before any window or layer changes. */
   onNewTerminalAvailabilityChange(listener: () => void, signal: AbortSignal): void {
     signal.throwIfAborted()
@@ -428,6 +444,9 @@ export class WmViews {
         newTerminal: () => this.#newTerminal(outputId),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
+        shownChanged: (id) => {
+          for (const notify of this.#shownListeners) notify(id)
+        },
       },
       {
         requestFrame: (callback) => clock.requestFrame(callback),

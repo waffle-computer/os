@@ -9,6 +9,7 @@ import { connectInput, type TerminalPort } from './input'
 const BULK = 4096
 const DENY = 'denied'
 const READY = 'ready'
+const RELEASED = 'released'
 
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
@@ -26,6 +27,7 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
   callbacks.resize(columns, rows)
   let previousCols = columns
   let previousRows = rows
+  let released = false
   const size = terminal.onResize(({ cols, rows }) => {
     if (cols === previousCols && rows === previousRows) return
     previousCols = cols
@@ -45,6 +47,16 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     async prepare() {
       if ((await terminal.prepareSurface()) !== READY)
         throw new Error('Terminal surface unavailable')
+    },
+    /** Gives the graphics memory back. Nothing is drawn until `show`, but all else goes on. */
+    release() {
+      released = terminal.releaseSurface() === RELEASED
+    },
+    /** Draws a released terminal as it is now, before it returns if the page is visible. */
+    show() {
+      if (!released) return
+      released = false
+      void Promise.resolve(terminal.prepareSurface()).catch(callbacks.report)
     },
     geometry: () => terminal.geometry(),
     clear: () => {

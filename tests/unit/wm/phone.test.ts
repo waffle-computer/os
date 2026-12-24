@@ -42,6 +42,19 @@ describe('Phone home handle', () => {
     expect(find(desktop, 'wos-home-handle')).toBeNull()
   })
 
+  test('a press shows the apps beside the front one as about to come, until it ends', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    const shown = () => ['t1', 't2', 't3', 't4'].filter((id) => h.views.isShown(id))
+    expect(shown()).toEqual(['t4'])
+    const at = { x: MID_X, y: HANDLE_Y }
+    const handle = find(h, 'wos-home-handle')
+    handle.dispatchEvent(pointer('pointerdown', at, 1000))
+    expect(shown()).toEqual(['t3', 't4'])
+    expect(visible(h)).toEqual(['t4'])
+    h.doc.body.dispatchEvent(pointer('pointerup', at, 1050))
+    expect(shown()).toEqual(['t4'])
+  })
+
   test('a slow drag past 28 % of the height opens the overview on the front card', () => {
     const h = phone('t1', 't2')
     const handle = find(h, 'wos-home-handle')
