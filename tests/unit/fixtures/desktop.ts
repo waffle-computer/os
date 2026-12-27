@@ -21,6 +21,7 @@ export async function openFakeTerminal(
   mount.append(textarea)
   let emit: ((data: TerminalDataEvent) => void) | undefined
   const terminal = {
+    element: mount,
     textarea,
     focus: () => textarea.focus(),
     connectInput: () => ({ dispose() {} }),

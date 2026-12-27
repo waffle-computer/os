@@ -1,5 +1,6 @@
 import { readline, type ReadlineApi, type ReadResult } from '@ghostty-webgpu/line-editor'
 import { App, type ClientProps } from '../src/desktop/contracts'
+import { bindSelectionMenu } from '../src/terminal/input'
 import { stroke } from '../src/terminal/keys'
 import type { TerminalStyles } from '../src/terminal/appearance'
 import { prepareTerminal, type PreparedTerminal } from '../src/terminal/terminal'
@@ -14,8 +15,8 @@ const Result = { End: 'end', Submit: 'submit' } as const
 type Entry = Exclude<ReadResult, { kind: typeof Result.End }>
 const secondaryPrompt = '> '
 
-function shortcuts(terminal: Terminal, clear: () => void) {
-  terminal.connectInput((input) => {
+function bindInput(terminal: Terminal, clear: () => void) {
+  const { signal } = terminal.connectInput((input) => {
     if (!('event' in input)) return Decision.Pass
     const { event } = input
     if (
@@ -31,6 +32,7 @@ function shortcuts(terminal: Terminal, clear: () => void) {
     terminal.key(stroke(event.code === Control.Previous ? Key.Up : Key.Down))
     return Decision.Claim
   })
+  bindSelectionMenu(terminal, signal)
 }
 
 async function read(editor: ReadlineApi, props: Actions, append: (entry: Entry) => void) {
@@ -96,7 +98,7 @@ function presentExamples(
     if (line) editor.print(output(line, info(), mark, columns))
   }
 
-  shortcuts(terminal, clear)
+  bindInput(terminal, clear)
   terminal.onResize(({ cols }) => {
     if (columns === cols) return
     columns = cols

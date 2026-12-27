@@ -45,6 +45,8 @@ test('with no shell attached nothing is written', () => {
 function host(session: TerminalSession, doc: FakeDocument) {
   const textarea = doc.createElement('textarea')
   return {
+    element: doc.createElement('div'),
+    selectionCoordinates: () => session.selectionCoordinates(),
     textarea,
     focus: () => textarea.focus(),
     connectInput: () => ({ dispose() {} }),
@@ -71,6 +73,29 @@ async function consoleInput(inputEnabled = () => true) {
   })
   return { view, session, terminal, doc, calls, control }
 }
+
+test('only an active terminal with selected cells claims a context menu', async () => {
+  const { view, session, terminal } = await consoleInput()
+  const menu = () => terminal.element.dispatchEvent(new FakeEvent('contextmenu'))
+  try {
+    expect(menu()).toBe(true)
+    session.selectRange({ x: 0, y: 0 }, { x: 4, y: 0 })
+    expect(menu()).toBe(false)
+    view.covered()
+    expect(menu()).toBe(true)
+    const next = new FakeDocument()
+    terminal.element = next.createElement('div')
+    terminal.textarea = next.createElement('textarea')
+    view.reveal()
+    expect(menu()).toBe(false)
+    session.clearSelection()
+    expect(menu()).toBe(true)
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
+  expect(terminal.element.listenerCount('contextmenu')).toBe(0)
+})
 
 test('detach keeps queued typing and parser replies, retires Ctrl and admits one fresh key', async () => {
   let enabled = true
