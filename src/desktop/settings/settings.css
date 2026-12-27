@@ -1,0 +1,381 @@
+.waffle-settings {
+  container: settings / inline-size;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--fg);
+  font: 13px/1.4 var(--sans);
+  letter-spacing: -0.012em;
+  --settings-ease: var(--ease, cubic-bezier(0.23, 1, 0.32, 1));
+  --settings-row: 44px;
+
+  & *,
+  & *::after {
+    box-sizing: border-box;
+  }
+
+  & :is(h2, h3, p) {
+    margin: 0;
+  }
+
+  & h2 {
+    font-size: 23px;
+    font-weight: 590;
+    letter-spacing: -0.045em;
+  }
+
+  & h3 {
+    font-size: 14px;
+    font-weight: 570;
+    letter-spacing: -0.01em;
+  }
+
+  & button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 6px;
+    min-width: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  & :is(button, input):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  & nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow: auto;
+    padding: 15px 9px;
+    background: color-mix(in srgb, var(--dark_background) 32%, transparent);
+    border-right: 1px solid var(--border);
+  }
+
+  & nav button {
+    justify-content: start;
+    gap: 10px;
+    min-height: 34px;
+    flex-shrink: 0;
+    padding: 8px 10px;
+    color: var(--sub);
+  }
+
+  & nav svg {
+    color: var(--subtle);
+  }
+
+  & nav [aria-current='true'] {
+    background: var(--hi);
+    color: var(--fg);
+    font-weight: 550;
+  }
+
+  & nav [aria-current='true'] svg {
+    color: var(--accent);
+  }
+
+  & header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 21px 0 10px;
+  }
+
+  & h2 + * {
+    margin-top: 14px;
+  }
+
+  & header span,
+  & p {
+    color: var(--subtle);
+    font-size: 12px;
+  }
+
+  & header span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  & p {
+    margin-top: 10px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  & p[role='alert'] {
+    color: var(--red);
+  }
+
+  & kbd {
+    padding: 2px 6px;
+    max-width: 58%;
+    background: var(--surface);
+    border-radius: 4px;
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 1px #0002;
+    font: 500 11px/1.5 var(--sans);
+    color: var(--sub);
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.settings-frame {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.settings-panel {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 20px 25px 26px;
+  background: color-mix(in srgb, var(--bg) 48%, transparent);
+}
+
+.settings-options {
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding-inline: 14px;
+
+  & .settings-row {
+    position: relative;
+    display: flex;
+    width: 100%;
+    min-height: var(--settings-row);
+    align-items: center;
+    border-radius: 0;
+    gap: 8px;
+    text-align: left;
+  }
+
+  & .settings-row + .settings-row {
+    border-top: 1px solid var(--border);
+  }
+
+  & .settings-row > span:first-child,
+  & .settings-row > label {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
+  & .settings-row > label {
+    cursor: pointer;
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+  }
+
+  & .settings-row:has(input:focus-visible) .settings-toggle {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+}
+
+.settings-reading {
+  width: 45px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.waffle-settings input[type='range'] {
+  --track: linear-gradient(to right, var(--accent) var(--fill), var(--muted) var(--fill));
+  --thumb-shadow: 0 1px 5px #0005;
+  appearance: none;
+  width: 38%;
+  min-width: 0;
+  margin: 0;
+  height: var(--settings-row);
+  cursor: pointer;
+  background: var(--track) center / 100% 5px no-repeat;
+
+  &:focus-visible {
+    outline-offset: -5px;
+  }
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--fg);
+    box-shadow: var(--thumb-shadow);
+  }
+
+  &::-moz-range-thumb {
+    width: 15px;
+    height: 15px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--fg);
+    box-shadow: var(--thumb-shadow);
+  }
+}
+
+.settings-toggle {
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  cursor: pointer;
+  border-radius: 20px;
+  background: var(--muted);
+
+  & > div {
+    width: 14px;
+    height: 14px;
+    background: white;
+    border-radius: 50%;
+  }
+
+  &[data-checked] {
+    background: var(--accent);
+  }
+
+  &[data-checked] > div {
+    transform: translateX(14px);
+  }
+}
+
+.settings-terminal {
+  font: 450 var(--font)/1.52 var(--mono);
+  letter-spacing: -0.015em;
+  background: var(--darker_background);
+  color: var(--foreground);
+  border-radius: 10px;
+  padding: 17px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+
+  & span:first-of-type {
+    color: var(--green);
+  }
+
+  & span:nth-of-type(2) {
+    color: var(--blue);
+  }
+
+  & span:last-of-type {
+    color: var(--magenta);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .waffle-settings nav button:not([aria-current='true']):hover,
+  .waffle-settings button.settings-row:hover,
+  .settings-row:has(.settings-toggle):hover {
+    background: var(--hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .waffle-settings[data-motion='true'] button:not(:focus-visible) {
+    transition:
+      transform 150ms var(--settings-ease),
+      background-color 130ms ease;
+  }
+
+  .waffle-settings[data-motion='true'] button:active:not(:focus-visible) {
+    transform: scale(0.97);
+  }
+
+  .waffle-settings[data-motion='true']
+    .settings-row:not(:has(:focus-visible))
+    .settings-toggle
+    > div {
+    transition: transform 160ms var(--settings-ease);
+  }
+}
+
+@container settings (max-width: 690px) {
+  .settings-frame {
+    grid-template-columns: 136px minmax(0, 1fr);
+  }
+
+  .waffle-settings nav {
+    padding-inline: 6px;
+  }
+
+  .waffle-settings nav button {
+    font-size: 12px;
+    padding-inline: 6px;
+    gap: 7px;
+  }
+
+  .settings-panel {
+    padding: 16px;
+  }
+}
+
+@container settings (max-width: 570px) {
+  .settings-frame {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    --settings-row: 48px;
+  }
+
+  .waffle-settings nav {
+    flex-direction: row;
+    padding: 6px 7px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    scrollbar-width: none;
+  }
+
+  .waffle-settings nav button {
+    flex: 1;
+    gap: 4px;
+    justify-content: center;
+    font-size: 11px;
+    flex-direction: column;
+    min-height: 46px;
+    padding: 5px 1px;
+  }
+
+  .settings-panel {
+    padding: 14px 16px 35px;
+    scrollbar-gutter: auto;
+  }
+
+  .settings-options {
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+
+  .waffle-settings header {
+    margin-top: 19px;
+  }
+
+  .waffle-settings kbd {
+    font-size: 10px;
+  }
+}
+
+@container settings (max-width: 300px) {
+  .waffle-settings nav span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}

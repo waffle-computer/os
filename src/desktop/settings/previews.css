@@ -1,0 +1,224 @@
+.settings-themes,
+.settings-layouts,
+.settings-photos {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.settings-layouts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.settings-photos {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.waffle-settings :is(.settings-themes, .settings-layouts) button {
+  flex-direction: column;
+  font-size: 12px;
+  font-weight: 460;
+  overflow-wrap: anywhere;
+
+  &[aria-pressed='true'] {
+    color: var(--accent);
+    font-weight: 620;
+  }
+}
+
+.settings-preview,
+.waffle-settings .settings-photos button {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.54;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.waffle-settings .settings-photos button {
+  aspect-ratio: 1.55;
+  min-height: 44px;
+}
+
+.waffle-settings .settings-photos .settings-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px dashed var(--muted);
+  box-shadow: none;
+  color: var(--sub);
+  font-size: 11px;
+}
+
+.waffle-settings :is(.settings-preview, .settings-photos) img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.settings-sample {
+  position: absolute;
+  inset: 21% 18% 16%;
+  background: color-mix(in srgb, var(--sample) 94%, transparent);
+  border: 1px solid #ffffff5c;
+  border-radius: 5px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8%;
+  padding: 0 9%;
+  box-shadow: 0 4px 10px #0003;
+
+  & > span:not(:last-child) {
+    height: 5%;
+    width: 85%;
+    border-radius: 2px;
+    background: currentColor;
+    opacity: 0.75;
+  }
+
+  & > span:first-child {
+    width: 46%;
+  }
+
+  & > span:nth-child(3) {
+    width: 65%;
+  }
+}
+
+.settings-swatches {
+  display: flex;
+  height: 13%;
+  gap: 4%;
+  margin-top: 5%;
+
+  & span {
+    flex: 1;
+    border-radius: 1px;
+  }
+}
+
+.waffle-settings [aria-pressed='true'] > .settings-preview,
+.waffle-settings .settings-photos button[aria-pressed='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.waffle-settings :is(.settings-layouts, .settings-themes, .settings-photos) button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.settings-tick {
+  position: absolute;
+  bottom: 5px;
+  right: 5px;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--dark_background);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #0006;
+}
+
+.settings-layouts .settings-preview {
+  aspect-ratio: 1.7;
+
+  & span {
+    position: absolute;
+    border: 1px solid var(--subtle);
+    background: var(--selection);
+    border-radius: 4px;
+    inset: 12% 48% 26% 9%;
+  }
+
+  & span:nth-child(2) {
+    inset: 37% 10% 10% 30%;
+    background: var(--muted);
+  }
+
+  &[data-layout='floating'] span:last-child {
+    display: none;
+  }
+
+  &[data-layout='tiling'] span:first-child {
+    inset: 10% 52% 10% 7%;
+  }
+
+  &[data-layout='tiling'] span:nth-child(2) {
+    inset: 10% 7% 52% 51%;
+  }
+
+  &[data-layout='tiling'] span:last-child {
+    inset: 52% 7% 10% 51%;
+  }
+
+  &[data-layout='scrolling'] span:first-child {
+    inset: 10% 76% 10% -5%;
+  }
+
+  &[data-layout='scrolling'] span:nth-child(2) {
+    inset: 10% 28% 10%;
+  }
+
+  &[data-layout='scrolling'] span:last-child {
+    inset: 10% -5% 10% 76%;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .waffle-settings .settings-photos .settings-upload:hover,
+  .settings-layouts button:hover .settings-preview {
+    background: var(--hover);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .waffle-settings[data-motion='true'] button img {
+    transition: transform 220ms var(--settings-ease);
+  }
+
+  .waffle-settings[data-motion='true'] button:hover img {
+    transform: scale(1.035);
+  }
+}
+
+@container settings (max-width: 690px) {
+  .settings-themes {
+    gap: 9px;
+  }
+
+  .waffle-settings .settings-themes button {
+    font-size: 11px;
+  }
+
+  .settings-photos {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container settings (max-width: 570px) {
+  .settings-themes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 13px;
+  }
+
+  .waffle-settings .settings-themes button {
+    font-size: 12px;
+  }
+
+  .settings-photos {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 13px;
+  }
+}
