@@ -1,4 +1,4 @@
-import { For, Show, onCleanup } from 'solid-js'
+import { For, Show, onSettled } from 'solid-js'
 import { GripVertical, Plus, X, AppWindow } from '@lucide/solid'
 import { desktopNumber } from './actions'
 import type { Desktop } from './shell'
@@ -13,8 +13,8 @@ function stopDragClick(event: MouseEvent) {
   if (event.detail) event.stopImmediatePropagation()
 }
 
-function drag(press: PointerEvent, owner: AbortSignal, drop: Destination) {
-  if (!press.isPrimary || press.button !== 0) return
+function drag(press: PointerEvent, owner: AbortSignal | undefined, drop: Destination) {
+  if (!owner || owner.aborted || !press.isPrimary || press.button !== 0) return
   const node = press.currentTarget as HTMLElement
   // A cancelled drag may have produced no click.
   node.removeEventListener('click', stopDragClick, true)
@@ -100,8 +100,12 @@ function thumbnail(w: WindowView, width: number, height: number) {
 }
 
 export function Overview(props: { desktop: Desktop }) {
-  const owner = new AbortController()
-  onCleanup(() => owner.abort())
+  let owner: AbortSignal | undefined
+  onSettled(() => {
+    const controller = new AbortController()
+    owner = controller.signal
+    return () => controller.abort()
+  })
   const spaces = () => props.desktop.spaces
   const output = () => spaces().output()
   const windowById = (id: string) => spaces().frame().windows.get(id)!
@@ -117,7 +121,7 @@ export function Overview(props: { desktop: Desktop }) {
   const dragWindow = (event: PointerEvent, id: string) => {
     const source = spaces()
     const target = source.capture(id)
-    drag(event, owner.signal, (to) => {
+    drag(event, owner, (to) => {
       if (target.current()) source.move(target.id, to)
     })
   }
@@ -145,9 +149,7 @@ export function Overview(props: { desktop: Desktop }) {
               <div class='space-header'>
                 <button
                   class='space-handle'
-                  onPointerDown={(e) =>
-                    drag(e, owner.signal, (_, to) => spaces().reorder(space().id, to))
-                  }
+                  onPointerDown={(e) => drag(e, owner, (_, to) => spaces().reorder(space().id, to))}
                   onClick={() => select(space().id)}
                 >
                   <GripVertical size={15} />

@@ -4,22 +4,22 @@ import { MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { Panel } from './contracts'
 import type { Desktop } from './shell'
 
-export function DesktopActions({ desktop: d }: { desktop: Desktop }) {
-  const desktops = d.services.desktops
-  if (!desktops) return
-  const links = createMemo(() => desktops.links(d.spaces.output().recentIds[0]))
+export function DesktopActions(props: { desktop: Desktop }) {
+  const desktops = () => props.desktop.services.desktops
+  const links = createMemo(() => desktops()?.links(props.desktop.spaces.output().recentIds[0]))
   function run(action: () => void) {
+    const d = props.desktop
     if (d.signal.aborted || d.activePanel() !== Panel.System) return
     d.dismiss(false)
     if (!d.signal.aborted && !d.activePanel() && !d.spaces.phone()) action()
   }
   return (
-    <Show when={!d.spaces.phone()}>
-      <Show when={desktops.open}>
+    <Show when={desktops() && !props.desktop.spaces.phone()}>
+      <Show when={desktops()?.open}>
         <button
           role='menuitem'
           tabindex={MENU_ITEM_TAB_INDEX}
-          onClick={(event) => run(() => desktops.open?.(event))}
+          onClick={(event) => run(() => desktops()?.open?.(event))}
         >
           <SquarePlus size={16} />
           Open desktop

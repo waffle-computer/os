@@ -1,5 +1,6 @@
 import { Switch } from '@kobalte/core/switch'
 import type { LucideIcon } from '@lucide/solid'
+import { dynamic } from '@solidjs/web'
 import { Show } from 'solid-js'
 import type { Preferences, Settings } from '../preferences'
 
@@ -33,7 +34,7 @@ interface RangeProps {
 }
 
 export function Range(props: RangeProps) {
-  const Icon = props.icon
+  const Icon = dynamic(() => props.icon)
   const reading = () => props.value + (props.unit ?? ' px')
   const fill = () => (props.value - props.bounds.min) / (props.bounds.max - props.bounds.min)
   return (
@@ -66,9 +67,13 @@ export function Toggle(props: {
   checked: boolean
   change: (checked: boolean) => void
 }) {
-  const Icon = props.icon
+  const Icon = dynamic(() => props.icon)
   return (
-    <Switch class='settings-row' checked={props.checked} onChange={props.change}>
+    <Switch
+      class='settings-row'
+      checked={props.checked}
+      onChange={(checked) => props.change(checked)}
+    >
       <Switch.Input
         style={{
           inset: '0',

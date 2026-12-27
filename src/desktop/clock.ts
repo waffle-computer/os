@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from 'solid-js'
+import { createSignal, onSettled } from 'solid-js'
 
 const MINUTE_MS = 60_000
 
@@ -14,8 +14,10 @@ export function now() {
       MINUTE_MS - (Date.now() % MINUTE_MS),
     )
   }
-  schedule()
-  onCleanup(() => window.clearTimeout(timer))
+  onSettled(() => {
+    schedule()
+    return () => window.clearTimeout(timer)
+  })
   return date
 }
 

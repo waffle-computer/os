@@ -76,7 +76,7 @@ export function Desktop(props: DesktopProps) {
           checked={props.prefs.motion}
           change={(motion) => props.model.update({ motion })}
         />
-        <Button class='settings-row lock-row' onClick={props.lock}>
+        <Button class='settings-row lock-row' onClick={() => props.lock()}>
           <span class='row-label'>
             <Lock size={16} aria-hidden='true' />
             Lock screen

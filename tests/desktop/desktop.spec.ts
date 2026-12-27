@@ -320,6 +320,27 @@ test('change the theme, lock and unlock without running background commands', as
   await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
 })
 
+test('the top bar and Settings follow the clock switch without reopening either view', async ({
+  page,
+}) => {
+  await task(page, 'Settings').click()
+  await button(page, 'Desktop').click()
+  const clock = topBar(page).locator('.desktop-time')
+  const toggle = page.getByRole('switch', { name: '24-hour clock' })
+  const twelveHour = /\d{1,2}:\d{2}\s[AP]M$/
+  const twentyFourHour = /\d{2}:\d{2}$/
+  await expect(toggle).toBeChecked()
+  await toggle.press('Space')
+  await expect(toggle).not.toBeChecked()
+  await expect(toggle).toHaveAccessibleDescription(twelveHour)
+  await expect(clock).toHaveText(twelveHour)
+  await expect(toggle).toBeFocused()
+  await toggle.press('Space')
+  await expect(toggle).toBeChecked()
+  await expect(toggle).toHaveAccessibleDescription(twentyFourHour)
+  await expect(clock).toHaveText(twentyFourHour)
+})
+
 test('Settings, the layout shortcut and the command bar share one selection', async ({ page }) => {
   await task(page, 'Settings').click()
   await button(page, 'Desktop').click()

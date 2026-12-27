@@ -30,7 +30,7 @@ export function TipButton(props: TipProps) {
         class={props.class}
         aria-label={props.name}
         aria-pressed={props.selected === undefined ? undefined : ariaState(props.selected)}
-        onClick={props.action}
+        onClick={() => props.action()}
       >
         {props.children}
       </Tooltip.Trigger>

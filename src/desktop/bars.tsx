@@ -12,23 +12,23 @@ import { activateTask, taskHint, taskKey, tasks, type Task } from './tasks'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
-function Clock({ desktop: d }: { desktop: Desktop }) {
+function Clock(props: { clock24: boolean }) {
   const date = now()
-  const time = () => formatTime(date(), d.prefs().clock24)
   return (
     <div class='desktop-time flex items-center'>
       <span class='desktop-day'>{today(date())}</span>
-      <span>{time()}</span>
+      <span>{formatTime(date(), props.clock24)}</span>
     </div>
   )
 }
 
-export function TopBar({ desktop: d }: { desktop: Desktop }) {
-  const output = () => d.spaces.output()
-  const fullScreen = createMemo(() => d.spaces.fullScreenTarget(), {
+export function TopBar(props: { desktop: Desktop }) {
+  const output = () => props.desktop.spaces.output()
+  const fullScreen = createMemo(() => props.desktop.spaces.fullScreenTarget(), {
     equals: (previous, next) => previous?.key === next?.key,
   })
   function exitFullScreen(target: WindowTarget) {
+    const d = props.desktop
     if (d.spaces.exitFullScreen(d.doc, target)) d.services.restoreFocus()
   }
   return (
@@ -37,26 +37,26 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
         <button
           aria-label='Waffle OS menu'
           aria-haspopup='menu'
-          aria-expanded={d.panel() === Panel.System ? 'true' : 'false'}
-          onClick={() => d.show(Panel.System)}
+          aria-expanded={props.desktop.panel() === Panel.System ? 'true' : 'false'}
+          onClick={() => props.desktop.show(Panel.System)}
         >
           <WaffleMark size={18} />
         </button>
         <button
           aria-label='All workspaces'
           title='All workspaces'
-          onClick={() => d.show(Panel.Workspaces)}
+          onClick={() => props.desktop.show(Panel.Workspaces)}
         >
           <PanelsTopLeft size={16} />
         </button>
-        <Show when={!d.spaces.compact()}>
+        <Show when={!props.desktop.spaces.compact()}>
           <div class='space-tabs flex min-w-0 items-center'>
             <For each={output().workspaces.map((s) => s.id)}>
               {(id, index) => (
                 <button
                   aria-label={desktopNumber(index())}
                   aria-current={output().activeWorkspaceId === id ? 'true' : undefined}
-                  onClick={() => d.spaces.select(id)}
+                  onClick={() => props.desktop.spaces.select(id)}
                 >
                   {index() + 1}
                 </button>
@@ -66,11 +66,11 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
         </Show>
       </div>
       <div class='flex items-center'>
-        <Show when={d.services.system?.clipboardPending()}>
+        <Show when={props.desktop.services.system?.clipboardPending()}>
           <button
             aria-label='Copy to clipboard'
             title='Copy to clipboard'
-            onClick={() => d.services.system?.confirmClipboard()}
+            onClick={() => props.desktop.services.system?.confirmClipboard()}
           >
             <ClipboardCopy size={17} />
           </button>
@@ -87,7 +87,7 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
             </button>
           )}
         </Show>
-        <Clock desktop={d} />
+        <Clock clock24={props.desktop.prefs().clock24} />
       </div>
     </header>
   )
@@ -119,9 +119,12 @@ function TaskTip(props: {
 }
 
 function TaskButton(props: { desktop: Desktop; task: Task }) {
-  const d = props.desktop
-  const hint = createMemo(() => taskHint(d.spaces, props.task))
+  const hint = createMemo(() => taskHint(props.desktop.spaces, props.task))
   const active = createMemo(() => props.task.windows.some(({ view }) => view.focused))
+  function activate(event: MouseEvent) {
+    const d = props.desktop
+    activateTask(d.spaces, props.task, (app, extra) => d.clients.open(app, extra), event.shiftKey)
+  }
   let button!: HTMLButtonElement
   createEffect(active, (selected) => {
     const strip = button.parentElement
@@ -129,7 +132,7 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
       button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
   return (
-    <TaskTip desktop={d} label={props.task.label} hint={hint()}>
+    <TaskTip desktop={props.desktop} label={props.task.label} hint={hint()}>
       <Tooltip.Trigger
         ref={(node) => {
           button = node
@@ -138,12 +141,10 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
         aria-description={hint()}
         class='task'
         data-app={props.task.app}
-        onContextMenu={(e) => openContext(d, e, props.task)}
+        onContextMenu={(e) => openContext(props.desktop, e, props.task)}
         data-running={props.task.windows.length ? 'true' : undefined}
         aria-current={active() ? 'true' : undefined}
-        onClick={(e) =>
-          activateTask(d.spaces, props.task, (app, extra) => d.clients.open(app, extra), e.shiftKey)
-        }
+        onClick={activate}
       >
         <img src={taskIcon(props.task.app)} alt='' draggable='false' />
       </Tooltip.Trigger>
@@ -151,27 +152,36 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
   )
 }
 
-export function Taskbar({ desktop: d }: { desktop: Desktop }) {
-  const items = createMemo(() => tasks(d.spaces, (app) => d.clients.available(app)))
+export function Taskbar(props: { desktop: Desktop }) {
+  const items = createMemo(() => {
+    const d = props.desktop
+    return tasks(d.spaces, (app) => d.clients.available(app))
+  })
   return (
     <nav aria-label='Taskbar' class='desktop-strip desktop-bottom app-strip'>
-      <TaskTip desktop={d} label='Command bar' shortcut={d.shortcut}>
+      <TaskTip desktop={props.desktop} label='Command bar' shortcut={props.desktop.shortcut}>
         <Tooltip.Trigger
           aria-label='Command bar'
-          aria-keyshortcuts={d.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'}
-          onClick={() => d.show(Panel.Commands)}
+          aria-keyshortcuts={
+            props.desktop.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'
+          }
+          onClick={() => props.desktop.show(Panel.Commands)}
         >
           <img src={search} alt='' draggable='false' />
         </Tooltip.Trigger>
       </TaskTip>
       <div class='tasks'>
         <For each={items()} keyed={taskKey}>
-          {(task) => <TaskButton desktop={d} task={task()} />}
+          {(task) => <TaskButton desktop={props.desktop} task={task()} />}
         </For>
       </div>
-      <Show when={d.spaces.phone()}>
-        <TaskTip desktop={d} label='App overview'>
-          <Tooltip.Trigger class='bar-end' aria-label='App overview' onClick={() => d.overview()}>
+      <Show when={props.desktop.spaces.phone()}>
+        <TaskTip desktop={props.desktop} label='App overview'>
+          <Tooltip.Trigger
+            class='bar-end'
+            aria-label='App overview'
+            onClick={() => props.desktop.overview()}
+          >
             <Layers size={21} />
           </Tooltip.Trigger>
         </TaskTip>

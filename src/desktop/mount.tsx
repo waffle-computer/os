@@ -9,12 +9,12 @@ import './styles.css'
 
 const SECONDARY_BUTTON = 2
 
-function Controls({ desktop: d }: { desktop: Desktop }) {
-  const notice = () => d.message() || d.services.progress?.()
+function Controls(props: { desktop: Desktop }) {
+  const notice = () => props.desktop.message() || props.desktop.services.progress?.()
   return (
     <>
-      <TopBar desktop={d} />
-      <Taskbar desktop={d} />
+      <TopBar desktop={props.desktop} />
+      <Taskbar desktop={props.desktop} />
       <div class='desktop-notice' aria-live='polite' hidden={!notice()}>
         {notice()}
       </div>

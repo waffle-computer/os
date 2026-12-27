@@ -21,16 +21,16 @@ import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
 
 const hourCycle = 12
-function Lock({ desktop: d }: { desktop: Desktop }) {
+function Lock(props: { desktop: Desktop }) {
   const [unlock, setUnlock] = createSignal(false)
   const date = now()
   const hours = () =>
-    d.prefs().clock24 ? date().getHours() : date().getHours() % hourCycle || hourCycle
+    props.desktop.prefs().clock24 ? date().getHours() : date().getHours() % hourCycle || hourCycle
   const digits = (value: number) => String(value).padStart(2, '0')
   let area!: HTMLDivElement
   const advance = () => {
     if (unlock()) {
-      d.dismiss()
+      props.desktop.dismiss()
       return
     }
     setUnlock(true)
@@ -81,7 +81,7 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
             </span>
             <span>
               <LockKeyhole size={17} />
-              {d.spaces.phone() ? 'Tap to unlock' : 'Press any key to unlock'}
+              {props.desktop.spaces.phone() ? 'Tap to unlock' : 'Press any key to unlock'}
             </span>
           </button>
         }
@@ -93,7 +93,7 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
           <div class='unlock-box'>
             <WaffleMark size={60} />
             <h2>Waffle OS</h2>
-            <button onClick={() => d.dismiss()}>
+            <button onClick={() => props.desktop.dismiss()}>
               Unlock <ArrowRight size={16} />
             </button>
             <small>Screen lock only. Files remain accessible.</small>
@@ -104,13 +104,15 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
   )
 }
 
-function SystemMenu({ desktop: d }: { desktop: Desktop }) {
+function SystemMenu(props: { desktop: Desktop }) {
   let menu!: HTMLElement
   onSettled(() => {
+    const d = props.desktop
     if (d.signal.aborted || d.activePanel() !== Panel.System) return
     return bindMenuNavigation(d.panelKeys, menu, () => d.dismiss(), d.signal)
   })
   function run(action: () => void) {
+    const d = props.desktop
     d.dismiss()
     if (!d.signal.aborted && d.services.canOpenTerminal()) action()
   }
@@ -124,15 +126,19 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
       aria-label='Waffle OS menu'
     >
       <h3>Waffle OS</h3>
-      <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Commands)}>
+      <button
+        role='menuitem'
+        tabindex={MENU_ITEM_TAB_INDEX}
+        onClick={() => props.desktop.show(Panel.Commands)}
+      >
         <Search size={16} />
-        Command bar<kbd aria-hidden='true'>{d.shortcut}</kbd>
+        Command bar<kbd aria-hidden='true'>{props.desktop.shortcut}</kbd>
       </button>
-      <Show when={d.services.canOpenTerminal()}>
+      <Show when={props.desktop.services.canOpenTerminal()}>
         <button
           role='menuitem'
           tabindex={MENU_ITEM_TAB_INDEX}
-          onClick={() => run(() => d.clients.open(App.Terminal, true))}
+          onClick={() => run(() => props.desktop.clients.open(App.Terminal, true))}
         >
           <SquareTerminal size={16} />
           New terminal
@@ -141,19 +147,19 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
       <button
         role='menuitem'
         tabindex={MENU_ITEM_TAB_INDEX}
-        onClick={() => d.show(Panel.Workspaces)}
+        onClick={() => props.desktop.show(Panel.Workspaces)}
       >
         <PanelsTopLeft size={16} />
         Workspaces
       </button>
-      <DesktopActions desktop={d} />
-      <Show when={d.spaces.primary}>
+      <DesktopActions desktop={props.desktop} />
+      <Show when={props.desktop.spaces.primary}>
         <button
           role='menuitem'
           tabindex={MENU_ITEM_TAB_INDEX}
           onClick={() => {
-            d.dismiss()
-            d.appearance()
+            props.desktop.dismiss()
+            props.desktop.appearance()
           }}
         >
           <Palette size={16} />
@@ -163,20 +169,24 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
           role='menuitem'
           tabindex={MENU_ITEM_TAB_INDEX}
           onClick={() => {
-            d.dismiss()
-            d.clients.open(App.Settings)
+            props.desktop.dismiss()
+            props.desktop.clients.open(App.Settings)
           }}
         >
           <Settings size={16} />
           Settings
         </button>
         <hr />
-        <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Lock)}>
+        <button
+          role='menuitem'
+          tabindex={MENU_ITEM_TAB_INDEX}
+          onClick={() => props.desktop.show(Panel.Lock)}
+        >
           <LockKeyhole size={16} />
           Lock screen
         </button>
       </Show>
-      <Show when={d.services.canOpenTerminal() && d.services.system} keyed>
+      <Show when={props.desktop.services.canOpenTerminal() && props.desktop.services.system} keyed>
         {(system) => (
           <>
             <hr />
@@ -203,29 +213,29 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
   )
 }
 
-export function Panels({ desktop: d }: { desktop: Desktop }) {
+export function Panels(props: { desktop: Desktop }) {
   return (
     <Switch>
-      <Match when={d.context} keyed>
-        {(context) => <ContextMenu desktop={d} context={context} />}
+      <Match when={props.desktop.context} keyed>
+        {(context) => <ContextMenu desktop={props.desktop} context={context} />}
       </Match>
-      <Match when={d.panel() === Panel.Commands}>
+      <Match when={props.desktop.panel() === Panel.Commands}>
         <CommandPanel
-          keys={d.panelKeys}
-          items={d.commands()}
-          shortcut={d.shortcut}
-          onDismiss={() => d.dismiss()}
-          onPick={(item) => d.pickCommand(item)}
+          keys={props.desktop.panelKeys}
+          items={props.desktop.commands()}
+          shortcut={props.desktop.shortcut}
+          onDismiss={() => props.desktop.dismiss()}
+          onPick={(item) => props.desktop.pickCommand(item)}
         />
       </Match>
-      <Match when={d.panel() === Panel.System}>
-        <SystemMenu desktop={d} />
+      <Match when={props.desktop.panel() === Panel.System}>
+        <SystemMenu desktop={props.desktop} />
       </Match>
-      <Match when={d.panel() === Panel.Workspaces}>
-        <Overview desktop={d} />
+      <Match when={props.desktop.panel() === Panel.Workspaces}>
+        <Overview desktop={props.desktop} />
       </Match>
-      <Match when={d.panel() === Panel.Lock}>
-        <Lock desktop={d} />
+      <Match when={props.desktop.panel() === Panel.Lock}>
+        <Lock desktop={props.desktop} />
       </Match>
     </Switch>
   )
