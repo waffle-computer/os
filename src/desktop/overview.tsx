@@ -1,0 +1,174 @@
+import { For, Show } from 'solid-js'
+import { GripVertical, Plus, X, AppWindow } from '@lucide/solid'
+import { desktopNumber } from './actions'
+import type { Desktop } from './shell'
+import type { WindowView } from '../wm'
+
+const DRAG_DISTANCE = 6
+const PERCENT = 100
+type Destination = (id: string, index: number) => void
+function drag(press: PointerEvent, drop: Destination) {
+  if (!press.isPrimary || press.button !== 0) return
+  const node = press.currentTarget as HTMLElement
+  const doc = node.ownerDocument
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  const [x, y] = [press.clientX, press.clientY]
+  node.setPointerCapture(press.pointerId)
+  let destination: HTMLElement | null = null
+  let moved = false
+  const mark = (to: HTMLElement | null) => {
+    if (to === destination) return
+    destination?.removeAttribute('data-drop')
+    destination = to
+    if (to) to.dataset.drop = 'true'
+  }
+  const cancel = () => {
+    mark(null)
+    node.style.removeProperty('translate')
+    delete node.dataset.held
+    lifetime.abort()
+  }
+  node.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.pointerId !== press.pointerId) return
+      const dx = e.clientX - x,
+        dy = e.clientY - y
+      if (!moved && Math.hypot(dx, dy) < DRAG_DISTANCE) return
+      moved = true
+      node.dataset.held = 'true'
+      node.style.translate = dx + 'px ' + dy + 'px'
+      const at = doc
+        .elementsFromPoint(e.clientX, e.clientY)
+        .find((n) => n.hasAttribute('data-workspace'))
+      mark((at as HTMLElement) ?? null)
+    },
+    { signal },
+  )
+  node.addEventListener(
+    'pointerup',
+    (e) => {
+      if (e.pointerId !== press.pointerId) return
+      const target = destination
+      cancel()
+      if (!moved) return
+      const stop = (event: MouseEvent) => event.stopImmediatePropagation()
+      node.addEventListener('click', stop, { capture: true, once: true })
+      setTimeout(() => node.removeEventListener('click', stop, true))
+      if (target?.dataset.workspace) drop(target.dataset.workspace, Number(target.dataset.index))
+    },
+    { signal },
+  )
+  node.addEventListener('lostpointercapture', cancel, { signal })
+  node.addEventListener('pointercancel', cancel, { signal })
+  doc.defaultView?.addEventListener('blur', cancel, { signal })
+}
+
+function thumbnail(w: WindowView, width: number, height: number) {
+  const { rect } = w
+  const percent = (n: number, dim: number) => (n / Math.max(dim, 1)) * PERCENT + '%'
+  return {
+    width: percent(rect.width, width),
+    height: percent(rect.height, height),
+    left: percent(rect.x, width),
+    top: percent(rect.y, height),
+    'z-index': String(w.zIndex),
+  }
+}
+
+export function Overview({ desktop: d }: { desktop: Desktop }) {
+  const { spaces } = d
+  const output = () => spaces.output()
+  const windowById = (id: string) => spaces.frame().windows.get(id)!
+  const select = (id: string) => {
+    d.dismiss()
+    spaces.select(id)
+  }
+  const focus = (id: string) => {
+    d.dismiss()
+    spaces.focus(id)
+  }
+  return (
+    <section class='spaces' role='dialog' aria-label='Workspaces'>
+      <div class='spaces-actions'>
+        <h2>Workspaces</h2>
+        <button onClick={() => spaces.add()}>
+          <Plus size={16} />
+          New workspace
+        </button>
+        <button aria-label='Done' onClick={() => d.dismiss()}>
+          <X size={19} />
+        </button>
+      </div>
+      <div class='space-grid'>
+        <For each={output().workspaces}>
+          {(s, index) => (
+            <div
+              class='space'
+              data-workspace={s.id}
+              data-index={index()}
+              data-current={s.id === output().activeWorkspaceId}
+            >
+              <div class='space-header'>
+                <button
+                  class='space-handle'
+                  onPointerDown={(e) => drag(e, (_, to) => spaces.reorder(s.id, to))}
+                  onClick={() => select(s.id)}
+                >
+                  <GripVertical size={15} />
+                  {desktopNumber(index())}
+                </button>
+                <Show when={!s.windowIds.length && output().workspaces.length > 1}>
+                  <button
+                    aria-label={'Remove ' + desktopNumber(index())}
+                    onClick={() => spaces.remove(s.id)}
+                  >
+                    <X size={15} />
+                  </button>
+                </Show>
+              </div>
+              <button
+                class='space-preview'
+                aria-label={'Open ' + desktopNumber(index())}
+                onClick={() => select(s.id)}
+              >
+                <For each={s.windowIds}>
+                  {(id) => (
+                    <Show when={!windowById(id).minimized}>
+                      <span
+                        style={thumbnail(
+                          windowById(id),
+                          output().viewport.width,
+                          output().viewport.height,
+                        )}
+                      >
+                        <AppWindow size={18} />
+                        {windowById(id).appId}
+                      </span>
+                    </Show>
+                  )}
+                </For>
+              </button>
+              <div class='space-clients'>
+                <For each={s.windowIds} fallback={<span>Empty desktop</span>}>
+                  {(id) => (
+                    <button
+                      class='space-handle'
+                      title={windowById(id).label}
+                      onClick={() => focus(id)}
+                      onPointerDown={(e) => drag(e, (to) => spaces.move(id, to))}
+                    >
+                      {windowById(id).appId}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          )}
+        </For>
+      </div>
+      <p>Drag a desktop title to reorder it. Drag an app name to move its window.</p>
+    </section>
+  )
+}

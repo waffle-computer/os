@@ -1,0 +1,91 @@
+import { createSignal, type Accessor } from 'solid-js'
+import {
+  LayoutMode,
+  LayoutConst,
+  MAIN_OUTPUT,
+  Presentation,
+  WmCommandKind as Op,
+  type WmFrame,
+  type LayoutModeValue,
+  type WmCommand,
+} from '../wm'
+import type { Windows } from './contracts'
+
+export const layoutTitles = {
+  [LayoutMode.Floating]: 'Floating',
+  [LayoutMode.Tiling]: 'Tiling',
+  [LayoutMode.Scrolling]: 'Scrolling',
+}
+export const layouts = [LayoutMode.Floating, LayoutMode.Tiling, LayoutMode.Scrolling]
+const output = MAIN_OUTPUT
+const firstSpaces = 3
+export const desktopNumber = (index: number) => 'Desktop ' + (index + 1)
+
+export class Workspaces {
+  readonly frame: Accessor<WmFrame>
+  readonly #wm: Windows
+  #serial = 0
+  constructor(wm: Windows, signal: AbortSignal) {
+    this.#wm = wm
+    const [frame, set] = createSignal(wm.engine.frame.get())
+    this.frame = frame
+    wm.engine.frame.subscribe(set, signal)
+  }
+  output() {
+    return this.frame().outputs.get(output)!
+  }
+  current() {
+    return this.#wm.engine.frame.get().outputs.get(output)!
+  }
+  compact() {
+    return this.output().viewport.width < LayoutConst.MobileBreakpointPx
+  }
+  phone() {
+    return this.output().presentation === Presentation.Single
+  }
+  run(...commands: WmCommand[]) {
+    this.#wm.engine.run(commands)
+    this.#wm.engine.frame.flush()
+  }
+  initialize(layout: LayoutModeValue) {
+    const { activeWorkspaceId, workspaces } = this.current()
+    this.#wm.setLayout(layout)
+    if (workspaces.length === 1) {
+      for (let i = 1; i < firstSpaces; i++) this.add()
+      this.select(activeWorkspaceId)
+    }
+    this.#wm.engine.frame.flush()
+  }
+  add() {
+    let workspaceId: string
+    do workspaceId = 'desk-' + ++this.#serial
+    while (this.current().workspaces.some((s) => s.id === workspaceId))
+    this.run({ kind: Op.CreateWorkspace, output, workspaceId })
+  }
+  remove(workspaceId: string) {
+    this.run({ kind: Op.RemoveWorkspace, output, workspaceId })
+  }
+  select(workspaceId: string) {
+    this.run({ kind: Op.SelectWorkspace, output, workspaceId })
+  }
+  step(delta: -1 | 1) {
+    const { activeWorkspaceId, workspaces } = this.current()
+    const index = workspaces.findIndex((s) => s.id === activeWorkspaceId)
+    const next = workspaces[index + delta]
+    if (next) this.select(next.id)
+  }
+  focus(id: string) {
+    const w = this.#wm.engine.frame.get().windows.get(id)
+    if (!w) return
+    this.run(
+      { kind: Op.SelectWorkspace, output, workspaceId: w.workspaceId },
+      { kind: Op.Focus, id },
+    )
+  }
+  move(windowId: string, workspaceId: string) {
+    this.run({ kind: Op.MoveToWorkspace, windowId, workspaceId })
+  }
+  reorder(workspaceId: string, index: number) {
+    this.run({ kind: Op.ReorderWorkspace, output, workspaceId, index })
+  }
+}

@@ -1,0 +1,107 @@
+import { commandList, CommandIcon, type CommandItem, type Command } from './commands/list'
+import { layoutTitles, desktopNumber, layouts } from './actions'
+import { App, Panel } from './contracts'
+import { SettingsPage } from './settings'
+import { themes } from './preferences'
+import type { Desktop } from './shell'
+import { ARRANGE_ENTRIES } from '../wm'
+
+function workspaces(d: Desktop, target: string | null) {
+  const { spaces } = d
+  const { activeWorkspaceId, workspaces } = spaces.current()
+  const options: CommandItem[] = [
+    {
+      title: 'New workspace',
+      icon: CommandIcon.Add,
+      run: () => spaces.add(),
+    },
+  ]
+  if (spaces.phone()) options.push({ title: 'All workspaces', run: () => d.show(Panel.Workspaces) })
+  for (const [i, s] of workspaces.entries()) {
+    const name = desktopNumber(i)
+    options.push({
+      title: 'Switch to ' + name,
+      keywords: 'workspace',
+      run: () => spaces.select(s.id),
+    })
+    if (!target || s.id === activeWorkspaceId) continue
+    options.push({
+      title: 'Move to ' + name,
+      keywords: 'workspace window',
+      icon: CommandIcon.Move,
+      run: () => {
+        if (d.wm.engine.focusedId === target) spaces.move(target, s.id)
+      },
+    })
+  }
+  return options
+}
+
+export function themeItems(d: Desktop): CommandItem[] {
+  return themes.map((theme) => ({
+    title: theme.name,
+    image: theme.wallpapers[0].thumbnail,
+    hint: d.prefs().theme === theme ? 'Current' : '',
+    run: () => d.perform(d.services.settings.chooseTheme(theme)),
+  }))
+}
+
+export function menuItems(
+  d: Desktop,
+  target: string | null,
+  files: readonly CommandItem[] = [],
+): readonly Command[] {
+  const { wm, spaces, clients } = d
+  const output = spaces.current()
+  const windows = wm.engine.frame.get().windows
+  const list = commandList({
+    target,
+    execute: (id, windowId) => {
+      wm.views.executeCommand(d.doc, id, windowId)
+    },
+    lock: () => d.show(Panel.Lock),
+    apps: [App.Files, App.Settings, App.Editor, App.Terminal].map((app) => ({
+      title: app,
+      icon: CommandIcon[app],
+      run: () => clients.open(app),
+    })),
+    settings: Object.values(SettingsPage).map((page) => ({
+      title: page,
+      run: () => clients.openSettings(page),
+      keywords: page === SettingsPage.Appearance ? 'wallpaper opacity blur' : '',
+    })),
+    layouts: layouts.map((layout) => ({
+      title: layoutTitles[layout],
+      hint: output.layout === layout ? 'Current' : '',
+      run: () => wm.setLayout(layout),
+    })),
+    workspaces: workspaces(d, target),
+    windows: Array.from(windows.values(), (w) => ({
+      title: 'Focus ' + w.label,
+      run: () => spaces.focus(w.id),
+      hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
+    })),
+    themes: themeItems(d),
+    files,
+  })
+  if (!target) return list
+  const unavailable = new Set<string>()
+  for (const item of ARRANGE_ENTRIES) {
+    if (wm.engine.check(item.command(target))) unavailable.add(item.id)
+  }
+  return list.filter((item) => !item.command || !unavailable.has(item.command))
+}
+
+export async function fileItems(d: Desktop): Promise<CommandItem[]> {
+  const model = d.services.files
+  const entries = await model.search()
+  return entries.map((entry) => ({
+    title: entry.name,
+    keywords: entry.path,
+    hint: entry.path,
+    run() {
+      d.clients.open(App.Files)
+      d.perform(model.open(entry.path))
+    },
+  }))
+}
