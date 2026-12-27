@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test'
-import { OwnerLossReason, type RootedFilesystem } from '@waffle-os/runtime'
+import { expect, spyOn, test } from 'bun:test'
+import { OwnerLossReason, PowerAction, type RootedFilesystem } from '@waffle-os/runtime'
 import { FilesModel } from '../../../src/desktop/files/model'
 import { Mode } from '../../../src/session/catalog'
 import { HOME_PATH, Kind } from '../../../src/session/home/files'
@@ -127,6 +127,42 @@ test('a follower cannot open Home through the page it follows', async () => {
   }
 })
 
+test('a ready boot opens no root for a detached view, lost disk or retired page claim', async () => {
+  const { session, first, fs } = fixture()
+  await session.open()
+  try {
+    using roots = spyOn(fs, 'root')
+    const { signal } = new AbortController()
+    expect(await session.openDesktopFiles(AbortSignal.abort()).catch(failureName)).toBe(
+      'AbortError',
+    )
+    fs.ownershipLost = true
+    await expect(session.openDesktopFiles(signal)).rejects.toThrow('Session unavailable')
+    fs.ownershipLost = false
+    first.unavailable(new Error('Runtime is retiring'))
+    expect(session.state.phase).toBe(Phase.Ready)
+    await expect(session.openDesktopFiles(signal)).rejects.toThrow('Session unavailable')
+    expect(roots).not.toHaveBeenCalled()
+  } finally {
+    await session.close()
+  }
+})
+
+test('a power request stops new Files views before the guest exits', async () => {
+  const { session } = fixture()
+  await session.open()
+  const poweringDown = session.requestPowerAction(PowerAction.PowerOff)
+  try {
+    expect(session.state.phase).toBe(Phase.Ready)
+    await expect(session.openDesktopFiles(new AbortController().signal)).rejects.toThrow(
+      'Session unavailable',
+    )
+  } finally {
+    await poweringDown
+    await session.close()
+  }
+})
+
 test('losing leadership revokes writes and discards a preview still in flight', async () => {
   const { session, disk, fs } = fixture()
   await session.open()
@@ -210,6 +246,40 @@ test('a late root closes once and before the final save even when its view has g
   await closing
   expect(events.filter((event) => event === 'desktop root closed')).toHaveLength(1)
   expect(events.indexOf('desktop root closed')).toBeLessThan(events.lastIndexOf('flush'))
+})
+
+test('a detached root that failed to close is reported only on its own boot', async () => {
+  const { session, fs } = fixture()
+  await session.open()
+  const original = fs.root
+  const failure = new Error('Could not close the Home root')
+  fs.root = async (path, options) => {
+    const root = await original(path, options)
+    if (path !== HOME) return root
+    fs.root = original
+    const close = root.close.bind(root)
+    root.close = async () => {
+      await close()
+      throw failure
+    }
+    return root
+  }
+  try {
+    const view = new AbortController()
+    const files = await session.openDesktopFiles(view.signal)
+    view.abort()
+    expect(await files.dispose().catch((error: unknown) => error)).toBe(failure)
+    await session.close()
+    expect(session.state.message).toContain(failure.message)
+    expect(session.state.synced).toBe(false)
+    await session.open()
+    await session.openDesktopFiles(new AbortController().signal)
+    await session.close()
+    expect(session.state.synced).toBe(true)
+    expect(session.state.message).toBeUndefined()
+  } finally {
+    await session.close()
+  }
 })
 
 test('powering down joins an admitted deletion before the final save', async () => {

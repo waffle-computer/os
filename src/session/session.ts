@@ -1328,20 +1328,8 @@ export class Session {
 
   /** Lend only the local boot's confined Home, for at most one presentation. */
   openDesktopFiles(lifetime: AbortSignal) {
-    const { runtime, attempt } = this
-    if (
-      !runtime ||
-      this.closing ||
-      this.state.phase !== Phase.Ready ||
-      attempt.requestedPower ||
-      !attempt.current(this.platform.runtimeAvailability()) ||
-      runtime.filesystem.ownershipLost
-    )
-      return Promise.reject(new Error('Session unavailable.'))
-    return this.desktopRoots.open(
-      runtime.filesystem,
-      AbortSignal.any([this.waiting.signal, lifetime]),
-    )
+    const boot = !this.closing && this.state.phase === Phase.Ready ? this.attempt : undefined
+    return this.desktopRoots.open(boot, this.platform, this.waiting.signal, lifetime)
   }
 
   openWayland(): Promise<WaylandRuntimePort> {

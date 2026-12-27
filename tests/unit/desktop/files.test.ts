@@ -2,10 +2,12 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   createRuntime,
   Errno,
+  runtimeAvailability,
   type FilesystemWatchOptions,
   type RuntimeFilesystem,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import { Attempt } from '../../../src/session/attempt'
 import { errno, stat } from '../../../src/session/disk'
 import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/home/files'
 import { DesktopRoots } from '../../../src/session/home/open'
@@ -37,8 +39,10 @@ async function fixture(
 
 // The test disk supplies only rooted operations. Watch the real runtime's Home.
 async function liveFixture(start?: string) {
-  const runtime = createRuntime({ filesystem: { storage: 'memory' } })
-  cleanup.push(() => runtime.dispose())
+  const boot = new Attempt()
+  const platform = { createRuntime, runtimeAvailability }
+  cleanup.push(() => boot.dispose())
+  const runtime = boot.create(platform, { filesystem: { storage: 'memory' } })
   const fs = runtime.filesystem
   await fs.ready()
   await fs.mkdirp('/home/user/Projects/src')
@@ -46,7 +50,7 @@ async function liveFixture(start?: string) {
   cleanup.push(() => root.close())
   const roots = new DesktopRoots()
   cleanup.push(() => roots.drain())
-  const port = await roots.open(fs, new AbortController().signal)
+  const port = await roots.open(boot, platform, boot.signal, new AbortController().signal)
   const model = await FilesModel.create(port, start)
   cleanup.push(() => model.dispose())
   return { model, root, fs }

@@ -1,4 +1,4 @@
-import type { RuntimeFilesystem } from '@waffle-os/runtime'
+import type { Attempt, RuntimeFactory } from '../attempt'
 import { HOME } from '../storage'
 import { desktopFiles, type DesktopFiles } from './files'
 
@@ -6,9 +6,22 @@ import { desktopFiles, type DesktopFiles } from './files'
 export class DesktopRoots {
   private readonly held = new Set<() => Promise<void>>()
 
-  async open(fs: RuntimeFilesystem, signal: AbortSignal): Promise<DesktopFiles> {
+  async open(
+    boot: Attempt | undefined,
+    platform: Pick<RuntimeFactory, 'runtimeAvailability'>,
+    waiting: AbortSignal,
+    view: AbortSignal,
+  ): Promise<DesktopFiles> {
+    if (
+      !boot?.runtime ||
+      boot.requestedPower ||
+      !boot.current(platform.runtimeAvailability()) ||
+      boot.runtime.filesystem.ownershipLost
+    )
+      throw new Error('Session unavailable.')
+    const signal = AbortSignal.any([waiting, view])
     signal.throwIfAborted()
-    const opening = desktopFiles(fs, HOME)
+    const opening = desktopFiles(boot.runtime.filesystem, HOME)
     let files: DesktopFiles | undefined
     let closing: Promise<void> | undefined
     const close = async () => {
