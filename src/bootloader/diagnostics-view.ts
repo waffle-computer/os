@@ -1,10 +1,10 @@
+import { describe } from '../session/state'
 import {
   BootDataset,
   BootKey,
   BootView,
   DiagnosticsAction,
   ProbeStatus,
-  errorText,
   type ClipboardLike,
   type DiagnosticProbe,
   type DiagnosticSection,
@@ -209,7 +209,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
       if (runId !== activeRun || current.signal.aborted || viewController.signal.aborted) return
       stopLoading()
       content.replaceChildren()
-      setStatus(`Diagnostics failed: ${errorText(error)}`, AlertTone.Error)
+      setStatus(`Diagnostics failed: ${describe(error)}`, AlertTone.Error)
     }
   }
 

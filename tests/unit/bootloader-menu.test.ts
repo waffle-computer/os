@@ -407,6 +407,16 @@ test('transient boot failure moves DEFAULT badge to the attempted target and pre
   handle.dispose()
 })
 
+test('Diagnostics can display a failure that cannot be converted to a string', async () => {
+  const probes = Promise.withResolvers<DiagnosticsReport>()
+  const { doc, status, handle } = mountFixture({ runDiagnostics: () => probes.promise })
+  pressKey(doc, BootKey.Three)
+  probes.reject(Object.create(null))
+  await flushMicrotasks()
+  expect(allText(status())).toBe('Diagnostics failed: Unknown error')
+  handle.dispose()
+})
+
 test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, handles c/r/Esc, and aborts stale runs', async () => {
   const booted: ShellModeValue[] = []
   const copied: string[] = []

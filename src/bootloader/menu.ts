@@ -1,4 +1,4 @@
-import { Remedy, type State } from '../session/state'
+import { describe, Remedy, type State } from '../session/state'
 import { ShellMode, type ShellModeValue } from '../wm/contract'
 import {
   BootDataset,
@@ -7,7 +7,6 @@ import {
   BootTarget,
   BootView,
   bootFailure,
-  errorText,
   type BootMenuHandle,
   type BootMenuOptions,
   type BootSession,
@@ -467,7 +466,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     stopLoader()
     status.dataset[BootDataset.Error] = 'true'
     status.replaceChildren()
-    status.append(createAlertBanner(doc, `Boot failed: ${errorText(error)}`, AlertTone.Error))
+    status.append(createAlertBanner(doc, `Boot failed: ${describe(error)}`, AlertTone.Error))
     rows[selected]?.item.button.focus()
   }
 

@@ -11,7 +11,7 @@ import {
 } from '../session/state'
 import { requiredLoad } from '../update/load'
 import { ShellMode, type ShellModeValue } from '../wm/contract'
-import { bootFailure, cleanBootUrl, errorText, type BootSession } from './contract'
+import { bootFailure, cleanBootUrl, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 
 const FOLLOWING_LEAD_DEFAULT = 'Waffle OS is running in another tab.'
@@ -474,7 +474,7 @@ export function createResetController(options: ResetControllerOptions): ResetCon
         publish(reconcileFailureState(error.sessionState, session?.state ?? error.sessionState))
         return
       }
-      publish({ stage: previous, bootError: errorText(error) })
+      publish({ stage: previous, bootError: describe(error) })
     }
   }
 
