@@ -30,7 +30,7 @@ async function workspace() {
       return root
     }
   }
-  return { fs, start, controller, inspect, entries, read, intercept }
+  return { fs, start, controller, inspect, entries, read, intercept, lose: disk.lose }
 }
 
 test('fresh disk publishes a complete home, then leaves edits and deletions alone', async () => {
@@ -130,11 +130,11 @@ test('cancellation during staging leaves no live profile and a retry preserves t
 })
 
 test('losing ownership forbids both publication and cleanup', async () => {
-  const { fs, start, inspect } = await workspace()
+  const { fs, start, inspect, lose } = await workspace()
   const write = fs.writeFile
   fs.writeFile = async (...args) => {
     await write(...args)
-    fs.ownershipLost = true
+    lose()
   }
   await rejects(start(), /Lost ownership/)
   const after = await inspect((root) => names(root, 'home/user'))
@@ -238,12 +238,12 @@ test('cancellation after rename prevents sync and preserves the completed home',
 })
 
 test('ownership loss while syncing cannot report success or remove the home', async () => {
-  const { fs, start, intercept, read } = await workspace()
+  const { lose, start, intercept, read } = await workspace()
   intercept((root) => {
     const sync = root.sync.bind(root)
     root.sync = async () => {
       const result = await sync()
-      fs.ownershipLost = true
+      lose()
       return result
     }
   })

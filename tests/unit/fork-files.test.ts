@@ -28,10 +28,11 @@ function catalog() {
       functions: [],
     },
   } as const
+  const main: string[] = [program.wasm]
   const family = {
     name: 'bash',
     programs: [program],
-    artifacts: [program.wasm].concat(copies).map((filename) => ({
+    artifacts: main.concat(copies).map((filename) => ({
       filename,
       mediaType: WASM_MEDIA_TYPE,
       ...output,

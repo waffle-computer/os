@@ -36,8 +36,9 @@ async function writeFile(
 // two differences here. The browser checks the real mounts, ownership and guest edits.
 export async function homeDisk() {
   const disk = await createTestFilesystem({ storage: 'disk' })
+  let lost = false
   const fs: Pick<RuntimeFilesystem, 'root' | 'ownershipLost' | 'mkdirp' | 'writeFile'> = {
-    ownershipLost: false,
+    get ownershipLost() { return lost },
     async root(path, options) {
       const root = await disk.root(path, options)
       const read = root.stat.bind(root)
@@ -58,7 +59,7 @@ export async function homeDisk() {
   try {
     for (const name of initialEntries) await fs.mkdirp('/' + name)
     await fs.mkdirp('/home/user')
-    return { fs: fs as RuntimeFilesystem, dispose: disk.dispose }
+    return { fs: fs as RuntimeFilesystem, dispose: disk.dispose, lose: () => { lost = true } }
   } catch (error) {
     await disk.dispose()
     throw error
