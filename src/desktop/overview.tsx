@@ -99,55 +99,57 @@ function thumbnail(w: WindowView, width: number, height: number) {
   }
 }
 
-export function Overview({ desktop: d }: { desktop: Desktop }) {
+export function Overview(props: { desktop: Desktop }) {
   const owner = new AbortController()
   onCleanup(() => owner.abort())
-  const { spaces } = d
-  const output = () => spaces.output()
-  const windowById = (id: string) => spaces.frame().windows.get(id)!
+  const spaces = () => props.desktop.spaces
+  const output = () => spaces().output()
+  const windowById = (id: string) => spaces().frame().windows.get(id)!
   const name = (id: string) => windowById(id).appId || windowById(id).label
   const select = (id: string) => {
-    d.dismiss()
-    spaces.select(id)
+    props.desktop.dismiss()
+    spaces().select(id)
   }
   const focus = (id: string) => {
-    d.dismiss()
-    spaces.focus(id)
+    props.desktop.dismiss()
+    spaces().focus(id)
   }
   return (
     <section class='spaces' role='dialog' aria-label='Workspaces'>
       <div class='spaces-actions'>
         <h2>Workspaces</h2>
-        <button onClick={() => spaces.add()}>
+        <button onClick={() => spaces().add()}>
           <Plus size={16} />
           New workspace
         </button>
-        <button aria-label='Done' onClick={() => d.dismiss()}>
+        <button aria-label='Done' onClick={() => props.desktop.dismiss()}>
           <X size={19} />
         </button>
       </div>
       <div class='space-grid'>
-        <For each={output().workspaces}>
-          {(s, index) => (
+        <For each={output().workspaces} keyed={(space) => space.id}>
+          {(space, index) => (
             <div
               class='space'
-              data-workspace={s.id}
+              data-workspace={space().id}
               data-index={index()}
-              data-current={s.id === output().activeWorkspaceId}
+              data-current={space().id === output().activeWorkspaceId}
             >
               <div class='space-header'>
                 <button
                   class='space-handle'
-                  onPointerDown={(e) => drag(e, owner.signal, (_, to) => spaces.reorder(s.id, to))}
-                  onClick={() => select(s.id)}
+                  onPointerDown={(e) =>
+                    drag(e, owner.signal, (_, to) => spaces().reorder(space().id, to))
+                  }
+                  onClick={() => select(space().id)}
                 >
                   <GripVertical size={15} />
                   {desktopNumber(index())}
                 </button>
-                <Show when={!s.windowIds.length && output().workspaces.length > 1}>
+                <Show when={!space().windowIds.length && output().workspaces.length > 1}>
                   <button
                     aria-label={'Remove ' + desktopNumber(index())}
-                    onClick={() => spaces.remove(s.id)}
+                    onClick={() => spaces().remove(space().id)}
                   >
                     <X size={15} />
                   </button>
@@ -156,9 +158,9 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
               <button
                 class='space-preview'
                 aria-label={'Open ' + desktopNumber(index())}
-                onClick={() => select(s.id)}
+                onClick={() => select(space().id)}
               >
-                <For each={s.windowIds}>
+                <For each={space().windowIds}>
                   {(id) => (
                     <Show when={!windowById(id).minimized}>
                       <span
@@ -176,13 +178,13 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
                 </For>
               </button>
               <div class='space-clients'>
-                <For each={s.windowIds} fallback={<span>Empty desktop</span>}>
+                <For each={space().windowIds} fallback={<span>Empty desktop</span>}>
                   {(id) => (
                     <button
                       class='space-handle'
                       title={windowById(id).label}
                       onClick={() => focus(id)}
-                      onPointerDown={(e) => drag(e, owner.signal, (to) => spaces.move(id, to))}
+                      onPointerDown={(e) => drag(e, owner.signal, (to) => spaces().move(id, to))}
                     >
                       {name(id)}
                     </button>

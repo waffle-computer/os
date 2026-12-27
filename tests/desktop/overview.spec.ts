@@ -1,5 +1,22 @@
 import { expect, test } from '@playwright/test'
 
+test('workspace controls keep focus when another desktop is added or removed', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'All workspaces' }).click()
+  const overview = page.getByRole('dialog', { name: 'Workspaces' })
+  const desktop = overview.getByRole('button', { name: 'Open Desktop 1' })
+  await desktop.focus()
+
+  // Activate the other controls without moving focus to them.
+  await overview.getByRole('button', { name: 'New workspace' }).dispatchEvent('click')
+  const remove = overview.getByRole('button', { name: 'Remove Desktop 4' })
+  await expect(remove).toBeVisible()
+  await expect(desktop).toBeFocused()
+  await remove.dispatchEvent('click')
+  await expect(remove).toHaveCount(0)
+  await expect(desktop).toBeFocused()
+})
+
 function delayRelease() {
   // Leave the browser's native click in place while pointerup waits a frame.
   window.addEventListener(
