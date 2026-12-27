@@ -418,6 +418,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         },
         controlChanged: () => this.#binding?.keys?.syncControl(),
         inputEnabled: this.#enabled,
+        report: (message) => this.#report(message),
       })
     const console = await requiredLoad(PageLoad.Console, open, this.#consoleLoad.signal)
     if (this.#closing) {
@@ -447,7 +448,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       controlChanged: () => this.#binding?.keys?.syncControl(),
       shellChanged: (readiness) => this.#shellChanged(readiness),
       refused: (message) => {
-        screen.notice(message)
+        if (screen instanceof SystemLog) screen.notice(message)
         this.#recovery.notice(message)
       },
       downloadFailed: (advice) => this.#recovery.notice(advice, { untilShell: true }),
@@ -858,7 +859,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         wm: this.#wm.compositorPort,
         wayland,
         inputEnabled: this.#enabled(),
-        onClipboardStatus: (message) => this.#say(message),
+        // Console mode already uses the bar for the action that completes a denied copy.
+        onClipboardStatus: (message) => this.#status.announce(message),
         onClipboardPending: (pending) => this.#ui?.setPendingClipboard(pending),
         onError: (message) => this.#report(message),
         onTextFieldKnown: () => this.#renderKeys(),
@@ -947,18 +949,13 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     return this.#terminals.keyTarget(this.#wm.engine.focusedId)
   }
 
-  /** Errors go to where the system writes, and to the bar while Desktop mode hides that. */
+  /** A local desktop keeps page errors in its log. Every other view needs the bar. */
   #report(message: string): void {
-    if (this.#session?.state.phase === Phase.Following) return this.#recovery.notice(message)
-    this.#screen.notice(message)
-    if (this.options.mode === ShellMode.Desktop && !this.#consoleInFront())
-      this.#recovery.notice(message)
-  }
-
-  #say(message: string): void {
-    const view = this.#visible()
-    if (view) view.notice(message)
-    else this.#report(message)
+    if (this.#session?.state.phase !== Phase.Following && this.#screen instanceof SystemLog) {
+      this.#screen.notice(message)
+      if (this.#consoleInFront()) return
+    }
+    this.#recovery.notice(message)
   }
 
   #restoreDomFocus(id: string): void {

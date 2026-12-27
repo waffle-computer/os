@@ -135,7 +135,7 @@ export interface RecoveryActions {
   startFresh(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>
-  /** Prints an error on the console. */
+  /** Reports an error to the page. */
   report(message: string): void
 }
 

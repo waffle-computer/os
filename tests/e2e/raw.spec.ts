@@ -1,7 +1,9 @@
 import { expect } from '@playwright/test'
-import { cat, command, paste, screen, start } from './console'
+import { INPUT_CAPACITY, INPUT_QUEUE_FULL } from '../../src/session/terminal-io'
+import { NOTICE } from '../../src/ui/recovery'
+import { cat, command, paste, rendered, screen, start } from './console'
 import { raw } from './raw'
-import { test } from './workspace'
+import { confirmBar, test } from './workspace'
 
 for (const key of ['q', 'k']) {
   test(`bash restores PTY echo and SIGINT cleanly after raw ${key === 'q' ? 'exit' : 'SIGKILL'}`, async ({
@@ -50,10 +52,15 @@ test('large paste is delivered intact and overflow rejects the entire block', as
   await raw(page)
   await paste(page, 'p' + 'ab'.repeat(65536))
   await expect.poll(() => screen(page)).toMatch(/intact$/)
-  await paste(page, 'x'.repeat(1024 * 1024 + 1))
-  await expect.poll(() => screen(page)).toContain('Input queue full')
+  await paste(page, 'x'.repeat(INPUT_CAPACITY + 1))
+  const notice = confirmBar(page, NOTICE)
+  await expect(notice).toContainText(INPUT_QUEUE_FULL)
+  await rendered(page)
   await page.keyboard.press('z')
-  await expect.poll(() => screen(page)).toMatch(/intact\s+Input queue full.*\n122$/)
+  // Showing the bar can resize the PTY. Only the guest's SIGWINCH reports may intervene.
+  await expect.poll(() => screen(page)).toMatch(/intact\n(?:size \d+x\d+\n)*122$/)
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await rendered(page)
   await page.keyboard.press('q')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'pwd', '/home/user')

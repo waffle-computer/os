@@ -96,6 +96,8 @@ export interface ConsoleOptions {
   readonly early: () => InputSink | undefined
   readonly mirror: () => ShellSignal | undefined
   readonly controlChanged: (armed: boolean) => void
+  /** Reports a failure to the page, independently of guest output. */
+  readonly report: (message: string) => void
   /** Ends the terminal's downloads. */
   readonly signal?: AbortSignal
 }
@@ -119,8 +121,6 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'early' | 'mirror
   readonly refused: (message: string) => void
   /** A shell could not start because a download failed: tells the user what to do about it. */
   readonly downloadFailed: (advice: string) => void
-  /** Reports an error that belongs to no terminal. */
-  readonly report: (message: string) => void
 }
 
 function isLive(session: Session, bootId: number | undefined): boolean {
@@ -183,7 +183,9 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
       controlChanged: (armed) => {
         if (!signal.aborted && (!armed || inputEnabled())) options.controlChanged(armed)
       },
-      report: (error) => view?.notice(describe(error)),
+      report: (error) => {
+        if (!signal.aborted) options.report(describe(error))
+      },
     })
     view = console
     mount.addEventListener(
@@ -754,7 +756,7 @@ export class Terminals {
           this.#options.controlChanged(armed)
       },
       report: (error) => {
-        if (current()) term.view?.notice(describe(error))
+        if (current()) this.#options.report(describe(error))
       },
     })
     if (!current()) {
@@ -806,7 +808,7 @@ export class Terminals {
       onFailed: (message, startup) => {
         if (!current()) return
         if (startup) this.#refused(term, message, startup.errno, startup.file)
-        else view.notice(message)
+        else this.#options.report(message)
       },
     }
     const port = term.first
@@ -829,7 +831,7 @@ export class Terminals {
     void term.early
       ?.deliver((bytes) => port.io.send(bytes))
       .catch((error: unknown) => {
-        if (current()) view.notice(describe(error))
+        if (current()) this.#options.report(describe(error))
       })
     void port.io.ready.then(() => {
       if (current()) this.checkShell()

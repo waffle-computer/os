@@ -51,7 +51,6 @@ export async function openFakeTerminal(
     ...input,
     mount,
     clear: input.keys.reset,
-    notice() {},
     async write() {},
     release() {},
     show() {},

@@ -6,7 +6,7 @@ import { Phase } from '../../src/session/state'
 import { AssetLoadError } from '../../src/terminal/asset'
 import { defaultParts } from '../../src/ui/defaults'
 import { createShellHost, UPDATE_PROOF_LIMIT_MS } from '../../src/ui/page-host'
-import { Recovery, RecoveryBanner } from '../../src/ui/recovery'
+import { NOTICE, Recovery, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import { Terminals } from '../../src/ui/terminals'
 import { ShellMode } from '../../src/wm'
@@ -195,6 +195,36 @@ test('delayed console overlaps session import and waits before awaitShell and co
       awaitFirstSpy.mockRestore()
     }
   })
+})
+
+test('Console reports page errors in the bar and keeps recovery actions available', async () => {
+  const ctx = startDelayedHost(async ({ session }) => session)
+  const { page, session } = ctx
+  try {
+    ctx.consoleGate.resolve()
+    await ctx.starting
+    const main = page.roots.main as unknown as FakeElement
+    const title = () => main.findFirst((el) => el.className === 'wos-confirm-title')?.textContent
+    session.onOutputError!(new Error('Output failed'))
+    expect(page.banner()).toBe(NOTICE)
+    expect(title()).toBe('Output failed')
+    session.onSaveError!('Could not save.')
+    expect(title()).toBe('Could not save.')
+    page.button()!.click()
+    expect(page.banner()).toBeUndefined()
+
+    Object.assign(session, { state: { phase: Phase.Failed, message: 'Boot failed.' } })
+    session.onChange!(session.state)
+    session.onOutputError!(new Error('Late output'))
+    expect(page.banner()).toBe(RecoveryBanner.Error)
+    expect(title()).toBe('Boot failed.')
+    expect(page.button()?.textContent).toBe('Retry')
+    page.button()!.click()
+    expect(ctx.events.filter((event) => event === 'open')).toHaveLength(2)
+    Object.assign(session, { state: { phase: Phase.Closed } })
+  } finally {
+    await ctx.cleanup()
+  }
 })
 
 test('delayed console observes fast session import failure immediately and defers banner until console opens', async () => {

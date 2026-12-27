@@ -3,7 +3,7 @@ import { RuntimeFileError, RuntimeFileFailure } from '@waffle-os/runtime'
 import type { Session, ShellFailure } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
-import { WasiErrno } from '../../src/session/terminal-io'
+import { INPUT_QUEUE_FULL, WasiErrno } from '../../src/session/terminal-io'
 import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { PreparedTerminal, View } from '../../src/terminal/terminal'
 import {
@@ -32,7 +32,6 @@ const view = (inputEnabled = () => true) => ({
   setInputEnabled: mock((_enabled: boolean, _options?: { keepIdleFocus?: boolean }) => {}),
   inputEnabled,
   type: mock(() => {}),
-  notice: mock(() => {}),
   write: mock(async () => {}),
   release: mock(() => {}),
   show: mock(() => {}),
@@ -163,6 +162,7 @@ function boot({
   let consoleInFront = false
   const refusals: string[] = []
   const downloads: string[] = []
+  const reports: string[] = []
   const focus = (id: string | null) => {
     engine.focusedId = id
     if (id !== null) terminals.focus(id)
@@ -207,7 +207,7 @@ function boot({
     shellChanged: (readiness) => changes.push(readiness),
     refused: (message) => refusals.push(message),
     downloadFailed: (advice) => downloads.push(advice),
-    report: () => {},
+    report: (message) => reports.push(message),
   })
   terminals.awaitFirst()
   terminals.newBoot(BOOT_ID)
@@ -232,6 +232,7 @@ function boot({
     showConsole,
     refusals,
     downloads,
+    reports,
   }
 }
 
@@ -496,6 +497,53 @@ test('Terminal 1 takes what was typed before it, ahead of the rest', async () =>
   expect(requests[0]!.io.sent).toEqual(['echo early\r'])
 })
 
+test('a promptless window reports refused typing without printing or starting the shell', async () => {
+  const { terminals, requests, reports, open } = boot()
+  terminals.first!.refused()
+  await type(terminals.first, 'kept\r')
+  const opening = terminals.openFirst()
+  await settled()
+  const request = requests[0]!
+  await request.open()
+  const terminal = terminals.visible(await opening)!
+  expect(reports).toEqual([INPUT_QUEUE_FULL])
+  expect(request.io.sent).toEqual(['kept\r'])
+  expect(terminal.write).not.toHaveBeenCalled()
+  expect(terminals.shell).toBe(Starting)
+  expect(open).toEqual(['terminal-1'])
+  terminals.dispose()
+})
+
+test('live errors leave guest bytes and window lifetime to the port', async () => {
+  const { terminals, requests, reports, refusals, open } = boot()
+  const opening = terminals.open()
+  await settled()
+  const request = requests[0]!
+  await request.open()
+  const terminal = terminals.visible(await opening)!
+  const port = openTerminal.mock.calls.at(-1)![1]
+  await request.io.settle(Ready)
+  const first = encode('one\r')
+  const next = encode('\ntwo\nthree\r')
+  await request.callbacks.output(first)
+  port.report(new Error('Reply queue full.'))
+  await request.callbacks.output(next)
+  request.callbacks.onFailed?.('Output failed')
+  expect(reports).toEqual(['Reply queue full.', 'Output failed'])
+  expect(refusals).toEqual([])
+  expect(terminal.write).toHaveBeenCalledTimes(2)
+  expect(terminal.write).toHaveBeenNthCalledWith(1, first)
+  expect(terminal.write).toHaveBeenNthCalledWith(2, next)
+  expect(open).toEqual(['terminal-1'])
+  expect(terminals.shell).toBe(Ready)
+  request.callbacks.onExited()
+  port.report(new Error('Late failure'))
+  request.callbacks.onFailed?.('Old output')
+  expect(reports).toHaveLength(2)
+  expect(terminal.dispose).toHaveBeenCalledTimes(1)
+  expect(open).toEqual([])
+})
+
 test('a boot that stops takes its opening windows and their typing with it', async () => {
   const { terminals, requests, open, changes } = boot()
   await type(terminals.first, 'echo stale\r')
@@ -708,12 +756,17 @@ test('console padding belongs to a single open, including failed setup and dispo
     early: () => undefined,
     mirror: () => undefined,
     controlChanged: () => {},
+    report: mock((_message: string) => {}),
   }
   const start = () => openConsole(mount as unknown as HTMLElement, options)
   openTerminal.mockRejectedValueOnce(new Error('Failed to open'))
   await expect(start()).rejects.toThrow('Failed to open')
   expect(mount.listenerCount('mousedown')).toBe(0)
   const console = await start()
+  const port = openTerminal.mock.calls.at(-1)![1]
+  port.report(new Error('Console input failed'))
+  expect(options.report).toHaveBeenCalledWith('Console input failed')
+  expect(console.write).not.toHaveBeenCalled()
   mount.click()
   expect(console.focus).not.toHaveBeenCalled()
   expect(mount.dispatchEvent(new FakeEvent('mousedown'))).toBe(true)
@@ -722,6 +775,8 @@ test('console padding belongs to a single open, including failed setup and dispo
   mount.click()
   expect(console.focus).toHaveBeenCalledTimes(1)
   console.dispose()
+  port.report(new Error('Late failure'))
+  expect(options.report).toHaveBeenCalledTimes(1)
   mount.click()
   expect(console.focus).toHaveBeenCalledTimes(1)
   expect(mount.listenerCount('mousedown')).toBe(0)
@@ -897,6 +952,7 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
       return early && ((bytes) => early.write(bytes))
     },
     controlChanged: () => {},
+    report: () => {},
   })
   const terminals: TerminalsType = new Terminals({
     console: primary,

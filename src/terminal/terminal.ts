@@ -55,10 +55,6 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
       input.keys.reset()
       terminal.reset()
     },
-    notice(text: string) {
-      terminal.write(`\r\n${text}\r\n`)
-      picture.refreshText()
-    },
     async write(bytes: Uint8Array) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)

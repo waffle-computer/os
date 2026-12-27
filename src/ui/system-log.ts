@@ -3,8 +3,6 @@ import type { ResolvedTerminalAppearance, TerminalStyles } from '../terminal/app
 /** Where the system writes: Console mode's terminal, or the text on Desktop mode's stage. */
 export interface SystemScreen {
   write(bytes: Uint8Array): void | Promise<void>
-  /** A line from the page itself. */
-  notice(text: string): void
   clear(): void
   visibleLines(): readonly string[]
   dispose(): void
@@ -88,6 +86,7 @@ export class SystemLog implements SystemScreen {
     this.#append(this.#plain.read(bytes))
   }
 
+  /** A line from the page itself, outside the guest's terminal. */
   notice(text: string): void {
     const { data } = this.#text
     const start = data && !data.endsWith(NEWLINE) ? NEWLINE : ''

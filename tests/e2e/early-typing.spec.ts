@@ -310,7 +310,10 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
       await expect(desktopNotice(page)).toHaveText(STARTING)
     }
     await enter(page, `echo held >>${LOG}`)
+    await paste(page, 'x'.repeat(MIB + 1))
+    await expect(confirmBar(page, NOTICE)).toContainText(INPUT_QUEUE_FULL)
     await expect(status(page)).toHaveText(STARTING)
+    expect(await screen(page)).not.toContain(INPUT_QUEUE_FULL)
     expect(await screen(page)).not.toContain('held')
     expect(await logged(page)).toEqual([])
 
@@ -653,14 +656,15 @@ test('control characters in a paste before there is a terminal are text, not key
   await expect.poll(() => logged(page)).toEqual(['first', 'a b c d', 'e f g h'])
 })
 
-test('Terminal 1 says that a block pasted before it was refused', async ({ page }) => {
+test('the bar reports a refused early paste outside Terminal 1', async ({ page }) => {
   const wasm = await openWithoutTerminal(page)
   await paste(page, 'x'.repeat(MIB + 1))
   await enter(page, `echo kept >>${LOG}`)
   wasm.release()
   await ready(page)
   await expect.poll(() => logged(page)).toEqual(['kept'])
-  expect(await screen(page)).toContain(INPUT_QUEUE_FULL)
+  await expect(confirmBar(page, NOTICE)).toContainText(INPUT_QUEUE_FULL)
+  expect(await screen(page)).not.toContain(INPUT_QUEUE_FULL)
 })
 
 test('a character typed with AltGraph before there is a terminal arrives as typed', async ({
