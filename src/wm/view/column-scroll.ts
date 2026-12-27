@@ -91,6 +91,13 @@ export class ColumnScroll {
     return true
   }
 
+  /** The browser can take the press for a vertical pan inside the client. Only a strip
+   * scroll should replace the destination that the press interrupted. */
+  release(left: number, panned: boolean): void {
+    if (!panned) return this.go(left)
+    if (this.#output) this.#defer(true)
+  }
+
   /** Returns whether a gesture left the strip between columns. */
   #cancel(): boolean {
     const pending = this.gesturing
@@ -138,9 +145,9 @@ export class ColumnScroll {
 
   #moved(): void {
     if (this.#pan) return
+    this.#cancel()
     if (this.#target !== null) {
       // The browser is still carrying a focus change. A slow frame is not a release.
-      this.#cancel()
       if (this.#near(this.#target)) this.#target = null
       return
     }
@@ -160,12 +167,12 @@ export class ColumnScroll {
     this.#actions.layoutApplied()
   }
 
-  #defer(): void {
+  #defer(keepFocus = false): void {
     if (this.#timer !== null) this.#clock.clearTimer(this.#timer)
-    this.#timer = this.#clock.setTimer(() => this.#settle(), QUIET_MS)
+    this.#timer = this.#clock.setTimer(() => this.#settle(keepFocus), QUIET_MS)
   }
 
-  #settle(): void {
+  #settle(keepFocus = false): void {
     const pan = this.#pan
     const pending = this.#cancel()
     const output = this.#output
@@ -179,8 +186,10 @@ export class ColumnScroll {
     }
     const left = pan?.intended ?? this.#layer.scrollLeft
     const advance = pan !== null && Math.abs(left - target) >= STROKE_PX
-    const id = columnAtScroll(output, frame.windows, left, advance)
-    if (this.#target === null && id !== output.activeId && this.#actions.focus(id)) return
+    if (!keepFocus && this.#target === null) {
+      const id = columnAtScroll(output, frame.windows, left, advance)
+      if (id !== output.activeId && this.#actions.focus(id)) return
+    }
     if (this.#near(target)) return
     this.go(target, this.#target !== null)
     this.#actions.layoutApplied()

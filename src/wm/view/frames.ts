@@ -606,7 +606,7 @@ export class FrameView {
     const owed = this.#stripPressed && this.#scrollOwed
     this.#freeStrip()
     if (!owed) return
-    if (!panned) this.#scroll.go(this.#output?.scrollLeft ?? 0)
+    this.#scroll.release(this.#output?.scrollLeft ?? 0, panned)
     this.#actions.layoutApplied()
   }
 

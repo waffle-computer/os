@@ -175,6 +175,32 @@ test('pressing a moving title freezes the strip at the grip and resumes on relea
   expectColumn(h, 'b')
 })
 
+test.each([false, true])(
+  'the browser takes a touch mid-snap and pans the desktop = %o',
+  (sideways) => {
+    const h = open()
+    const writes = manualSlides(h)
+    Object.assign(layer(h), { onscrollend: null })
+    wheel(client(h), { deltaX: 90 })
+    settle(h)
+    scroll(h, 150)
+    const app = client(h)
+    const touch = { pointerType: 'touch', clientX: 600, clientY: 120 }
+    app.dispatchEvent(new FakeEvent('pointerdown', { ...touch, buttons: 1 }))
+    app.dispatchEvent(new FakeEvent('pointercancel', touch))
+    if (sideways) scroll(h, 900)
+    settle(h)
+    if (sideways) {
+      expect(layer(h).scrollLeft).toBe(900)
+      end(h)
+    }
+    expect(writes.at(-1)).toBe(output(h).scrollLeft!)
+    scroll(h, writes.at(-1)!)
+    end(h)
+    expectColumn(h, sideways ? 'c' : 'b')
+  },
+)
+
 test('uneven widths, safe insets and minimized windows use the same targets as keyboard focus', () => {
   const h = open({ ...DEFAULT_VIEWPORT, width: 1321, safeLeft: 30, safeRight: 80 })
   run(
