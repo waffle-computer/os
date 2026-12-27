@@ -4,6 +4,7 @@ import { decode, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
 
 export { Kind }
 export const HOME_PATH = '~'
+export const MANUAL_REFRESH = 'Live updates are unavailable. Refresh to see changes.'
 const PREFIX = HOME_PATH + '/'
 const VISIBLE = 'visible'
 const CLOSED = 'closed'
@@ -108,8 +109,7 @@ function watchHome(fs: HomeFilesystem, home: string, signal: AbortSignal) {
     const close = () => handle.close()
     signal.addEventListener('abort', close, { once: true })
     await handle.closed.finally(() => signal.removeEventListener('abort', close))
-    if (!signal.aborted)
-      throw new Error('Live updates stopped. Refresh to see changes.', { cause: failure })
+    if (!signal.aborted) throw new Error(MANUAL_REFRESH, { cause: failure })
   }
 }
 

@@ -164,6 +164,11 @@ export function FilesApp(props: FilesProps) {
         <Places model={model()} state={state()} />
         <div class='wf-directory'>
           <Toolbar model={model()} state={state()} searching={searching()} toggle={toggle} />
+          <Show when={state().watchWarning}>
+            <div class='wf-error' role='status'>
+              {state().watchWarning}
+            </div>
+          </Show>
           <Show when={state().error && !edit()}>
             <div class='wf-error' role='alert'>
               {state().error}

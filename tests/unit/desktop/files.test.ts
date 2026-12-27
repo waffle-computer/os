@@ -166,6 +166,7 @@ test('watches changes by other clients and invalidates command results', async (
   await root.unlink('home/user/Projects/note')
   await removed
   await model.dispose()
+  expect(model.state.watchWarning).toBeUndefined()
 })
 
 test('one open search follows guest writes, renames and deletions outside the current folder', async () => {
@@ -195,6 +196,45 @@ test('one open search follows guest writes, renames and deletions outside the cu
   stop()
 })
 
+test('a watch that fails before the first listing keeps its guidance through navigation and edits', async () => {
+  const { model } = await fixture(undefined, () => {
+    throw new Error('Could not start watch')
+  })
+  expect(model.state.entries[0]?.name).toBe('Projects')
+  expect(model.state.watchWarning).toContain('Refresh')
+  expect(model.state.error).toBeUndefined()
+  await model.open('~/Projects')
+  await model.back()
+  await model.forward()
+  expect(model.state.path).toBe('~/Projects')
+  expect(model.state.watchWarning).toContain('Refresh')
+  expect(await model.create('src', Kind.Directory)).toBe(false)
+  expect(model.state.error).toContain('already in use')
+  model.clearError()
+  expect(model.state.error).toBeUndefined()
+  expect(await model.create('readme', Kind.File)).toBe(true)
+  expect(model.state.watchWarning).toContain('Refresh')
+})
+
+test('reopening Files without a watch refreshes the preview and keeps manual refresh visible', async () => {
+  const { model, root, port } = await fixture()
+  await port.create('~', 'note', Kind.File, 'one')
+  await model.open('~/note')
+  expect(model.state.preview?.text).toBe('one')
+  await port.create('~', 'replacement', Kind.File, 'two')
+  await root.rename('home/user/replacement', 'home/user/note')
+  await model.open('~/missing')
+  expect(model.state.error).toBeTruthy()
+  // The desktop reloads the same model before mounting the new Files view.
+  model.reload()
+  const warnings: (string | undefined)[] = []
+  const stop = model.subscribe((state) => warnings.push(state.watchWarning))
+  await until(model, (state) => state.preview?.text === 'two')
+  stop()
+  expect(warnings.every((warning) => warning?.includes('Refresh'))).toBe(true)
+  expect(model.state.error).toBeUndefined()
+})
+
 test('an overflow rereads Home and a stopped watch leaves search and refresh usable', async () => {
   const closed = Promise.withResolvers<void>()
   let watcher: FilesystemWatchOptions | undefined
@@ -210,11 +250,16 @@ test('an overflow rereads Home and a stopped watch leaves search and refresh usa
   watcher!.onBatch!({ kind: 'overflow', events: [] })
   await inbox
   expect(await model.search()).toHaveLength(3)
-  const stopped = until(model, (state) => Boolean(state.error))
+  expect(model.state.watchWarning).toBeUndefined()
+  await model.open('~/missing')
+  const error = model.state.error
+  expect(error).toContain('no longer exists')
+  const stopped = until(model, (state) => Boolean(state.watchWarning))
   watcher!.onError!(new Error('watch stopped'))
   closed.resolve()
   await stopped
-  expect(model.state.error).toContain('Refresh')
+  expect(model.state.error).toBe(error)
+  expect(model.state.watchWarning).toContain('Refresh')
   await root.mkdir('home/user/Incoming')
   expect(await model.search()).toHaveLength(4)
   model.setFilter('inc')
@@ -223,6 +268,7 @@ test('an overflow rereads Home and a stopped watch leaves search and refresh usa
   await shown
   expect(model.state.filter).toBe('inc')
   expect(model.state.error).toBeUndefined()
+  expect(model.state.watchWarning).toContain('Refresh')
 })
 
 test('retiring a port closes its watch and ignores late notifications', async () => {

@@ -4,6 +4,7 @@ import {
   fileError,
   HOME_PATH,
   Kind,
+  MANUAL_REFRESH,
 } from '../../session/home/files'
 import { homeTree, Sort, View, visible } from './list'
 
@@ -23,6 +24,7 @@ export interface FilesState {
   readonly canBack: boolean
   readonly canForward: boolean
   readonly saving: boolean
+  readonly watchWarning?: string
   readonly error?: string
 }
 
@@ -59,15 +61,16 @@ export class FilesModel {
     private readonly port: DesktopFiles,
     private readonly start: string,
   ) {
-    this.watching = port
-      .watch?.(() => this.changed())
-      .catch((error: unknown) => {
-        this.update({ error: fileError(error) })
-      })
-      .finally(() => {
-        this.watching = undefined
-        this.invalidateSearch()
-      })
+    const watch = port.watch?.bind(port)
+    if (!watch) {
+      this.update({ watchWarning: MANUAL_REFRESH })
+      return
+    }
+    // The session resolves a revoked watch and rejects an unexpected stop.
+    this.watching = Promise.try(watch, () => this.changed()).then(
+      () => this.watchEnded(),
+      () => this.watchEnded(MANUAL_REFRESH),
+    )
   }
 
   static async create(port: DesktopFiles, start: string = HOME_PATH) {
@@ -224,6 +227,13 @@ export class FilesModel {
     this.scan = undefined
     this.index = undefined
     for (const refresh of this.searches) refresh()
+  }
+
+  private watchEnded(watchWarning?: string) {
+    this.watching = undefined
+    if (this.disposed) return
+    this.invalidateSearch()
+    if (watchWarning) this.update({ watchWarning })
   }
 
   private changed() {
