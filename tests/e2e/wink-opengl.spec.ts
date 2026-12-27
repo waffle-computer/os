@@ -13,7 +13,6 @@ import {
 } from './console'
 import {
   canvasDigest,
-  clickUncovered,
   expectNoWaylandLeaks,
   FIRST_TERMINAL,
   focusWindow,
@@ -22,10 +21,22 @@ import {
   loadDesktopModule,
   openDesktop,
   openTerminalWindow,
+  setLayout,
   type CanvasDigest,
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
+import {
+  canvasSelectorOf,
+  closeWaylandByTitle,
+  expectAnimatedAdvance,
+  focusByChord,
+  FRAME_POLL_TIMEOUT_MS,
+  MIN_NON_BLACK_PIXELS,
+  waitNonBlankDigest,
+  waylandWindow,
+  windowIdOf,
+} from './wayland-window'
 import { current, test, withPersistentContext, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
@@ -37,7 +48,6 @@ const ENV_WESTON_SHM = 'WESTON_SIMPLE_SHM_WASM'
 
 const PROMPT_PATTERN = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
-const MIN_NON_BLACK_PIXELS = 100
 const MAX_CLIENT_BYTES = 64 * 1024 * 1024
 const WEBGPU_UNAVAILABLE_DIAGNOSTIC =
   /(?:wink:\s*adapter request failed:\s*(?:No adapter available|GPU connection (?:unavailable|closed))|wink_init failed:\s*no WebGPU adapter or device|(?:missing|no)\s+waffle_webgpu_manager_v1\s+global|waffle_webgpu_manager_v1\s+(?:global\s+)?(?:missing|unavailable|not advertised))/i
@@ -64,7 +74,6 @@ const RETINA_VIEWPORT = { width: 1440, height: 900 } as const
 const RETINA_SCALE_FACTOR = 2
 const RETINA_STUDIO_VIEWPORT_PX = { width: 640, height: 480 } as const
 const RETINA_STUDIO_MONITOR_PX = { width: 480, height: 480 } as const
-const FRAME_POLL_TIMEOUT_MS = 60_000
 const OUTPUT_POLL_TIMEOUT_MS = 60_000
 
 type Desktop = Awaited<ReturnType<typeof loadDesktopModule>>
@@ -139,39 +148,6 @@ async function launchStudioWindows(page: Page): Promise<void> {
   })
 }
 
-function waylandWindow(page: Page, title: string) {
-  return page.locator('.wayland-window', {
-    has: page.locator('.wayland-title', { hasText: title }),
-  })
-}
-
-async function windowIdOf(page: Page, title: string): Promise<string> {
-  const id = await waylandWindow(page, title).getAttribute('data-window-id')
-  expect(id).toBeTruthy()
-  return id!
-}
-
-async function canvasSelectorOf(page: Page, title: string): Promise<string> {
-  const id = await windowIdOf(page, title)
-  return `.wayland-window[data-window-id="${id}"] .wayland-canvas`
-}
-
-async function waitNonBlankDigest(page: Page, canvasSelector: string): Promise<CanvasDigest> {
-  let latest: CanvasDigest = { width: 0, height: 0, nonBlack: 0, hash: 0 }
-  await expect
-    .poll(
-      async () => {
-        const digest = await canvasDigest(page, canvasSelector)
-        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
-        latest = digest
-        return true
-      },
-      { timeout: FRAME_POLL_TIMEOUT_MS },
-    )
-    .toBe(true)
-  return latest
-}
-
 async function waitNonBlankHash(page: Page, canvasSelector: string): Promise<number> {
   return (await waitNonBlankDigest(page, canvasSelector)).hash
 }
@@ -219,39 +195,6 @@ async function waitStableDifferentHash(
   return latest
 }
 
-async function expectAnimatedAdvance(page: Page, canvasSelector: string): Promise<number> {
-  let baseline = await waitNonBlankDigest(page, canvasSelector)
-  let after = baseline.hash
-  await expect
-    .poll(
-      async () => {
-        const digest = await canvasDigest(page, canvasSelector)
-        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
-        if (digest.width !== baseline.width || digest.height !== baseline.height) {
-          baseline = digest
-          return false
-        }
-        if (digest.hash === baseline.hash) return false
-        after = digest.hash
-        return true
-      },
-      { timeout: FRAME_POLL_TIMEOUT_MS },
-    )
-    .toBe(true)
-  return after
-}
-
-async function focusByChord(page: Page, desktop: Desktop, targetId: string): Promise<void> {
-  const snapshot = await desktop.evaluate((d) => d.desktopSnapshot())
-  if (snapshot.focusedId === targetId) return
-  for (let i = 0; i < snapshot.windowIds.length; i++) {
-    await page.keyboard.press('Alt+Shift+L')
-    const current = await desktop.evaluate((d) => d.desktopSnapshot().focusedId)
-    if (current === targetId) return
-  }
-  throw new Error(`Could not focus window ${targetId} via Alt+Shift+L`)
-}
-
 async function waitTerminalContains(
   page: Page,
   desktop: Desktop,
@@ -265,22 +208,6 @@ async function waitTerminalContains(
 async function waitTerminalPrompt(page: Page, desktop: Desktop, terminalId: string): Promise<void> {
   await focusByChord(page, desktop, terminalId)
   await expect.poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS }).toMatch(PROMPT_PATTERN)
-}
-
-async function closeWaylandByTitle(page: Page, title: string, desktop?: Desktop): Promise<void> {
-  const id = await windowIdOf(page, title)
-  if (desktop) await focusByChord(page, desktop, id)
-  await clickUncovered(page, `.wayland-window[data-window-id="${id}"] .wayland-close`)
-  await expect(waylandWindow(page, title)).toHaveCount(0, { timeout: FRAME_POLL_TIMEOUT_MS })
-}
-
-async function switchDesktopLayout(
-  page: Page,
-  desktop: Desktop,
-  mode: LayoutModeValue,
-): Promise<void> {
-  await desktop.evaluate((d, nextMode) => d.setLayoutMode(nextMode), mode)
-  await expect(page.locator(`.wos-wm-${mode}`)).toBeVisible()
 }
 
 function setCanvasTokensInPage(sels: readonly string[]): void {
@@ -375,7 +302,7 @@ async function verifyLayoutPass(
   marker: string,
   shmAnimated: boolean,
 ): Promise<void> {
-  await switchDesktopLayout(page, desktop, mode)
+  await setLayout(page, desktop, mode)
   await expectAnimatedAdvance(page, canvases.win1)
   await expectAnimatedAdvance(page, canvases.win2)
   await waitNonBlankDigest(page, canvases.gears)
@@ -426,7 +353,7 @@ async function exerciseLayoutSwaps(
   )
   await waitResizedNonBlankDigest(page, canvases.gears, gearsScrolling)
 
-  await switchDesktopLayout(page, desktop, LayoutMode.Scrolling)
+  await setLayout(page, desktop, LayoutMode.Scrolling)
   await waitStableDifferentHash(page, canvases.gears, gearsScrolling)
 
   await verifyLayoutPass(
@@ -648,7 +575,7 @@ async function verifyRetinaStudio(page: Page, desktop: Desktop): Promise<void> {
   await expectAnimatedAdvance(page, win1Canvas)
   await expectAnimatedAdvance(page, win2Canvas)
   for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
-    await switchDesktopLayout(page, desktop, mode)
+    await setLayout(page, desktop, mode)
     await expectAnimatedAdvance(page, win1Canvas)
     await expectAnimatedAdvance(page, win2Canvas)
   }
@@ -674,11 +601,11 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
   })
   const gearsCanvas = await canvasSelectorOf(page, WindowTitle.WinkGears)
   const initial = await waitNonBlankDigest(page, gearsCanvas)
-  await switchDesktopLayout(page, desktop, LayoutMode.Scrolling)
+  await setLayout(page, desktop, LayoutMode.Scrolling)
   const scrolling = await waitResizedNonBlankDigest(page, gearsCanvas, initial)
-  await switchDesktopLayout(page, desktop, LayoutMode.Tiling)
+  await setLayout(page, desktop, LayoutMode.Tiling)
   await waitResizedNonBlankDigest(page, gearsCanvas, scrolling)
-  await switchDesktopLayout(page, desktop, LayoutMode.Floating)
+  await setLayout(page, desktop, LayoutMode.Floating)
   await waitNonBlankDigest(page, gearsCanvas)
 
   await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
@@ -702,7 +629,7 @@ async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SCENE_PICK_OK obj1=101 obj2=202 bg=0')
   await markCanvasTokens(page, [sceneCanvas])
   for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
-    await switchDesktopLayout(page, desktop, mode)
+    await setLayout(page, desktop, mode)
     await waitNonBlankDigest(page, sceneCanvas)
   }
   expect(await readCanvasTokens(page, [sceneCanvas])).toEqual(['canvas-0'])

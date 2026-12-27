@@ -65,7 +65,9 @@ export async function setLayout(
 ): Promise<void> {
   await desktop.evaluate((d, mode) => d.setLayoutMode(mode), layout)
   // The frame that has the new layout also has every window in its new place.
-  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', layout)
+  const layer = page.locator('.wos-wm')
+  await expect(layer).toHaveAttribute('data-wm-mode', layout)
+  await expect(layer).toBeVisible()
 }
 
 const ASSETS_DIR = 'dist/assets'
@@ -169,7 +171,7 @@ export async function canvasDigest(page: Page, selector: string): Promise<Canvas
  * Clicks the first uncovered point of `selector`. Floating windows overlap, so a fixed point can
  * land on another window, and a cascaded window may show only a corner.
  */
-export async function clickUncovered(page: Page, selector: string) {
+async function clickUncovered(page: Page, selector: string) {
   const point = await uncoveredPoint(page, selector)
   if (!point) throw new Error(`${selector} is fully covered`)
   await page.mouse.click(point.x, point.y)
@@ -215,7 +217,7 @@ export async function focusWindow(
     (await page.locator(frame).getAttribute('data-window-kind')) === WindowKind.Terminal
   const body = terminal ? await uncoveredPoint(page, `${frame} .wos-win-body`) : null
   if (body) await page.mouse.click(body.x, body.y)
-  else await clickUncovered(page, `${frame} .wos-win-title`)
+  else await clickUncovered(page, `${frame} .wos-win-bar`)
   await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(id)
 }
 
