@@ -16,7 +16,8 @@
     "desktop:build": "vite build --config desktop.config.ts",
     "desktop:dev": "vite --config desktop.config.ts",
     "desktop:serve": "bun scripts/desktop-server.ts",
-    "desktop:e2e": "playwright test --config desktop.playwright.config.ts"
+    "desktop:e2e": "playwright test --config desktop.playwright.config.ts",
+    "desktop:smoke": "DESKTOP_DEV=1 bun run desktop:e2e --project=chromium"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",

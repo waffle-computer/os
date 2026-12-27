@@ -5,9 +5,11 @@ const host = '127.0.0.1'
 const port = process.env.DESKTOP_PREVIEW_PORT ?? String(await getPort({ host }))
 process.env.DESKTOP_PREVIEW_PORT = port
 const baseURL = process.env.DESKTOP_URL ?? 'http://' + host + ':' + port
+const development = process.env.DESKTOP_DEV === '1'
 
 export default defineConfig({
   testDir: 'tests/desktop',
+  testMatch: development ? '**/*.dev.ts' : '**/*.spec.ts',
   timeout: 60000,
   expect: { timeout: 15000 },
   workers: 1,
@@ -19,7 +21,9 @@ export default defineConfig({
   webServer: process.env.DESKTOP_URL
     ? undefined
     : {
-        command: 'bun run desktop:serve',
+        command: development
+          ? `bun run desktop:dev --host ${host} --port ${port} --strictPort`
+          : 'bun run desktop:serve',
         env: { PORT: port, HOST: host },
         url: baseURL,
         reuseExistingServer: false,
