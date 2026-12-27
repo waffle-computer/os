@@ -31,7 +31,7 @@ main.waffle-desktop.desktop-surface {
   & .wos-terminal-mount {
     background: transparent;
     letter-spacing: normal;
-    padding: 8px;
+    padding: 0;
   }
 
   & .desktop-layer {

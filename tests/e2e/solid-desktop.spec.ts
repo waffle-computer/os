@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { InterfaceName, XdgToplevelRequest } from '../../src/compositor'
 import { LayoutMode, ShellMode } from '../../src/wm'
 import { encodeWaylandReq } from '../wayland-helpers'
@@ -17,6 +17,18 @@ function task(page: Page, name: string) {
   return page
     .getByRole('navigation', { name: 'Taskbar' })
     .getByRole('button', { name, exact: true })
+}
+
+async function expectTerminalFit(frame: Locator) {
+  // The body excludes the frame strokes. Ghostty reserves its own scrollbar and fits whole cells.
+  const { available, surface } = await frame.locator('.wos-win-body').evaluate((body) => {
+    const terminal = body.querySelector('.ghostty-webgpu')!
+    return {
+      available: [body.clientWidth, body.clientHeight],
+      surface: [terminal.clientWidth, terminal.clientHeight],
+    }
+  })
+  expect(surface).toEqual(available)
 }
 
 async function boot(page: Page) {
@@ -90,6 +102,7 @@ test('a new terminal is blank until the guest supplies bytes and lock preserves 
   page,
 }) => {
   const desktop = await boot(page)
+  await expectTerminalFit(windowFrame(page, FIRST_TERMINAL))
   const first = await shellPid(page)
   const requests = await queueTerminals(page)
   await task(page, 'Terminal').click({ modifiers: ['Shift'] })
@@ -100,6 +113,7 @@ test('a new terminal is blank until the guest supplies bytes and lock preserves 
   expect(await screen(page)).toBe('')
   await requests.open(0)
   await ready(page)
+  await expectTerminalFit(second)
   const pid = await shellPid(page)
   expect(pid).not.toBe(first)
 
