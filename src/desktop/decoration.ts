@@ -51,14 +51,11 @@ function titleBar(wm: Windows): FrameBuilder {
   }
 }
 
-export function desktopParts(wm: Windows, root: HTMLElement, animate: () => boolean): WmParts {
+export function desktopParts(wm: Windows, root: HTMLElement) {
   return {
-    animate,
+    animate: () => root.dataset.motion !== 'false',
     frame: titleBar(wm),
     picker: defaultPicker,
     dragHint: defaultDragHint,
-    inputRoots: [root],
-    pageKeys: true,
-    footer: { height: () => 0, picture: () => null, cover: () => {} },
-  }
+  } satisfies Pick<WmParts, 'animate' | 'frame' | 'picker' | 'dragHint'>
 }

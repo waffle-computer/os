@@ -1,9 +1,9 @@
 import { createSignal, type Accessor } from 'solid-js'
-import { LayerKind, OVERVIEW_LAYER, type WmParts } from '../wm'
-import { App, Panel, type DesktopServices, type PanelName, type Windows } from './contracts'
+import { LayerKind, OVERVIEW_LAYER, type LayerEntry } from '../wm'
+import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
-import { desktopParts } from './decoration'
+import { onRelease } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
 import { fileItems, menuItems } from './menu-items'
 import type { Preferences } from './preferences'
@@ -17,7 +17,7 @@ const desktopPanels = Object.values(Panel)
 type SimplePanel = Exclude<PanelName, typeof Panel.Context>
 export class Desktop {
   #context?: Context
-  readonly services: DesktopServices
+  readonly services: DesktopHost
   readonly wm: Windows
   readonly spaces: Workspaces
   readonly clients: Clients
@@ -29,62 +29,44 @@ export class Desktop {
   readonly #layer: HTMLElement
   readonly #notice = createSignal('')
   readonly #items = createSignal<readonly Command[]>([])
+  readonly #suspended = new Set<HTMLElement>()
+  #owned?: LayerEntry
   #returnTo?: HTMLElement
   #timer?: number
   #request = 0
 
   constructor(
-    surface: HTMLElement,
+    root: HTMLElement,
     stage: HTMLElement,
     layer: HTMLElement,
-    services: DesktopServices,
+    wm: Windows,
+    services: DesktopHost,
     signal: AbortSignal,
   ) {
+    signal.throwIfAborted()
     this.signal = signal
-    this.doc = surface.ownerDocument
+    this.doc = root.ownerDocument
     this.stage = stage
     this.services = services
-    this.#surface = surface
+    this.wm = wm
+    this.#surface = root
     this.#layer = layer
-    const root = surface.parentElement!
     const [prefs, setPrefs] = createSignal(services.settings.snapshot())
     this.prefs = prefs
-    const unbind = services.settings.bind(root, services.setTerminalAppearance)
-    const release = services.settings.follow(setPrefs)
-    const titleHeight = Number.parseInt(getComputedStyle(root).getPropertyValue('--title-h'), 10)
-    const wm = services.attach(
-      stage,
-      {
-        focus: (id, explicit) => {
-          if (this.#context && !explicit) return
-          const active = this.doc.activeElement
-          if (explicit || active === this.doc.body || surface.contains(active))
-            this.clients?.focus(id)
-        },
-        close: (id) => this.clients.close(id),
-        overview: () => this.overview(),
-        newTerminal: () => this.clients.open(App.Terminal, true),
-        dismissed: (id) => {
-          if (desktopPanels.some((p) => p === id)) this.#restore()
-        },
-      },
-      signal,
-      titleHeight,
-    )
-    this.wm = wm
+    onRelease(signal, services.settings.bind(root, services.setTerminalAppearance))
+    onRelease(signal, services.settings.follow(setPrefs))
     const spaces = new Workspaces(wm, signal)
     this.spaces = spaces
     this.clients = new Clients({
       wm,
       spaces,
       services,
-      prefs,
+      signal,
       root,
-      commands: () => this.show(Panel.Commands),
       lock: () => this.show(Panel.Lock),
     })
-    const parts: WmParts = desktopParts(wm, root, () => services.settings.snapshot().motion)
-    wm.present(parts, signal)
+    onRelease(signal, () => this.clients.dispose())
+    onRelease(signal, () => this.#retire())
     wm.views.registerLayerElement(Panel.Context, layer, signal)
     bindDesktopKeys(
       this.doc.body,
@@ -104,18 +86,22 @@ export class Desktop {
       const layout = frame.outputs.get(spaces.current().id)!.layout
       services.settings.observeLayout(layout)
     }, signal)
-    signal.addEventListener(
-      'abort',
-      () => {
-        this.#request++
-        window.clearTimeout(this.#timer)
-        wm.views.setExclusiveInput(null)
-        this.clients.dispose()
-        unbind()
-        release()
-      },
-      { once: true },
-    )
+  }
+
+  #retire() {
+    window.clearTimeout(this.#timer)
+    const layer = this.#owned
+    this.#restore(false)
+    if (!layer) return
+    this.wm.engine.afterRun(() => {
+      if (this.wm.engine.layers.includes(layer)) this.wm.closeLayer(layer.id)
+    })
+  }
+
+  layerDismissed(id: string) {
+    if (this.#owned?.id !== id) return false
+    this.#restore()
+    return true
   }
 
   appearance() {
@@ -151,7 +137,7 @@ export class Desktop {
   show(name: SimplePanel): void
   show(name: typeof Panel.Context, context: Context): void
   show(name: PanelName, context?: Context) {
-    if (this.activePanel() === Panel.Lock) return
+    if (this.signal.aborted || this.activePanel() === Panel.Lock) return
     const original = this.#returnTo
     this.dismiss(false)
     if (this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
@@ -160,9 +146,8 @@ export class Desktop {
     this.#context = context
     if (context) this.#returnTo = this.#focusOrigin() ?? original
     if (lock) this.wm.views.setExclusiveInput(this.#layer)
-    this.#surface.inert = !context
     this.#layer.hidden = false
-    this.wm.openLayer({
+    this.#owned = {
       kind: LayerKind.Launcher,
       id: name,
       parentId: null,
@@ -170,8 +155,11 @@ export class Desktop {
       holdsFocus: true,
       dismissOnEscape: !lock,
       dismissOnOutside: Boolean(context),
-    })
+    }
+    this.wm.openLayer(this.#owned)
     this.wm.engine.frame.flush()
+    if (this.signal.aborted) return
+    if (!context) this.#suspend()
     this.#layer.focus({ preventScroll: true })
   }
   #focusOrigin() {
@@ -181,6 +169,20 @@ export class Desktop {
     const id = this.wm.engine.focusedId
     if (id && this.wm.views.mountOf(id) === active) return
     return active
+  }
+
+  // The page stage must remain a direct child of main. Leave the overlay and prior inert nodes alone.
+  #suspend() {
+    for (const node of this.#surface.children) {
+      if (
+        node === this.#layer ||
+        !(node instanceof this.doc.defaultView!.HTMLElement) ||
+        node.inert
+      )
+        continue
+      this.#suspended.add(node)
+      node.inert = true
+    }
   }
   #search() {
     const target = this.wm.engine.focusedId
@@ -202,23 +204,25 @@ export class Desktop {
     this.#context = undefined
     this.#request++
     this.#layer.hidden = true
-    this.#surface.inert = false
-    this.wm.views.setExclusiveInput(null)
+    for (const node of this.#suspended) node.inert = false
+    this.#suspended.clear()
+    if (this.#owned?.id === Panel.Lock) this.wm.views.setExclusiveInput(null)
+    this.#owned = undefined
     if (!restoreFocus || !ownsFocus || !this.doc.hasFocus()) return
     const id = this.wm.engine.focusedId
     const owner = previous?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
     if (previous && this.#surface.contains(previous) && (!owner || owner === id))
       previous.focus({ preventScroll: true })
-    if (this.#ownsFocus()) this.clients.focus(id)
+    if (this.#ownsFocus()) this.services.restoreFocus()
   }
   #ownsFocus() {
     const active = this.doc.activeElement
     return active === this.doc.body || this.#layer.contains(active)
   }
   dismiss(restoreFocus = true) {
-    const panel = this.activePanel()
-    if (!panel) return
-    this.wm.closeLayer(panel)
+    const panel = this.#owned
+    if (!panel || !this.wm.engine.layers.includes(panel)) return
+    this.wm.closeLayer(panel.id)
     this.wm.engine.frame.flush()
     this.#restore(restoreFocus)
   }
@@ -230,9 +234,10 @@ export class Desktop {
     this.dismiss(false)
     if (this.signal.aborted || this.activePanel()) return
     choice.run()
-    if (!this.activePanel() && this.#ownsFocus()) this.clients.focus(this.wm.engine.focusedId)
+    if (!this.activePanel() && this.#ownsFocus()) this.services.restoreFocus()
   }
   notice(text: string) {
+    if (this.signal.aborted) return
     window.clearTimeout(this.#timer)
     this.#notice[1](text)
     this.#timer = window.setTimeout(() => this.#notice[1](''), NOTICE_MS)

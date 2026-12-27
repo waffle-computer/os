@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import {
   PanelsTopLeft,
   LayoutDashboard,
@@ -7,9 +7,11 @@ import {
   LockKeyhole,
   Palette,
   Layers,
+  ClipboardCopy,
+  Shrink,
 } from '@lucide/solid'
-import { LayoutMode } from '../wm'
-import { App, Panel, pinned, type AppName } from './contracts'
+import { LayoutMode, WmShortcut } from '../wm'
+import { App, matchesApp, Panel, pinned, type AppName } from './contracts'
 import { desktopNumber, layoutTitles } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
@@ -39,6 +41,10 @@ function Clock({ desktop: d }: { desktop: Desktop }) {
 export function TopBar({ desktop: d }: { desktop: Desktop }) {
   const output = () => d.spaces.output()
   const compact = () => d.spaces.compact()
+  const fullScreen = () => {
+    const { windows, focusedId } = d.spaces.frame()
+    return focusedId && windows.get(focusedId)?.fullscreen ? focusedId : undefined
+  }
   const Diagram = () => {
     const Icon = diagrams[output().layout]
     return <Icon size={16} />
@@ -74,6 +80,26 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
       </div>
       <Clock desktop={d} />
       <div class='bar-group flex min-w-0 items-center'>
+        <Show when={d.services.system?.clipboardPending()}>
+          <button
+            aria-label='Copy to clipboard'
+            title='Copy to clipboard'
+            onClick={() => d.services.system?.confirmClipboard()}
+          >
+            <ClipboardCopy size={17} />
+          </button>
+        </Show>
+        <Show when={fullScreen()} keyed>
+          {(id) => (
+            <button
+              aria-label='Exit full screen'
+              title='Exit full screen'
+              onClick={() => d.wm.views.executeCommand(d.doc, WmShortcut.ToggleFullscreen, id)}
+            >
+              <Shrink size={17} />
+            </button>
+          )}
+        </Show>
         <Show when={!compact()}>
           <button
             aria-label='Window layout'
@@ -98,7 +124,11 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
 
 function Task({ desktop: d, app }: { desktop: Desktop; app: AppName }) {
   const frame = () => d.spaces.frame()
-  const running = () => Array.from(frame().windows.values()).filter((w) => w.appId === app)
+  const running = createMemo(() =>
+    Array.from(d.spaces.output().liveWindowIds, (id) => frame().windows.get(id)!).filter((w) =>
+      matchesApp(w, app),
+    ),
+  )
   const active = () => running().some((w) => w.id === frame().focusedId)
   return (
     <button
@@ -135,7 +165,9 @@ export function Taskbar({ desktop: d }: { desktop: Desktop }) {
         </span>
       </button>
       <div class='tasks'>
-        <For each={pinned}>{(app) => <Task desktop={d} app={app} />}</For>
+        <For each={pinned.filter((app) => d.clients.available(app))}>
+          {(app) => <Task desktop={d} app={app} />}
+        </For>
       </div>
       <Show when={d.spaces.phone()}>
         <button class='bar-end' aria-label='App overview' onClick={() => d.overview()}>

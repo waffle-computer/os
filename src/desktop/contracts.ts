@@ -1,6 +1,6 @@
 import type { Component } from 'solid-js'
 import type { ShellWm, TerminalAppearance } from '../ui'
-import type { LayoutModeValue } from '../wm'
+import { WindowKind, type LayoutModeValue, type WindowView } from '../wm'
 import type { FilesModel } from './files'
 import type { Settings, Preferences } from './preferences'
 
@@ -12,6 +12,13 @@ export const App = {
 } as const
 export type AppName = (typeof App)[keyof typeof App]
 export const pinned = Object.values(App)
+export const TITLE_HEIGHT = 36
+
+/** A guest chooses its own app id. Only the window kind identifies a shell. */
+export function matchesApp(window: Pick<WindowView, 'kind' | 'appId'>, app: AppName) {
+  if (app === App.Terminal) return window.kind === WindowKind.Terminal
+  return window.kind === WindowKind.App && window.appId === app
+}
 
 export const Panel = {
   Context: 'context-menu',
@@ -28,7 +35,6 @@ export type Windows = Pick<
   | 'engine'
   | 'views'
   | 'keys'
-  | 'present'
   | 'removeWindow'
   | 'toggleOverview'
   | 'setLayout'
@@ -36,6 +42,24 @@ export type Windows = Pick<
   | 'closeLayer'
   | 'isOpen'
 >
+
+/** What the controls may do on an already presented output. */
+export interface DesktopHost {
+  readonly settings: Settings
+  files(): FilesModel | undefined
+  canOpenTerminal(): boolean
+  newTerminal(): void
+  openEditor?(): void
+  progress?(): string
+  restoreFocus(): void
+  setTerminalAppearance?(appearance: TerminalAppearance): void
+  readonly system?: {
+    clipboardPending(): boolean
+    confirmClipboard(): void
+    reboot(): void
+    powerOff(): void
+  }
+}
 
 export interface WindowEvents {
   close(id: string): void
@@ -55,7 +79,7 @@ export interface ClientProps {
   lock(): void
 }
 
-/** Only a document host supplies clients, resources and the manager. */
+/** An isolated document supplies its own output and client components. */
 export interface DesktopServices {
   readonly files: FilesModel
   readonly settings: Settings
@@ -66,6 +90,6 @@ export interface DesktopServices {
     events: WindowEvents,
     lifetime: AbortSignal,
     titleHeight: number,
-  ): Windows
+  ): Windows & Pick<ShellWm, 'present'>
   setTerminalAppearance?(appearance: TerminalAppearance): void
 }

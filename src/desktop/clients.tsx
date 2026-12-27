@@ -1,37 +1,67 @@
-import { createSignal, type Accessor } from 'solid-js'
-import { render } from '@solidjs/web'
+import { createSignal } from 'solid-js'
+import { render, type JSX } from '@solidjs/web'
 import { LayoutConst, WindowKind, WindowStateKey, WmCommandKind as Op } from '../wm'
-import { App, type AppName, type DesktopServices, type Windows } from './contracts'
+import {
+  App,
+  matchesApp,
+  TITLE_HEIGHT,
+  type AppName,
+  type DesktopHost,
+  type Windows,
+} from './contracts'
 import { FilesApp } from './files'
 import { SettingsApp, SettingsPage, type SettingsPageValue } from './settings'
 import { shortcuts } from './keys'
-import type { Preferences } from './preferences'
 import type { Workspaces } from './actions'
 
 interface ClientMount {
   readonly root: HTMLElement
   readonly dispose: () => void
+  readonly focus?: (root: HTMLElement) => void
 }
 
 interface Options {
   readonly wm: Windows
   readonly spaces: Workspaces
-  readonly services: DesktopServices
-  readonly prefs: Accessor<Preferences>
-  readonly commands: () => void
+  readonly services: DesktopHost
+  readonly signal: AbortSignal
   readonly lock: () => void
   readonly root: HTMLElement
 }
 
-const terminalField = '[data-terminal-input]'
+// A retiring presentation can still have a close queued when its replacement mounts.
+let nextClient = 0
+
+function initialSize({ root, spaces }: Options, app: AppName) {
+  const size = root.ownerDocument.defaultView!.getComputedStyle(root)
+  const dimension = (axis: string) =>
+    Number.parseFloat(size.getPropertyValue('--' + app.toLowerCase() + '-' + axis))
+  const { viewport } = spaces.current()
+  const margin = 2 * LayoutConst.DesktopPaddingPx
+  return {
+    width: Math.min(dimension('width'), Math.max(1, viewport.width - margin)),
+    height: Math.min(dimension('height'), Math.max(1, viewport.height - margin - TITLE_HEIGHT)),
+  }
+}
+
+/** Own only local app roots. Guest mounts belong to the page through every view change. */
 export class Clients {
   readonly #mounts = new Map<string, ClientMount>()
   readonly #options: Options
   readonly #page = createSignal<SettingsPageValue>(SettingsPage.Appearance, { equals: false })
-  #serial = 0
 
   constructor(options: Options) {
     this.#options = options
+  }
+
+  available(app: AppName) {
+    const { services, spaces } = this.#options
+    if (app === App.Files) return Boolean(services.files())
+    if (app === App.Editor) return Boolean(services.openEditor)
+    if (app !== App.Terminal || services.canOpenTerminal()) return true
+    // A follower can still switch to a shared terminal.
+    const { windows } = spaces.frame()
+    return spaces.output().liveWindowIds.some((id) => windows.get(id)?.kind === WindowKind.Terminal)
   }
 
   openSettings(page: SettingsPageValue) {
@@ -40,10 +70,12 @@ export class Clients {
   }
 
   task(app: AppName, newWindow = false) {
-    const { wm, spaces } = this.#options
+    const { wm, spaces, signal } = this.#options
+    if (signal.aborted) return
     const { windows, focusedId } = wm.engine.frame.get()
-    const local = Array.from(windows.values()).filter(
-      (w) => w.workspaceId === spaces.current().activeWorkspaceId && w.appId === app,
+    const output = spaces.current()
+    const local = Array.from(output.liveWindowIds, (id) => windows.get(id)!).filter(
+      (w) => w.workspaceId === output.activeWorkspaceId && matchesApp(w, app),
     )
     const chosen = local[0]
     if (!chosen || newWindow) {
@@ -57,94 +89,88 @@ export class Clients {
     const index = local.findIndex((w) => w.id === focusedId)
     spaces.focus(local[(index + 1) % local.length]!.id)
   }
+
   open(app: AppName, additional = false) {
-    const { wm, spaces } = this.#options
+    const { wm, spaces, services, signal } = this.#options
+    if (signal.aborted) return
     const mounted = wm.engine.frame.get().windows
-    const existing = Array.from(mounted.values()).find(
-      (w) =>
-        w.appId === app &&
-        (app !== App.Terminal || w.workspaceId === spaces.current().activeWorkspaceId),
-    )
-    if (existing && !additional) {
-      spaces.focus(existing.id)
-      return
-    }
-    this.#mount(app)
+    const output = spaces.current()
+    const newTerminal = app === App.Terminal && services.canOpenTerminal()
+    const existing = output.liveWindowIds.find((id) => {
+      const window = mounted.get(id)!
+      return (
+        matchesApp(window, app) && (!newTerminal || window.workspaceId === output.activeWorkspaceId)
+      )
+    })
+    if (existing && !(additional && newTerminal)) return spaces.focus(existing)
+    if (newTerminal) return services.newTerminal()
+    if (app === App.Editor) return services.openEditor?.()
+    if (app === App.Settings) return this.#settings()
+    if (app !== App.Files) return
+    const model = services.files()
+    if (model) this.mount(app, () => <FilesApp model={model} />)
   }
-  #mount(app: AppName) {
-    const { spaces, wm, root: host } = this.#options
-    const doc = host.ownerDocument
-    const id = 'client-' + ++this.#serial
-    const root = doc.createElement('div')
+
+  #settings() {
+    const { services, wm, lock, spaces } = this.#options
+    this.mount(App.Settings, () => (
+      <SettingsApp
+        model={services.settings}
+        page={this.#page[0]()}
+        lock={lock}
+        shortcuts={shortcuts(wm.keys, services.canOpenTerminal())}
+        phone={spaces.phone()}
+        layout={(mode) => wm.setLayout(mode)}
+      />
+    ))
+  }
+
+  mount(app: AppName, content: (id: string) => JSX.Element, focus?: ClientMount['focus']) {
+    const { spaces, wm, root: host, signal } = this.#options
+    if (signal.aborted) return
+    const id = 'client-' + ++nextClient
+    const root = host.ownerDocument.createElement('div')
     root.className = 'desktop-client'
     root.tabIndex = -1
     root.setAttribute('aria-label', app)
-    const dispose = render(() => this.#content(app, id), root)
-    this.#mounts.set(id, { root, dispose })
-    wm.views.registerMount(id, root)
-    const windowKind = app === App.Terminal ? WindowKind.Terminal : WindowKind.App
-    const size = doc.defaultView!.getComputedStyle(host)
-    const dimension = (axis: string) =>
-      Number.parseFloat(size.getPropertyValue('--' + app.toLowerCase() + '-' + axis))
-    const { viewport } = spaces.current()
-    const margin = 2 * LayoutConst.DesktopPaddingPx
-    const titleHeight = Number.parseFloat(size.getPropertyValue('--title-h'))
-    const committed = {
-      width: Math.min(dimension('width'), Math.max(1, viewport.width - margin)),
-      height: Math.min(dimension('height'), Math.max(1, viewport.height - margin - titleHeight)),
+    const committed = initialSize(this.#options, app)
+    const dispose = render(() => content(id), root)
+    if (signal.aborted) return dispose()
+    this.#mounts.set(id, { root, dispose, focus })
+    try {
+      wm.views.registerMount(id, root)
+      const windowKind = app === App.Terminal ? WindowKind.Terminal : WindowKind.App
+      spaces.run({ kind: Op.AddWindow, id, appId: app, windowKind, title: app, committed })
+    } catch (error) {
+      this.closeRequested(id)
+      throw error
     }
-    const title = app === App.Terminal ? 'Terminal · ~/Projects/waffle-os' : app
-    spaces.run({ kind: Op.AddWindow, id, appId: app, windowKind, title, committed })
-    this.focus(id)
   }
-  #content(app: AppName, id: string) {
-    const { services, wm, lock, spaces, prefs, commands } = this.#options
-    if (app === App.Files) return <FilesApp model={services.files} />
-    if (app === App.Settings)
-      return (
-        <SettingsApp
-          model={services.settings}
-          page={this.#page[0]()}
-          lock={lock}
-          shortcuts={shortcuts(wm.keys)}
-          phone={spaces.phone()}
-          layout={(mode) => wm.setLayout(mode)}
-        />
-      )
-    const View = app === App.Terminal ? services.Terminal : services.Editor
-    return (
-      <View
-        preferences={prefs()}
-        layout={spaces.output().layout}
-        phone={spaces.phone()}
-        open={(name) => this.open(name)}
-        commands={commands}
-        lock={lock}
-        close={() => this.close(id)}
-      />
-    )
-  }
+
   focus(id: string | null) {
-    const { root: host, wm } = this.#options
-    if (!id) return
-    const root = this.#mounts.get(id)?.root
-    if (!root || root.contains(host.ownerDocument.activeElement) || wm.engine.focusedId !== id)
-      return
-    const input = root.querySelector<HTMLElement>(terminalField)
-    if (input && this.#options.spaces.phone()) return
-    ;(input ?? root).focus({ preventScroll: true })
+    const { root: host, wm, signal } = this.#options
+    if (!id || signal.aborted || wm.engine.focusedId !== id) return
+    const client = this.#mounts.get(id)
+    if (!client || client.root.contains(host.ownerDocument.activeElement)) return
+    if (client.focus) return client.focus(client.root)
+    client.root.focus({ preventScroll: true })
   }
-  close(id: string) {
+
+  closeRequested(id: string) {
     const { wm } = this.#options
+    const client = this.#mounts.get(id)
+    if (!client) return
+    this.#mounts.delete(id)
     wm.engine.afterRun(() => {
-      const client = this.#mounts.get(id)
-      if (!client) return
-      this.#mounts.delete(id)
-      wm.removeWindow(id, client.root)
-      client.dispose()
+      try {
+        wm.removeWindow(id, client.root)
+      } finally {
+        client.dispose()
+      }
     })
   }
+
   dispose() {
-    for (const id of this.#mounts.keys()) this.close(id)
+    for (const id of this.#mounts.keys()) this.closeRequested(id)
   }
 }

@@ -5,6 +5,8 @@ import {
   Keyboard,
   LockKeyhole,
   PanelsTopLeft,
+  Power,
+  RotateCw,
   Search,
   Settings,
   SquareTerminal,
@@ -133,6 +135,10 @@ function LayoutMenu({ desktop: d }: { desktop: Desktop }) {
   )
 }
 function SystemMenu({ desktop: d }: { desktop: Desktop }) {
+  function run(action: () => void) {
+    d.dismiss()
+    if (!d.signal.aborted && d.services.canOpenTerminal()) action()
+  }
   return (
     <section class='desktop-menu system-menu' aria-label='Waffle OS menu'>
       <h3>Waffle OS</h3>
@@ -140,15 +146,12 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         <Search size={16} />
         Command bar<kbd>{d.shortcut}</kbd>
       </button>
-      <button
-        onClick={() => {
-          d.dismiss()
-          d.clients.open(App.Terminal, true)
-        }}
-      >
-        <SquareTerminal size={16} />
-        New terminal
-      </button>
+      <Show when={d.services.canOpenTerminal()}>
+        <button onClick={() => run(() => d.clients.open(App.Terminal, true))}>
+          <SquareTerminal size={16} />
+          New terminal
+        </button>
+      </Show>
       <button onClick={() => d.show(Panel.Workspaces)}>
         <PanelsTopLeft size={16} />
         Workspaces
@@ -167,6 +170,21 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         <LockKeyhole size={16} />
         Lock screen
       </button>
+      <Show when={d.services.canOpenTerminal() && d.services.system} keyed>
+        {(system) => (
+          <>
+            <hr />
+            <button onClick={() => run(system.reboot)}>
+              <RotateCw size={16} />
+              Reboot
+            </button>
+            <button onClick={() => run(system.powerOff)}>
+              <Power size={16} />
+              Power off
+            </button>
+          </>
+        )}
+      </Show>
     </section>
   )
 }
@@ -185,7 +203,7 @@ export function Panels({ desktop: d }: { desktop: Desktop }) {
           onDismiss={() => d.dismiss()}
           onPick={(item) => {
             d.dismiss()
-            item.run()
+            if (!d.signal.aborted && !d.activePanel()) item.run()
           }}
         />
       </Match>

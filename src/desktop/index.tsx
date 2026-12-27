@@ -1,81 +1,91 @@
-import { render } from '@solidjs/web'
-import { App, Panel, type DesktopServices } from './contracts'
-import { TopBar, Taskbar } from './bars'
-import { Panels } from './panels'
-import { openContext } from './context-menu'
-import { Desktop } from './shell'
+import type { Component } from 'solid-js'
+import { WmCommandKind } from '../wm'
+import { App, Panel, TITLE_HEIGHT, type ClientProps, type DesktopServices } from './contracts'
+import { desktopParts } from './decoration'
+import type { Desktop } from './shell'
 import '../wm/wm.css'
 import '../wm/defaults.css'
-import './styles.css'
+import { mountControls } from './mount'
 
 export type { DesktopServices, ClientProps, WindowEvents } from './contracts'
 
-const SECONDARY_BUTTON = 2
-
-function Controls({ desktop: d }: { desktop: Desktop }) {
-  return (
-    <>
-      <TopBar desktop={d} />
-      <Taskbar desktop={d} />
-      <div class='desktop-notice' role='status' hidden={!d.message()}>
-        {d.message()}
-      </div>
-    </>
+function openComponent(
+  d: Desktop,
+  app: typeof App.Terminal | typeof App.Editor,
+  View: Component<ClientProps>,
+) {
+  const focus = (root: HTMLElement) => {
+    const input = root.querySelector<HTMLElement>('[data-terminal-input]')
+    if (input && d.spaces.phone()) return
+    ;(input ?? root).focus({ preventScroll: true })
+  }
+  d.clients.mount(
+    app,
+    (id) => (
+      <View
+        preferences={d.prefs()}
+        layout={d.spaces.output().layout}
+        phone={d.spaces.phone()}
+        open={(name) => d.clients.open(name)}
+        commands={() => d.show(Panel.Commands)}
+        lock={() => d.show(Panel.Lock)}
+        close={() => d.spaces.run({ kind: WmCommandKind.Close, id })}
+      />
+    ),
+    focus,
   )
 }
 
-/** Attach to an empty, sized host. The caller owns the filesystem and settings lifetimes. */
+/** An isolated document owns its stage, manager and clients. PageHost supplies its own. */
 export function mountDesktop(root: HTMLElement, services: DesktopServices) {
   const controller = new AbortController()
   const { signal } = controller
   const doc = root.ownerDocument
   const surface = doc.createElement('div')
   const stage = doc.createElement('main')
-  const bars = doc.createElement('div')
-  const layer = doc.createElement('div')
   root.classList.add('waffle-desktop')
   surface.className = 'desktop-surface'
   stage.className = 'desktop-stage'
   stage.setAttribute('aria-label', 'Workspace')
-  bars.className = 'desktop-controls'
-  layer.className = 'desktop-layer'
-  layer.tabIndex = -1
-  layer.hidden = true
-  surface.append(stage, bars)
-  root.append(surface, layer)
+  surface.append(stage)
+  root.append(surface)
   try {
-    const d = new Desktop(surface, stage, layer, services, signal)
-    // Keep the original input until contextmenu takes focus. A secondary mouse press would
-    // otherwise focus the taskbar button or blur a field before we can remember it.
-    surface.addEventListener(
-      'mousedown',
-      (event) => {
-        if (event.button !== SECONDARY_BUTTON) return
-        if (event.target === stage || bars.contains(event.target as Node)) event.preventDefault()
+    let d: Desktop
+    const wm = services.attach(
+      stage,
+      {
+        focus: (id, explicit) => {
+          if (!d || (d.context && !explicit)) return
+          const active = doc.activeElement
+          if (explicit || active === doc.body || surface.contains(active)) d.clients.focus(id)
+        },
+        close: (id) => d.clients.closeRequested(id),
+        overview: () => d.overview(),
+        newTerminal: () => d.clients.open(App.Terminal, true),
+        dismissed: (id) => d.layerDismissed(id),
       },
-      { signal },
+      signal,
+      TITLE_HEIGHT,
     )
-    // Client and task handlers have first refusal when the event bubbles out of their roots.
-    surface.addEventListener('contextmenu', (event) => openContext(d, event), { signal })
-    const controls = render(() => <Controls desktop={d} />, bars)
-    signal.addEventListener('abort', controls, { once: true })
-    const panels = render(() => <Panels desktop={d} />, layer)
-    signal.addEventListener('abort', panels, { once: true })
-    layer.addEventListener(
-      'contextmenu',
-      (event) => {
-        const panel = d.activePanel()
-        if (panel === Panel.Context || panel === Panel.Lock) event.preventDefault()
+    wm.present(
+      {
+        ...desktopParts(wm, root),
+        inputRoots: [root],
+        pageKeys: true,
+        footer: { height: () => 0, picture: () => null, cover: () => {} },
       },
-      { signal },
+      signal,
     )
-    layer.addEventListener(
-      'click',
-      (event) => {
-        if (event.target === layer && d.activePanel() !== Panel.Lock) d.dismiss()
-      },
-      { signal },
-    )
+    const host = {
+      settings: services.settings,
+      setTerminalAppearance: services.setTerminalAppearance,
+      files: () => services.files,
+      canOpenTerminal: () => wm.views.newTerminalAvailable,
+      newTerminal: () => openComponent(d, App.Terminal, services.Terminal),
+      openEditor: () => openComponent(d, App.Editor, services.Editor),
+      restoreFocus: () => d.clients.focus(wm.engine.focusedId),
+    }
+    d = mountControls(root, stage, wm, host, signal)
     d.clients.open(App.Terminal)
   } catch (error) {
     dispose()
@@ -85,7 +95,6 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
     if (signal.aborted) return
     controller.abort()
     surface.remove()
-    layer.remove()
     root.classList.remove('waffle-desktop')
   }
   return dispose

@@ -117,8 +117,14 @@ function shortcutRow(keys: HostedKeys, [title, ...ids]: GuideEntry) {
 }
 
 /** Show common modifiers once, keeping the complete hosted labels for screen readers. */
-export function shortcuts(keys: HostedKeys) {
+export function shortcuts(keys: HostedKeys, canOpenTerminal = true) {
   return groups
-    .map(({ name, rows }) => ({ name, rows: rows.flatMap((row) => shortcutRow(keys, row)) }))
+    .map(({ name, rows }) => ({
+      name,
+      rows: rows.flatMap((row) => {
+        if (row[1] === WmShortcut.NewTerminal && !canOpenTerminal) return []
+        return shortcutRow(keys, row)
+      }),
+    }))
     .filter((group) => group.rows.length > 0)
 }

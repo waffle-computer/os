@@ -19,6 +19,7 @@ export const layoutTitles = {
 export const layouts = [LayoutMode.Floating, LayoutMode.Tiling, LayoutMode.Scrolling]
 const output = MAIN_OUTPUT
 const firstSpaces = 3
+const initialized = new WeakSet<Windows['engine']>()
 export const desktopNumber = (index: number) => 'Desktop ' + (index + 1)
 
 export class Workspaces {
@@ -48,6 +49,7 @@ export class Workspaces {
     this.#wm.engine.frame.flush()
   }
   initialize(layout: LayoutModeValue) {
+    if (initialized.has(this.#wm.engine)) return
     const { activeWorkspaceId, workspaces } = this.current()
     this.#wm.setLayout(layout)
     if (workspaces.length === 1) {
@@ -55,6 +57,7 @@ export class Workspaces {
       this.select(activeWorkspaceId)
     }
     this.#wm.engine.frame.flush()
+    initialized.add(this.#wm.engine)
   }
   add() {
     let workspaceId: string

@@ -78,3 +78,15 @@ test('only bound actions appear and alternatives with different modifiers keep e
     abort.abort()
   }
 })
+
+test('a shared terminal has no shortcut for requesting a new shell on the leader', () => {
+  const { doc, views, abort } = createViews()
+  try {
+    const keys = views.keys(doc as unknown as Document)!
+    const titles = shortcuts(keys, false).flatMap((group) => group.rows.map((row) => row.title))
+    expect(titles).not.toContain('New terminal')
+    expect(titles).toContain('Close window')
+  } finally {
+    abort.abort()
+  }
+})

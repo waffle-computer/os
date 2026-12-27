@@ -11,7 +11,7 @@ import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
-import { ARRANGE_ENTRIES } from '../wm'
+import { ARRANGE_ENTRIES, WmShortcut } from '../wm'
 import { Kind } from '../session/home/files'
 
 function workspaces(d: Desktop, target: string | null) {
@@ -64,12 +64,14 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       wm.views.executeCommand(d.doc, id, windowId)
     },
     lock: () => d.show(Panel.Lock),
-    apps: [App.Files, App.Settings, App.Editor, App.Terminal].map((app) => ({
-      title: app,
-      icon: CommandIcon[app],
-      image: appIcons[app],
-      run: () => clients.open(app),
-    })),
+    apps: [App.Files, App.Settings, App.Editor, App.Terminal]
+      .filter((app) => clients.available(app))
+      .map((app) => ({
+        title: app,
+        icon: CommandIcon[app],
+        image: appIcons[app],
+        run: () => clients.open(app),
+      })),
     settings: Object.values(SettingsPage).map((page) => ({
       title: page,
       run: () => clients.openSettings(page),
@@ -81,23 +83,24 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       run: () => wm.setLayout(layout),
     })),
     workspaces: workspaces(d, target),
-    windows: Array.from(windows.values(), (w) => ({
+    windows: Array.from(output.liveWindowIds, (id) => windows.get(id)!).map((w) => ({
       title: 'Focus ' + w.label,
       run: () => spaces.focus(w.id),
       hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
     })),
     themes: themeItems(d),
   })
-  if (!target) return list
   const unavailable = new Set<string>()
+  if (!d.services.canOpenTerminal()) unavailable.add(WmShortcut.NewTerminal)
   for (const item of ARRANGE_ENTRIES) {
-    if (wm.engine.check(item.command(target))) unavailable.add(item.id)
+    if (target && wm.engine.check(item.command(target))) unavailable.add(item.id)
   }
   return list.filter((item) => !item.command || !unavailable.has(item.command))
 }
 
 export async function fileItems(d: Desktop): Promise<Command[]> {
-  const model = d.services.files
+  const model = d.services.files()
+  if (!model) return []
   const entries = await model.search()
   return fileCommands(
     entries.map((entry) => ({
@@ -106,6 +109,7 @@ export async function fileItems(d: Desktop): Promise<Command[]> {
       keywords: entry.path,
       hint: entry.path,
       run() {
+        if (d.signal.aborted || d.services.files() !== model) return
         d.clients.open(App.Files)
         d.perform(model.open(entry.path))
       },

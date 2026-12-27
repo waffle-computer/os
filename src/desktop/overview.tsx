@@ -105,6 +105,7 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
   const { spaces } = d
   const output = () => spaces.output()
   const windowById = (id: string) => spaces.frame().windows.get(id)!
+  const name = (id: string) => windowById(id).appId || windowById(id).label
   const select = (id: string) => {
     d.dismiss()
     spaces.select(id)
@@ -168,7 +169,7 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
                         )}
                       >
                         <AppWindow size={18} />
-                        {windowById(id).appId}
+                        {name(id)}
                       </span>
                     </Show>
                   )}
@@ -183,7 +184,7 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
                       onClick={() => focus(id)}
                       onPointerDown={(e) => drag(e, owner.signal, (to) => spaces.move(id, to))}
                     >
-                      {windowById(id).appId}
+                      {name(id)}
                     </button>
                   )}
                 </For>
