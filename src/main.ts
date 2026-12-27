@@ -22,6 +22,12 @@ import { ShellMode, type ShellModeValue } from './wm/contract'
 type BootloaderModule = typeof import('./bootloader/bootloader')
 type StartTarget = () => Promise<void>
 
+interface Bootloader {
+  readonly root: HTMLElement
+  /** Keep the document's POST frame while the selector or a panic takes its place. */
+  readonly post: Element | null
+}
+
 interface AutomaticBoot {
   readonly mode: ShellModeValue
   readonly target: AbortController
@@ -36,10 +42,10 @@ const StartupError = {
 } as const
 type StartupError = (typeof StartupError)[keyof typeof StartupError]
 
-function hideBootloader(bootloader: HTMLElement | null): void {
+function hideBootloader(bootloader: Bootloader | null): void {
   if (!bootloader) return
-  bootloader.hidden = true
-  bootloader.replaceChildren()
+  bootloader.root.hidden = true
+  bootloader.root.replaceChildren()
 }
 
 function hidePanic(panic: HTMLElement | null): void {
@@ -93,7 +99,7 @@ async function loadTarget(mode: ShellModeValue, signal?: AbortSignal): Promise<S
 
 async function startHost(
   start: StartTarget,
-  bootloader: HTMLElement | null,
+  bootloader: Bootloader | null,
   panic: HTMLElement | null,
 ): Promise<void> {
   hideBootloader(bootloader)
@@ -105,7 +111,7 @@ async function startHost(
 }
 
 function abortToReload(
-  bootloader: HTMLElement | null,
+  bootloader: Bootloader | null,
   panic: HTMLElement | null,
   detail: string,
 ): void {
@@ -141,7 +147,7 @@ function bindPanicKeys(
 }
 
 function showPanic(
-  bootloader: HTMLElement | null,
+  bootloader: Bootloader | null,
   panic: HTMLElement | null,
   title: StartupError,
   error: unknown,
@@ -195,7 +201,7 @@ function showPanic(
 }
 
 async function handleStartupFailure(
-  bootloader: HTMLElement | null,
+  bootloader: Bootloader | null,
   panic: HTMLElement | null,
   cause: unknown,
   title: StartupError,
@@ -211,19 +217,16 @@ async function handleStartupFailure(
   showPanic(bootloader, panic, title, cause.error, cause)
 }
 
-function showFirmware(bootloader: HTMLElement, mode?: ShellModeValue): void {
-  bootloader.hidden = false
-  bootloader.dataset[BootDataset.State] = mode ? BootState.Post : BootState.Menu
-  delete bootloader.dataset[BootDataset.View]
-  delete bootloader.dataset[BootDataset.Busy]
-  const trigger = bootloader.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
+function showFirmware({ root, post }: Bootloader, mode?: ShellModeValue): void {
+  if (post && post.parentElement !== root) root.replaceChildren(post)
+  root.hidden = false
+  root.dataset[BootDataset.State] = mode ? BootState.Post : BootState.Menu
+  delete root.dataset[BootDataset.View]
+  delete root.dataset[BootDataset.Busy]
+  const trigger = root.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
   if (trigger) trigger.disabled = !mode
-  let note = bootloader.querySelector<HTMLElement>('.boot-note')
-  if (!note) {
-    note = document.createElement('p')
-    note.className = 'boot-note'
-    bootloader.replaceChildren(note)
-  }
+  const note = root.querySelector<HTMLElement>('.boot-note')
+  if (!note) return
   if (!mode) {
     note.textContent = 'Loading firmware menu...'
     return
@@ -235,7 +238,7 @@ async function bootSelectedTarget(
   mode: ShellModeValue,
   context: BootSessionContext,
   mod: BootloaderModule,
-  bootloader: HTMLElement,
+  bootloader: Bootloader,
   panic: HTMLElement | null,
   getHandle: () => BootMenuHandle | undefined,
 ): Promise<void> {
@@ -278,7 +281,7 @@ function interrupt(automatic: AutomaticBoot): void {
 
 /** The same selector handles an interrupted POST, explicit setup and recovery. */
 async function openMenu(
-  bootloader: HTMLElement,
+  bootloader: Bootloader,
   panic: HTMLElement | null,
   automatic?: AutomaticBoot,
 ): Promise<void> {
@@ -287,7 +290,7 @@ async function openMenu(
   const inline = new AbortController()
   if (automatic) {
     bindPhaseAInterrupt(
-      bootloader,
+      bootloader.root,
       () => {
         inline.abort()
         interrupt(automatic)
@@ -317,13 +320,13 @@ async function openMenu(
 
 function mountSelector(
   mod: BootloaderModule,
-  bootloader: HTMLElement,
+  bootloader: Bootloader,
   panic: HTMLElement | null,
   automatic?: AutomaticBoot,
 ): void {
   const defaultMode = automatic?.mode ?? peekShellMode(location.search, () => localStorage)
   const handle: BootMenuHandle = mod.mountBootloader({
-    root: bootloader,
+    root: bootloader.root,
     defaultMode,
     interrupt:
       automatic && !automatic.target.signal.aborted ? () => interrupt(automatic) : undefined,
@@ -361,7 +364,7 @@ function bindPhaseAInterrupt(
   bootloader.addEventListener('click', press, { signal })
 }
 
-async function autoBoot(bootloader: HTMLElement | null, panic: HTMLElement | null): Promise<void> {
+async function autoBoot(bootloader: Bootloader | null, panic: HTMLElement | null): Promise<void> {
   const target = new AbortController()
   const firmware = new AbortController()
   const mode = peekShellMode(location.search, () => localStorage)
@@ -385,12 +388,13 @@ async function autoBoot(bootloader: HTMLElement | null, panic: HTMLElement | nul
 }
 
 function start(): void {
-  const bootloader = document.querySelector<HTMLElement>('#bootloader')
+  const root = document.querySelector<HTMLElement>('#bootloader')
+  const bootloader = root && { root, post: root.querySelector('.boot-frame') }
   const panic = document.querySelector<HTMLElement>('#panic')
   const queryMenu = new URLSearchParams(location.search).get(BOOT_QUERY_PARAM) === BOOT_MENU_VALUE
-  const latched = bootloader?.dataset[BootDataset.Interrupt] === '1'
+  const latched = root?.dataset[BootDataset.Interrupt] === '1'
   if (bootloader && (queryMenu || latched)) {
-    delete bootloader.dataset[BootDataset.Interrupt]
+    delete bootloader.root.dataset[BootDataset.Interrupt]
     void openMenu(bootloader, panic)
     return
   }

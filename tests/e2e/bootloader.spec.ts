@@ -26,6 +26,7 @@ const HANG_CAP = 180_000
 const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
 const TERMINAL_WASM = /\/assets\/ghostty-vt-.*\.wasm$/
 const PRESENTATION = requiredAssets('dist', PageLoad.Presentation)[0]!
+const FIRMWARE = requiredAssets('dist', PageLoad.Bootloader)[0]!
 
 function desktopButton(page: Page) {
   return page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })
@@ -104,13 +105,29 @@ async function desktopOrSessionOnlyGraph(page: Page): Promise<string[]> {
   )
 }
 
+async function expectMenuLoading(page: Page) {
+  const boot = page.locator('#bootloader')
+  await expect(boot).toHaveAttribute('data-boot-state', 'menu')
+  await expect(boot.locator('.boot-note[aria-live="polite"]')).toHaveText(
+    'Loading firmware menu...',
+  )
+  await expect(boot.locator('[data-boot-trigger]')).toBeDisabled()
+}
+
 test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
   page,
 }) => {
   const lazyRequests = trackLazyRequests(page)
   const requestedAssets = trackAssetPaths(page)
 
-  await navigate(page, '/?shell=console&boot=menu')
+  const firmware = await holdAsset(page, '**' + FIRMWARE)
+  try {
+    await navigate(page, '/?shell=console&boot=menu', { waitUntil: 'commit' })
+    await firmware.requested
+    await expectMenuLoading(page)
+  } finally {
+    firmware.release()
+  }
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toBeVisible()
   await expect(bootloader).toHaveAttribute('data-boot-state', 'menu')
@@ -355,6 +372,60 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
   }
   await expect(desktopButton(page)).toBeFocused()
   expect(lazyRequests).toEqual([])
+})
+
+async function interruptRetry(page: Page, touch: boolean) {
+  const firmware = await holdAsset(page, '**' + FIRMWARE)
+  const host = await holdAsset(page, '**/assets/desktop-*.js')
+  const boot = page.locator('#bootloader')
+  const panic = page.locator('#panic')
+  try {
+    await page.route('**' + PRESENTATION, (route) => route.fulfill({ status: 503 }))
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await Promise.all([firmware.requested, host.requested])
+    await expect(panic).toContainText('Could not load the selected interface')
+    await expect(boot).toBeHidden()
+
+    // Retry with the shared host still pending, without the failed Desktop presentation.
+    await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
+    if (touch) await panic.getByRole('button', { name: 'Retry', exact: true }).tap()
+    else await page.keyboard.press('Enter')
+    await expect(panic).toBeHidden()
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    const frame = boot.locator('.boot-frame')
+    await expect(frame).toContainText('FIRMWARE POST')
+    await expect(frame.locator('.boot-title')).toHaveCSS(
+      'background-image',
+      /data:image\/svg\+xml/,
+      {
+        pseudo: 'before',
+      },
+    )
+    await expect(frame.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Console…')
+    const interrupt = frame.locator('[data-boot-trigger]')
+    await expect(interrupt).toBeEnabled()
+    if (touch) await interrupt.tap()
+    else await page.keyboard.press('F2')
+    await expectMenuLoading(page)
+    const response = page.waitForResponse(DESKTOP_MODULE)
+    host.release()
+    await (await response).finished()
+  } finally {
+    host.release()
+    firmware.release()
+  }
+  await expect(consoleButton(page)).toBeFocused()
+  await diagnosticsButton(page).click()
+  await expect(copyReportButton(page)).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(diagnosticsButton(page)).toBeFocused()
+  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+}
+
+test('Enter retries POST and F2 interrupts it while firmware is still loading', async ({
+  page,
+}) => {
+  await interruptRetry(page, false)
 })
 
 test('the POST selection survives a late Desktop import without starting the OS', async ({
@@ -616,6 +687,12 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
 
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a tap retries POST and its touch interrupt works while firmware is still loading', async ({
+    page,
+  }) => {
+    await interruptRetry(page, true)
+  })
 
   test('a tap near the edge of a POST row still opens that target', async ({ page }) => {
     const held = await holdAsset(page, '**' + PRESENTATION)
