@@ -284,6 +284,67 @@ describe('multi-desktop keyboard routing', () => {
     }
   })
 
+  test('a secondary menu owns blank presses and body Escape only on its own desktop', () => {
+    const h = createViews()
+    const side = attachSecondary(h)
+    const menu = side.doc.createElement('div')
+    const button = side.doc.createElement('button')
+    menu.append(button)
+    side.doc.body.append(menu)
+    const press = (target: FakeElement) => target.dispatchEvent(new FakeEvent('pointerdown'))
+    const escape = (target: FakeElement) => trustedKey(target, { key: 'Escape', code: 'Escape' })
+    try {
+      h.views.registerLayerElement(
+        launcher.id,
+        menu as unknown as HTMLElement,
+        side.presentation.signal,
+      )
+      openLauncher(h)
+      press(button)
+      press(h.root)
+      expect(escape(h.doc.body).defaultPrevented).toBe(false)
+      expect(h.engine.layers).toEqual([launcher])
+      press(side.root)
+      expect(h.engine.layers).toHaveLength(0)
+      expect(h.log.dismissed.map(({ reason }) => reason)).toEqual([DismissReason.OutsidePress])
+      openLauncher(h)
+      side.doc.body.focus()
+      expect(escape(side.doc.body).defaultPrevented).toBe(true)
+      expect(h.engine.layers).toHaveLength(0)
+      expect(h.log.dismissed.at(-1)?.reason).toBe(DismissReason.Escape)
+      openLauncher(h)
+      h.views.setExclusiveInput(h.root as unknown as HTMLElement)
+      press(side.root)
+      escape(side.doc.body)
+      expect(h.engine.layers).toEqual([launcher])
+      h.views.setExclusiveInput(null)
+      side.presentation.abort()
+      press(side.root)
+      expect(h.engine.layers).toEqual([launcher])
+    } finally {
+      side.owner.abort()
+      h.abort.abort()
+    }
+  })
+
+  test('a secondary grab leaves outside presses to the compositor alone', () => {
+    const h = createViews()
+    const side = attachSecondary(h)
+    const popup = { ...launcher, kind: LayerKind.PopupChain, id: 'popup', holdsFocus: false }
+    const root = side.doc.createElement('div')
+    side.doc.body.append(root)
+    h.views.registerLayerElement(popup.id, root as unknown as HTMLElement, side.presentation.signal)
+    try {
+      h.engine.run([{ kind: Cmd.OpenLayer, layer: popup }])
+      side.root.dispatchEvent(new FakeEvent('pointerdown'))
+      expect(h.engine.layers).toEqual([popup])
+      expect(h.log.dismissed).toHaveLength(0)
+    } finally {
+      side.owner.abort()
+      h.abort.abort()
+    }
+  })
+
   test('only the view of a terminal here that takes over from its stand-in leaves the launcher open', () => {
     const { h, side, canvas, standIn, field, send } = setupSideTerminal()
     openLauncher(h)

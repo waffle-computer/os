@@ -1,5 +1,6 @@
 import { WmCommandKind, type WmCommand } from '../engine/commands'
-import type { LayerEntry } from '../engine/layers'
+import { LayerKind, type LayerEntry } from '../engine/layers'
+import { MAIN_OUTPUT } from '../engine/model'
 
 export interface LayerSensorEngine {
   readonly layers: readonly LayerEntry[]
@@ -46,15 +47,13 @@ export class LayerElements {
     return inside
   }
 
-  /**
-   * True when `layerId` has no registered DOM elements (headless/default) or at least one element
-   * belonging to `doc`. Excludes layers whose registered elements all live in other documents.
-   */
-  belongsToDocument(layerId: string, doc: Document): boolean {
+  /** A headless layer belongs to Main. A displayed layer follows its registered document. */
+  belongsToDocument(layerId: string, doc: Document, output: string): boolean {
     const elements = this.#elements.get(layerId)
-    if (!elements || elements.size === 0) return true
+    if (!elements) return output === MAIN_OUTPUT
     for (const element of elements) {
-      if (element.ownerDocument === undefined || element.ownerDocument === doc) return true
+      if (element.ownerDocument === doc) return true
+      if (element.ownerDocument === undefined && output === MAIN_OUTPUT) return true
     }
     return false
   }
@@ -81,6 +80,7 @@ export class LayerSensor implements EventListenerObject {
     engine: LayerSensorEngine,
     elements: LayerElements,
     signal: AbortSignal,
+    private readonly output: string = MAIN_OUTPUT,
   ) {
     this.#doc = doc
     this.#engine = engine
@@ -92,7 +92,9 @@ export class LayerSensor implements EventListenerObject {
     const scopeLayerIds: string[] = []
     let anyOutside = false
     for (const layer of this.#engine.layers) {
-      if (!this.#elements.belongsToDocument(layer.id, this.#doc)) continue
+      if (!this.#elements.belongsToDocument(layer.id, this.#doc, this.output)) continue
+      // The compositor already dispatches the outside press for a grabbed secondary popup.
+      if (this.output !== MAIN_OUTPUT && layer.kind === LayerKind.PopupChain) return
       scopeLayerIds.push(layer.id)
       if (layer.dismissOnOutside) anyOutside = true
     }

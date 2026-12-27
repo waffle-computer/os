@@ -2,7 +2,7 @@ import type { BrowserDispatcher, ChordOutcome } from '@shaulavo/hotkeys'
 import { WindowKind, type LayoutModeValue } from '../contract'
 import { WmCommandKind } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
-import { MAIN_OUTPUT, ShellMode, type ShellModeValue } from '../engine/model'
+import { ShellMode, type ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { ExclusiveInput } from './exclusive-input'
 import type { LayerElements } from './layers'
@@ -209,10 +209,7 @@ export class KeyboardRouter implements EventListenerObject {
     if (!owned) return false
     const { engine, output, layers } = this.#options
     const layer = engine.layers.findLast((entry) => entry.dismissOnEscape)
-    if (!layer) return false
-    // A secondary shortcut may only dismiss the layer its target belongs to.
-    if (output !== MAIN_OUTPUT && !layers.contains(layer.id, event.target as Node | null))
-      return false
+    if (!layer || !layers.belongsToDocument(layer.id, this.#doc, output)) return false
     this.#consume(event)
     engine.run([{ kind: WmCommandKind.LayerEscape }])
     return true

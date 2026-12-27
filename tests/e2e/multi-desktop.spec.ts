@@ -142,6 +142,29 @@ async function checkInput(main: Page, owner: Page, pid: string, count: number) {
   )
 }
 
+test('a secondary wallpaper menu dismisses on a blank press and on Escape after blur', async ({
+  page,
+}) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  await second.bringToFront()
+  const stage = second.locator('#desktop-stage')
+  const show = () => stage.click({ button: 'right', position: { x: 12, y: 12 } })
+  const menu = second.getByRole('menu', { name: 'Desktop', exact: true })
+  await show()
+  await expect(menu).toBeVisible()
+  const { width, height } = (await stage.boundingBox())!
+  await stage.click({ position: { x: width - 12, y: height - 12 } })
+  await expect(menu).toBeHidden()
+  await show()
+  await expect(menu.getByRole('menuitem').first()).toBeFocused()
+  await menu.getByRole('menuitem').first().blur()
+  expect(await second.evaluate(() => document.activeElement === document.body)).toBe(true)
+  await second.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await second.close()
+})
+
 test('only user activation opens a desktop, and the host lock covers its terminal', async ({
   page,
 }) => {

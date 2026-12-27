@@ -526,8 +526,7 @@ export class WmViews {
     const { engine, clock } = this.#options
     const exclusive = this.#exclusive
     exclusive.bind(doc, signal)
-    if (outputId === MAIN_OUTPUT)
-      new LayerSensor(doc, backgroundLayers(engine, exclusive), this.layerElements, signal)
+    new LayerSensor(doc, backgroundLayers(engine, exclusive), this.layerElements, signal, outputId)
     const timers = this.#options.timers ?? windowTimers(doc)
     const windows = this.#pointerWindows(view, signal)
     const pointer = new PointerSensor(doc, { engine, windows, clock, timers, exclusive }, signal)

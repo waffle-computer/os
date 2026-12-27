@@ -32,6 +32,7 @@ export class Desktop {
   readonly #items = createSignal<readonly Command[]>([])
   readonly #suspended = new Set<HTMLElement>()
   #owned?: LayerEntry & { id: PanelName }
+  #registration?: AbortController
   #returnTo?: HTMLElement
   #timer?: number
   #stopSearch?: () => void
@@ -84,7 +85,6 @@ export class Desktop {
     })
     onRelease(signal, () => this.clients.dispose())
     onRelease(signal, () => this.#retire())
-    for (const id of desktopPanels) wm.views.registerLayerElement(id, layer, signal)
     if (!spaces.primary) {
       wm.engine.frame.subscribe(() => {
         const locked = wm.isOpen(Panel.Lock)
@@ -179,6 +179,13 @@ export class Desktop {
       dismissOnEscape: !lock,
       dismissOnOutside: !lock,
     }
+    // All documents share layer IDs. Only the document displaying this panel owns its input.
+    this.#registration = new AbortController()
+    this.wm.views.registerLayerElement(
+      name,
+      this.#layer,
+      AbortSignal.any([this.signal, this.#registration.signal]),
+    )
     this.wm.openLayer(this.#owned)
     this.wm.engine.frame.flush()
     if (this.signal.aborted) return
@@ -243,6 +250,8 @@ export class Desktop {
     for (const node of this.#suspended) node.inert = false
     this.#suspended.clear()
     if (this.#owned?.id === Panel.Lock) this.wm.views.setExclusiveInput(null)
+    this.#registration?.abort()
+    this.#registration = undefined
     this.#owned = undefined
     if (!restoreFocus || !ownsFocus || !this.doc.hasFocus()) return
     const id = this.wm.engine.focusedId
