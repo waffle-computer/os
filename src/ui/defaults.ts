@@ -69,8 +69,15 @@ export const defaultPrompt: PromptBuilder = ({ parent, before }) => {
 
 export const defaultPrompts: PromptPresentation = (context, signal) => {
   mountPrompts(context.bar, context, defaultPrompt, signal)
-  context.status.subscribe(({ text }) => {
-    context.statusElement.textContent = text
+  const { statusElement } = context
+  const progress = 'data-booting'
+  const previous = statusElement.hasAttribute(progress)
+  signal.addEventListener('abort', () => statusElement.toggleAttribute(progress, previous), {
+    once: true,
+  })
+  context.status.subscribe(({ text, booting }) => {
+    statusElement.textContent = text
+    statusElement.toggleAttribute(progress, Boolean(booting))
   }, signal)
 }
 

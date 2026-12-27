@@ -188,7 +188,7 @@ export class Recovery {
     if (!this.#retire(state?.wait === Wait.Retirement)) return
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
-      this.#progress(message)
+      this.#progress(message, true)
       return
     }
     this.#wait(message)
@@ -412,15 +412,15 @@ export class Recovery {
   }
 
   /** A status listener can retire this failure or publish a newer one synchronously. */
-  #announce(text: string, suffix?: string): boolean {
+  #announce(text: string, suffix?: string, booting = false): boolean {
     const failure = this.#failure
-    this.#status.announce(text, suffix)
+    this.#status.announce(text, suffix, booting)
     return failure === this.#failure && text === this.#status.get().text
   }
 
   /** The session moved on: the status follows, and a recovery banner no longer applies. */
-  #progress(status: string): void {
-    if (!this.#announce(status)) return
+  #progress(status: string, booting = false): void {
+    if (!this.#announce(status, undefined, booting)) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
   }
 

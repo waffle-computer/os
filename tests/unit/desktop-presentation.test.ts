@@ -61,7 +61,14 @@ function presentationFixture() {
     Object.assign(session, { state })
     session.onChange?.(state)
   }
+  const open = SessionStart.prototype.open
+  const startup = spyOn(SessionStart.prototype, 'open').mockImplementation(function (
+    this: SessionStart,
+  ) {
+    return open.call(this, async () => session)
+  })
   return {
+    [Symbol.dispose]: () => startup.mockRestore(),
     roots,
     slots,
     session,
@@ -74,17 +81,9 @@ function presentationFixture() {
   }
 }
 
-function supplySession({ session }: ReturnType<typeof presentationFixture>) {
-  const open = SessionStart.prototype.open
-  return spyOn(SessionStart.prototype, 'open').mockImplementation(function (this: SessionStart) {
-    return open.call(this, async () => session)
-  })
-}
-
 test('the desktop shares the page output, the first shell and the active session', async () => {
-  const fixture = presentationFixture()
+  using fixture = presentationFixture()
   const { roots, slots, presentation, session, animate, publish } = fixture
-  using startup = supplySession(fixture)
   using present = spyOn(ShellWm.prototype, 'present')
   using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
   const host = createShellHost({ roots, mode: ShellMode.Desktop }, { presentation })
@@ -96,10 +95,12 @@ test('the desktop shares the page output, the first shell and the active session
     const ctx = fixture.context()
     publish({ phase: Phase.Booting, message: 'Waiting for the disk' })
     expect(slots.status.textContent).toBe('Waiting for the disk')
+    expect(slots.status.hasAttribute('data-booting')).toBe(true)
     expect(ctx.session()).toBeUndefined()
     const ready = { phase: Phase.Ready, bootId: 1 }
     publish(ready)
     publish({ ...ready, synced: true })
+    expect(slots.status.hasAttribute('data-booting')).toBe(false)
     expect(first).toHaveBeenCalledTimes(1)
     expect(ctx.session()).toBe(session)
     ctx.setTerminalAppearance({ palette: { background: '#123456' } })
@@ -116,9 +117,8 @@ test('the desktop shares the page output, the first shell and the active session
 })
 
 test('the presenter handles app focus, focus restoration and close on the existing WM', async () => {
-  const fixture = presentationFixture()
+  using fixture = presentationFixture()
   const { roots, slots, presentation, focus, close } = fixture
-  using startup = supplySession(fixture)
   const host = createShellHost({ roots, mode: ShellMode.Desktop }, { presentation })
   try {
     host.attach(slots, defaultParts)
@@ -144,9 +144,8 @@ test('the presenter handles app focus, focus restoration and close on the existi
 })
 
 test('a failed desktop mount releases its bindings before opening the workspace', async () => {
-  const fixture = presentationFixture()
+  using fixture = presentationFixture()
   const { roots, slots, session, presentation } = fixture
-  using startup = supplySession(fixture)
   using open = spyOn(session, 'open')
   presentation.mount = () => {
     throw new Error('Could not mount the desktop')
@@ -164,9 +163,8 @@ test('a failed desktop mount releases its bindings before opening the workspace'
 })
 
 test('a retired desktop retries outside the stage and keeps the live session and client', async () => {
-  const fixture = presentationFixture()
+  using fixture = presentationFixture()
   const { roots, slots, presentation, session, publish } = fixture
-  using startup = supplySession(fixture)
   using open = spyOn(session, 'open')
   using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
   const panic = document.createElement('pre')

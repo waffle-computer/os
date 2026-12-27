@@ -304,6 +304,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     )
     void consoleReady.catch(() => {})
     this.#consoleReady = consoleReady
+    this.#recovery.booting({ message: 'Opening terminal…' })
     void this.#openStage().then(opening.resolve, opening.reject)
     const loading = this.#startup.open()
     void loading.catch(() => {})
