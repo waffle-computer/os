@@ -1,0 +1,191 @@
+import { afterEach, expect, test } from 'bun:test'
+import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/desktop-files'
+import { Sort, View } from '../../../src/desktop/files/list'
+import { type FilesState, FilesModel } from '../../../src/desktop/files/model'
+
+const cleanup: Array<() => Promise<void>> = []
+afterEach(async () => {
+  cleanup.reverse()
+  for (const release of cleanup) await release()
+  cleanup.length = 0
+})
+
+async function fixture(decorate: (port: DesktopFiles) => DesktopFiles = (port) => port) {
+  const disk = await createTestFilesystem()
+  cleanup.push(disk.dispose)
+  const root = await disk.root('/')
+  cleanup.push(() => root.close())
+  await root.mkdir('home/user/Projects/src', { recursive: true })
+  await root.mkdir('other')
+  const port = await desktopFiles(disk, '/home/user')
+  const model = await FilesModel.create(decorate(port))
+  cleanup.push(() => model.dispose())
+  return { root, model, disk, port }
+}
+
+function until(model: FilesModel, done: (state: FilesState) => boolean) {
+  if (done(model.state)) return Promise.resolve()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const stop = model.subscribe((state) => {
+    if (!done(state)) return
+    stop()
+    resolve()
+  })
+  return promise
+}
+
+test('new folders and files, preview, rename and confirmed removal share one home tree', async () => {
+  const { model, root } = await fixture()
+  await model.open('~/Projects')
+  await model.create('Docs', Kind.Directory)
+  await model.open('~/Projects/Docs')
+  const text = '<script>alert("hi")</script>\n🍓'
+  await model.create('notes.md', Kind.File, text)
+  const [notes] = model.state.entries
+  expect(notes?.name).toBe('notes.md')
+  await model.rename(notes!, 'todo.md')
+  const item = (await model.search()).find((entry) => entry.name === 'todo.md')!
+  expect(item.path).toBe('~/Projects/Docs/todo.md')
+  await model.open('~')
+  await model.open(item.path)
+  expect(model.state.path).toBe('~/Projects/Docs')
+  expect(model.state.preview?.text).toBe(text)
+  await model.remove(item)
+  expect(model.state.preview).toBeUndefined()
+  expect(model.state.entries).toEqual([])
+  expect((await model.search()).some((entry) => entry.name === 'todo.md')).toBe(false)
+  await model.back()
+  expect(model.state.path).toBe('~')
+  await model.forward()
+  expect(model.state.path).toBe('~/Projects/Docs')
+  await model.open('~/Projects')
+  await model.remove(model.state.entries[0]!)
+  expect(model.state.entries.map((item) => item.name)).toEqual(['src'])
+  expect(await root.stat('home/user/Projects/src')).toMatchObject({ kind: Kind.Directory })
+})
+
+test('refuses traversal, malformed names, links, root mutation and replacement', async () => {
+  const { model, root, disk, port } = await fixture()
+  await root.symlink('/other', 'home/user/link')
+  await root.symlink('/other', 'alias')
+  await expect(desktopFiles(disk, '/alias')).rejects.toThrow()
+  for (const path of ['/other', '~/', '~/../other', '~/Projects//src', '~/link', '~/.']) {
+    await model.open(path)
+    expect(model.state.path).toBe('~')
+    expect(model.state.error).toBeTruthy()
+  }
+  for (const name of ['', '..', ' ', '/', '.', 'a/b', 'a\\b', '\0', '\ud800']) {
+    expect(await model.create(name, Kind.File)).toBe(false)
+  }
+  await expect(port.create('~/link', 'escaped', Kind.File)).rejects.toThrow()
+  expect((await model.search()).map((item) => item.path)).toEqual(['~/Projects', '~/Projects/src'])
+  const projects = model.state.entries[0]!
+  expect(await model.remove({ ...projects, path: '~' })).toBe(false)
+  expect(await model.rename(projects, '../other')).toBe(false)
+  await model.create('one', Kind.File, 'original')
+  expect(await model.create('one', Kind.File, 'replacement')).toBe(false)
+  expect(await model.rename(projects, 'one')).toBe(false)
+  expect(await port.read('~/one')).toBe('original')
+  await expect(root.stat('other/escaped')).rejects.toThrow()
+})
+
+test('filters and sorts the current directory while keeping folders first', async () => {
+  const { model } = await fixture()
+  for (const name of ['z.css', 'f10.ts', 'f2.ts']) await model.create(name, Kind.File)
+  const names = () => model.state.entries.map((entry) => entry.name)
+  expect(names()).toEqual(['Projects', 'f2.ts', 'f10.ts', 'z.css'])
+  model.setView(View.List)
+  model.setSort(Sort.Reverse)
+  expect(names()).toEqual(['Projects', 'z.css', 'f10.ts', 'f2.ts'])
+  model.setSort(Sort.Type)
+  expect(names()).toEqual(['Projects', 'z.css', 'f2.ts', 'f10.ts'])
+  model.setFilter('F')
+  expect(names()).toEqual(['f2.ts', 'f10.ts'])
+  await model.open('~/Projects')
+  expect(model.state).toMatchObject({ view: View.List, filter: '', sort: Sort.Type })
+  await model.back()
+  await model.open('~/Projects/src')
+  expect(model.state.canForward).toBe(false)
+})
+
+test('watches changes by other clients and invalidates command results', async () => {
+  const { model, root } = await fixture()
+  expect(await model.search()).toHaveLength(2)
+  const added = until(model, (state) => state.entries.some((entry) => entry.name === 'Inbox'))
+  await root.mkdir('home/user/Inbox')
+  await added
+  expect((await model.search()).some((entry) => entry.name === 'Inbox')).toBe(true)
+  await model.create('note', Kind.File, 'one')
+  await model.open('~/note')
+  const updated = until(model, (state) => state.preview?.text === 'two')
+  const file = await root.open('home/user/note', { access: 'write' })
+  await file.write(new TextEncoder().encode('two'))
+  await file.close()
+  await updated
+  const removed = until(
+    model,
+    (state) => !state.preview && !state.entries.some((entry) => entry.name === 'note'),
+  )
+  await root.unlink('home/user/note')
+  await removed
+  await model.dispose()
+})
+
+test('older preview reads cannot overwrite later navigation or publish stale errors', async () => {
+  const started = Promise.withResolvers<void>()
+  const pending = Promise.withResolvers<string>()
+  const { model, port } = await fixture((port) => ({
+    ...port,
+    read: () => {
+      started.resolve()
+      return pending.promise
+    },
+  }))
+  await port.create('~', 'slow', Kind.File)
+  const opening = model.open('~/slow')
+  await started.promise
+  await model.open('~/Projects')
+  pending.reject(new Error('old request'))
+  await opening
+  expect(model.state.path).toBe('~/Projects')
+  expect(model.state.error).toBeUndefined()
+  expect(model.state.preview).toBeUndefined()
+})
+
+test('rejects stale deletion and removes a confirmed folder without following links', async () => {
+  const { root, model } = await fixture()
+  const old = model.state.entries[0]!
+  await root.rename('home/user/Projects', 'home/user/Old')
+  await root.mkdir('home/user/Projects')
+  expect(await model.remove(old)).toBe(false)
+  expect(await root.stat('home/user/Projects')).toMatchObject({ kind: Kind.Directory })
+  await root.symlink('/other', 'home/user/Old/link')
+  const folder = (await model.search()).find((entry) => entry.name === 'Old')!
+  expect(await model.remove(folder)).toBe(true)
+  await expect(root.stat('home/user/Old')).rejects.toThrow()
+  expect(await root.stat('other')).toMatchObject({ kind: Kind.Directory })
+})
+
+test('a removed folder drops out of Places and navigation falls back to Home', async () => {
+  const { root, disk } = await fixture()
+  const model = await FilesModel.create(await desktopFiles(disk, '/home/user'), '~/Projects/src')
+  cleanup.push(() => model.dispose())
+  expect(model.state.places).toContain('~/Projects/src')
+  const home = until(model, (state) => state.path === '~')
+  await root.rmdir('home/user/Projects/src')
+  await home
+  expect(model.state.places).not.toContain('~/Projects/src')
+  expect(model.state.error).toBeTruthy()
+})
+
+test('distinguishes a binary file from empty text', async () => {
+  const { model } = await fixture()
+  await model.create('empty', Kind.File)
+  await model.open('~/empty')
+  expect(model.state.preview?.text).toBe('')
+  await model.create('binary', Kind.File, '\0')
+  await model.open('~/binary')
+  expect(model.state.preview).toBeUndefined()
+  expect(model.state.error).toContain('UTF-8')
+})
