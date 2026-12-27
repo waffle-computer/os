@@ -1,0 +1,237 @@
+import { createSignal } from 'solid-js'
+import type { MirrorSet, Session } from '../session/session'
+import { ShellReadiness } from '../session/shell-startup'
+import {
+  initialAvailability,
+  LOCAL_BOOT,
+  PowerMode,
+  sharedTerminals,
+  STOPPED,
+  type PowerModeValue,
+  type ShellUi,
+  type ShellUiContext,
+} from '../ui/shell/ui'
+import type { ShellAvailability } from '../ui/shell/parts'
+import { MAIN_OUTPUT, OVERVIEW_LAYER, WindowKind, type LayerEntry, type WmFrame } from '../wm'
+import { Panel, type DesktopHost } from './contracts'
+import { FilesModel } from './files/model'
+import { onRelease } from './lifetime'
+import { Settings } from './preferences'
+import type { Desktop } from './shell'
+import type { mountControls } from './mount'
+
+type Controls = Pick<
+  Desktop,
+  'activePanel' | 'dismiss' | 'overview' | 'layerDismissed' | 'perform'
+> & {
+  readonly clients: Pick<Desktop['clients'], 'closeRequested' | 'focus'>
+}
+type Mount = (...args: Parameters<typeof mountControls>) => Controls
+
+async function connectFiles(
+  session: Session,
+  signal: AbortSignal,
+  publish: (model: FilesModel) => void,
+) {
+  const port = await session.openDesktopFiles(signal)
+  if (signal.aborted) return port.dispose()
+  const model = await FilesModel.create(port).catch(async (error: unknown) => {
+    await port.dispose()
+    throw error
+  })
+  if (signal.aborted) return model.dispose()
+  onRelease(signal, () => {
+    // Session also joins this close and reports any failure on shutdown.
+    void model.dispose().catch(() => {})
+  })
+  publish(model)
+}
+
+function followFormFactor({ main, wm, signal }: ShellUiContext) {
+  const previous = main.dataset.formFactor
+  onRelease(signal, () => {
+    if (previous === undefined) delete main.dataset.formFactor
+    else main.dataset.formFactor = previous
+  })
+  const sync = (frame: WmFrame) => {
+    const { formFactor } = frame.outputs.get(MAIN_OUTPUT)!
+    if (main.dataset.formFactor !== formFactor) main.dataset.formFactor = formFactor
+  }
+  sync(wm.engine.frame.get())
+  wm.engine.frame.subscribe(sync, signal)
+}
+
+/** The page owns every boot and terminal. Controls exist only for the live boot or mirror set. */
+export class LiveDesktop implements ShellUi {
+  readonly #status = createSignal('')
+  readonly #shell = createSignal<ShellReadiness>(ShellReadiness.Starting)
+  readonly #clipboard = createSignal(false)
+  #state = STOPPED
+  #controls?: Controls
+  #owner?: AbortController
+
+  constructor(
+    private readonly ctx: ShellUiContext,
+    private readonly mount: Mount,
+  ) {
+    const { signal, console } = ctx
+    signal.throwIfAborted()
+    const { hidden } = console
+    onRelease(signal, () => {
+      this.#retire()
+      console.hidden = hidden
+    })
+    followFormFactor(ctx)
+    this.status(ctx.status ?? '')
+    this.shellChanged(ctx.readiness ?? ShellReadiness.Starting)
+    this.setPendingClipboard(Boolean(ctx.pendingClipboard))
+    this.#show(initialAvailability(ctx))
+    console.hidden = this.#state.live
+  }
+
+  booted(admit: () => void) {
+    this.#transition(LOCAL_BOOT, admit)
+  }
+
+  following(mirrors: MirrorSet | undefined) {
+    this.#transition(sharedTerminals(mirrors))
+  }
+
+  stopped() {
+    this.#transition(STOPPED)
+  }
+
+  #transition(state: ShellAvailability, admit?: () => void) {
+    if (this.ctx.signal.aborted) return
+    if (!state.live || state.following) this.setPendingClipboard(false)
+    try {
+      this.#show(state)
+    } catch (error) {
+      this.ctx.fail(error)
+    } finally {
+      // Hand off the focused early field before hiding its console, even if the controls failed.
+      admit?.()
+      if (!this.ctx.signal.aborted) this.ctx.console.hidden = this.#state.live
+    }
+  }
+
+  #show(state: ShellAvailability) {
+    const { ctx } = this
+    const session = state.following ? undefined : ctx.session()
+    if (state.live && !state.following && !session) state = STOPPED
+    const previous = this.#state
+    this.#state = state
+    if (this.#controls && state.live && state.following && previous.following) return
+    this.#retire()
+    if (!state.live) {
+      this.shellChanged(ShellReadiness.Starting)
+      if (ctx.wm.isOpen(OVERVIEW_LAYER.id)) ctx.wm.closeLayer(OVERVIEW_LAYER.id)
+      return
+    }
+
+    const owner = new AbortController()
+    this.#owner = owner
+    const { signal } = owner
+    const [files, setFiles] = createSignal<FilesModel>()
+    const services = this.#services(signal, session, files)
+    const controls = this.mount(ctx.main, ctx.stage, ctx.wm, services, signal)
+    signal.throwIfAborted()
+    this.#controls = controls
+    if (session) controls.perform(connectFiles(session, signal, setFiles))
+  }
+
+  #retire() {
+    this.#controls = undefined
+    this.#owner?.abort()
+    this.#owner = undefined
+  }
+
+  #services(
+    signal: AbortSignal,
+    session: Session | undefined,
+    files: () => FilesModel | undefined,
+  ): DesktopHost {
+    const { ctx } = this
+    const { views } = ctx.wm
+    const settings = new Settings()
+    onRelease(signal, () => settings.dispose())
+    const [available, update] = createSignal(views.newTerminalAvailable)
+    views.onNewTerminalAvailabilityChange(() => update(views.newTerminalAvailable), signal)
+    const boot = session?.state.bootId
+    const local = () =>
+      !signal.aborted && session && session === ctx.session() && session.state.bootId === boot
+    const canOpenTerminal = () => Boolean(local() && available() && session?.canRequestTerminal)
+    const power = (mode: PowerModeValue) => {
+      if (ctx.active() && canOpenTerminal()) ctx.power(mode, true)
+    }
+    return {
+      settings,
+      files: () => (local() ? files() : undefined),
+      canOpenTerminal,
+      newTerminal: () => {
+        if (canOpenTerminal()) this.newTerminal()
+      },
+      restoreFocus: () => {
+        if (!signal.aborted) ctx.restoreFocus()
+      },
+      setTerminalAppearance: (appearance) => {
+        if (!signal.aborted) ctx.setTerminalAppearance(appearance)
+      },
+      progress: () => (this.#shell[0]() === ShellReadiness.Ready ? '' : this.#status[0]()),
+      system: session && {
+        clipboardPending: this.#clipboard[0],
+        confirmClipboard: () => {
+          if (ctx.active() && local() && this.#clipboard[0]()) ctx.confirmClipboard()
+        },
+        powerOff: () => power(PowerMode.PowerOff),
+        reboot: () => power(PowerMode.Reboot),
+      },
+    }
+  }
+
+  newTerminal(output = MAIN_OUTPUT) {
+    const { ctx } = this
+    const d = this.#controls
+    if (!d || this.#state.following || d.activePanel() === Panel.Lock || !ctx.active()) return
+    if (!ctx.wm.views.newTerminalAvailable || !ctx.session()?.canRequestTerminal) return
+    d.dismiss(false)
+    if (this.#controls === d && ctx.active()) d.perform(ctx.newTerminal(output))
+  }
+
+  closeRequested(id: string) {
+    this.#controls?.clients.closeRequested(id)
+  }
+
+  focusChanged(id: string | null, takeFocus: boolean) {
+    if (!id || !takeFocus || this.ctx.wm.engine.get(id)?.kind !== WindowKind.App) return
+    if (!this.#controls?.activePanel()) this.#controls?.clients.focus(id)
+  }
+
+  focusCleared() {}
+
+  layerDismissed(layer: LayerEntry) {
+    return this.#controls?.layerDismissed(layer.id) ?? false
+  }
+
+  toggleOverview() {
+    const d = this.#controls
+    if (!d || d.activePanel() === Panel.Lock) return false
+    return d.overview()
+  }
+
+  consoleInFront() {
+    return !this.#state.live
+  }
+
+  shellChanged(readiness: ShellReadiness) {
+    this.#shell[1](readiness)
+  }
+
+  status(text: string) {
+    this.#status[1](text)
+  }
+
+  setPendingClipboard(pending: boolean) {
+    this.#clipboard[1](pending)
+  }
+}

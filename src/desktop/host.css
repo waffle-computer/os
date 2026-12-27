@@ -1,0 +1,59 @@
+/* PageHost keeps prompts above the stage and touch keys directly beneath it. */
+main.waffle-desktop.desktop-surface {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+
+  & #desktop-stage {
+    background: transparent;
+    padding-bottom: 0;
+  }
+
+  & .desktop-strip {
+    flex: none;
+    height: var(--bar-h);
+    padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+  }
+
+  & .desktop-top {
+    order: -1;
+    padding-top: env(safe-area-inset-top);
+    height: calc(var(--bar-h) + env(safe-area-inset-top));
+  }
+
+  & .desktop-bottom {
+    order: 1;
+    padding-bottom: env(safe-area-inset-bottom);
+    height: calc(var(--bar-h) + env(safe-area-inset-bottom));
+  }
+
+  & .wos-terminal-mount {
+    background: transparent;
+    letter-spacing: normal;
+    padding: 8px;
+  }
+
+  & .desktop-layer {
+    z-index: 240;
+  }
+
+  & .desktop-menu {
+    max-height: calc(100% - var(--bar-h) - 12px - env(safe-area-inset-top));
+    overflow: auto;
+  }
+
+  & :is(.system-menu, .layout-menu) {
+    top: calc(var(--bar-h) + 6px + env(safe-area-inset-top));
+  }
+}
+
+@media (max-width: 719px) {
+  main.waffle-desktop.desktop-surface {
+    --bar-h: 48px;
+    & .desktop-strip {
+      padding-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right));
+    }
+  }
+}
