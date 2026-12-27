@@ -1,4 +1,3 @@
-import { createEffect } from 'solid-js'
 import { render } from '@solidjs/web'
 import { App, Panel, type DesktopServices } from './contracts'
 import { TopBar, Taskbar } from './bars'
@@ -10,11 +9,7 @@ import './styles.css'
 
 export type { DesktopServices, ClientProps, WindowEvents } from './contracts'
 
-function Controls({ desktop: d, stage }: { desktop: Desktop; stage: HTMLElement }) {
-  createEffect(d.peeking, (hide) => {
-    stage.inert = hide
-    stage.classList.toggle('peek', hide)
-  })
+function Controls({ desktop: d }: { desktop: Desktop }) {
   return (
     <>
       <TopBar desktop={d} />
@@ -47,7 +42,7 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
   root.append(surface, layer)
   try {
     const d = new Desktop(surface, stage, layer, services, signal)
-    const controls = render(() => <Controls desktop={d} stage={stage} />, bars)
+    const controls = render(() => <Controls desktop={d} />, bars)
     signal.addEventListener('abort', controls, { once: true })
     const panels = render(() => <Panels desktop={d} />, layer)
     signal.addEventListener('abort', panels, { once: true })

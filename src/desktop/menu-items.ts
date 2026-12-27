@@ -1,3 +1,4 @@
+import { appIcons } from './icons'
 import {
   commandList,
   CommandIcon,
@@ -66,6 +67,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
     apps: [App.Files, App.Settings, App.Editor, App.Terminal].map((app) => ({
       title: app,
       icon: CommandIcon[app],
+      image: appIcons[app],
       run: () => clients.open(app),
     })),
     settings: Object.values(SettingsPage).map((page) => ({

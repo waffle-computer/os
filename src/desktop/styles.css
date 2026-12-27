@@ -2,6 +2,7 @@
 @import 'tailwindcss/utilities.css' layer(utilities);
 
 @import './panels.css';
+@import './taskbar.css';
 @source './';
 
 .waffle-desktop {
@@ -194,9 +195,6 @@
   min-width: 0;
   overflow: hidden;
 }
-.desktop-stage.peek {
-  visibility: hidden;
-}
 .desktop-controls {
   display: contents;
 }
@@ -231,8 +229,7 @@
   & .brand {
     font-weight: 620;
     color: var(--fg);
-    margin-right: 10px;
-    gap: 9px;
+    margin-right: 2px;
   }
   & .bar-group:last-child,
   & .bar-end {
@@ -265,49 +262,6 @@
   & .space-tabs [aria-current='true'] {
     color: var(--focus);
     background: color-mix(in srgb, var(--yellow) 13%, transparent);
-  }
-  & .tasks {
-    gap: 3px;
-  }
-  & .task {
-    position: relative;
-    min-width: 95px;
-    padding-inline: 14px;
-    gap: 8px;
-  }
-  & .task[data-running]:after {
-    content: '';
-    position: absolute;
-    bottom: -2px;
-    height: 2px;
-    width: 9px;
-    border-radius: 2px;
-    background: var(--subtle);
-  }
-  & .task[aria-current='true'] {
-    color: var(--fg);
-    background: var(--surface);
-  }
-  & .task[aria-current='true']:after {
-    width: 27px;
-    background: var(--focus);
-  }
-  & .task-count {
-    font: 11px var(--mono);
-    color: var(--subtle);
-  }
-  & .task[data-app='Terminal'] svg {
-    color: var(--green);
-  }
-  & .task[data-app='Files'] svg {
-    color: var(--bright_blue);
-    fill: var(--hi);
-  }
-  & .task[data-app='Editor'] svg {
-    color: var(--bright_magenta);
-  }
-  & .search-command {
-    justify-self: start;
   }
 }
 .desktop-top {
@@ -360,13 +314,13 @@
 :is(.is-focused, .is-held) .window-controls,
 .window-controls:hover {
   & button:first-child:before {
-    background: #ff7169;
+    background: var(--bright_yellow);
   }
   & button:nth-child(2):before {
-    background: #ffc053;
+    background: var(--bright_magenta);
   }
   & button:last-child:before {
-    background: #5ec87c;
+    background: var(--bright_cyan);
   }
 }
 @media (hover: hover) and (pointer: fine) {
@@ -380,10 +334,6 @@
   }
 }
 @container (max-width:920px) {
-  .desktop-strip .task {
-    padding-inline: 10px;
-    min-width: 75px;
-  }
   .desktop-day {
     display: none;
   }
@@ -417,9 +367,5 @@
   .desktop-top svg {
     height: 19px;
     width: 19px;
-  }
-  .desktop-strip .task {
-    font-size: 0;
-    gap: 0;
   }
 }

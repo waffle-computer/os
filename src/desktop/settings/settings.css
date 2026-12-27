@@ -156,9 +156,11 @@
   border-radius: 10px;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border);
-  padding-inline: 14px;
+  overflow: hidden;
+  --row-inset: 14px;
 
   & .settings-row {
+    padding-inline: var(--row-inset);
     position: relative;
     display: flex;
     width: 100%;
@@ -284,8 +286,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .waffle-settings nav button:not([aria-current='true']):hover,
-  .waffle-settings button.settings-row:hover,
-  .settings-row:has(.settings-toggle):hover {
+  .waffle-settings .settings-row:hover {
     background: var(--hover);
   }
 }
@@ -360,7 +361,7 @@
   }
 
   .settings-options {
-    padding-inline: 10px;
+    --row-inset: 10px;
     font-size: 12px;
   }
 

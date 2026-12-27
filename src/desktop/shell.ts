@@ -24,7 +24,6 @@ export class Desktop {
   readonly #layer: HTMLElement
   readonly #notice = createSignal('')
   readonly #items = createSignal<readonly Command[]>([])
-  readonly #peek = createSignal(false)
   #timer?: number
   #request = 0
 
@@ -95,7 +94,6 @@ export class Desktop {
     wm.engine.frame.subscribe((frame) => {
       const layout = frame.outputs.get(spaces.current().id)!.layout
       services.settings.observeLayout(layout)
-      this.#peek[1](false)
     }, signal)
     signal.addEventListener(
       'abort',
@@ -119,8 +117,6 @@ export class Desktop {
   }
   readonly commands = this.#items[0]
   readonly message = this.#notice[0]
-  readonly peeking = this.#peek[0]
-  readonly togglePeek = () => this.#peek[1]((value) => !value)
   activePanel() {
     return desktopPanels.find((id) => this.wm.isOpen(id))
   }

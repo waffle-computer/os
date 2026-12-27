@@ -1,18 +1,12 @@
 import { For, Show, createSignal, onCleanup } from 'solid-js'
 import {
-  SquareTerminal,
-  Folder,
-  CodeXml,
-  Settings,
   PanelsTopLeft,
   LayoutDashboard,
   Columns3,
   ChevronDown,
   LockKeyhole,
   Palette,
-  Monitor,
   Layers,
-  Search,
 } from '@lucide/solid'
 import { LayoutMode } from '../wm'
 import { App, Panel, pinned, type AppName } from './contracts'
@@ -20,12 +14,9 @@ import { desktopNumber, layoutTitles } from './actions'
 import type { Desktop } from './shell'
 import waffle from './waffle.png'
 
-const symbols = {
-  [App.Terminal]: SquareTerminal,
-  [App.Files]: Folder,
-  [App.Editor]: CodeXml,
-  [App.Settings]: Settings,
-}
+import { appIcons } from './icons'
+import search from './icons/search.svg'
+
 const diagrams = {
   [LayoutMode.Floating]: PanelsTopLeft,
   [LayoutMode.Tiling]: LayoutDashboard,
@@ -73,7 +64,6 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
       <div class='bar-group flex min-w-0 items-center'>
         <button class='brand' aria-label='Waffle OS menu' onClick={() => d.show(Panel.System)}>
           <img src={waffle} alt='' class='waffle-mark' />
-          <Show when={!compact()}>Waffle OS</Show>
         </button>
         <button
           aria-label='All workspaces'
@@ -123,66 +113,51 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
 }
 
 function Task({ desktop: d, app }: { desktop: Desktop; app: AppName }) {
-  const Icon = symbols[app]
   const frame = () => d.spaces.frame()
   const running = () => Array.from(frame().windows.values()).filter((w) => w.appId === app)
-  const active = () => !d.peeking() && running().some((w) => w.id === frame().focusedId)
+  const active = () => running().some((w) => w.id === frame().focusedId)
   return (
     <button
       aria-label={app}
-      title={app}
       class='task'
       data-app={app}
       data-running={running().length > 0 ? 'true' : undefined}
       aria-current={active() ? 'true' : undefined}
-      onClick={(e) => {
-        if (d.peeking()) {
-          d.togglePeek()
-          d.clients.open(app)
-          return
-        }
-        d.clients.task(app, e.shiftKey && app === App.Terminal)
-      }}
+      onClick={(e) => d.clients.task(app, e.shiftKey && app === App.Terminal)}
     >
-      <Icon size={d.spaces.phone() ? 21 : 18} />
-      <Show when={!d.spaces.compact()}>
+      <img src={appIcons[app]} alt='' draggable={false} />
+      <span role='tooltip' class='app-tip'>
         {app}
         <Show when={running().length > 1}>
-          <span class='task-count'>{running().length}</span>
+          <small>{running().length} windows</small>
         </Show>
-      </Show>
+      </span>
     </button>
   )
 }
 
 export function Taskbar({ desktop: d }: { desktop: Desktop }) {
-  const restore = () => (d.peeking() ? 'Restore windows' : 'Show desktop')
   return (
-    <nav aria-label='Taskbar' class='desktop-strip desktop-bottom'>
+    <nav aria-label='Taskbar' class='desktop-strip desktop-bottom app-strip'>
       <button
-        class='search-command'
         aria-label='Command bar'
-        title={'Command bar · ' + d.shortcut}
+        aria-keyshortcuts={d.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'}
         onClick={() => d.show(Panel.Commands)}
       >
-        <Search size={18} />
-        <Show when={!d.spaces.compact()}>
-          <kbd>{d.shortcut}</kbd>
-        </Show>
+        <img src={search} alt='' draggable={false} />
+        <span class='app-tip' role='tooltip'>
+          Command bar<kbd>{d.shortcut}</kbd>
+        </span>
       </button>
-      <div class='bar-group tasks flex min-w-0 items-center'>
+      <div class='tasks'>
         <For each={pinned}>{(app) => <Task desktop={d} app={app} />}</For>
       </div>
-      <Show
-        when={d.spaces.phone()}
-        fallback={
-          <button class='bar-end' title={restore()} aria-label={restore()} onClick={d.togglePeek}>
-            <Monitor size={16} />
-          </button>
-        }
-      >
+      <Show when={d.spaces.phone()}>
         <button class='bar-end' aria-label='App overview' onClick={() => d.overview()}>
           <Layers size={21} />
+          <span class='app-tip' role='tooltip'>
+            App overview
+          </span>
         </button>
       </Show>
     </nav>

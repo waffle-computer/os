@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="metal" x1=".15" x2=".5" y2="1">
+      <stop stop-color="#fff"/><stop offset=".46" stop-color="#becbdd"/><stop offset="1" stop-color="#8898b2"/>
+    </linearGradient>
+    <linearGradient id="bevel" x2=".2" y2="1">
+      <stop stop-color="#75819d"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <path id="wheel" d="M20 2h8l1 5 4 2 5-3 5 5-3 5 2 4 5 1v7l-5 1-2 4 3 5-5 5-5-3-4 2-1 5h-8l-1-5-4-2-5 3-5-5 3-5-2-4-5-1v-7l5-1 2-4-3-5 5-5 5 3 4-2Z"/>
+  </defs>
+  <g transform="translate(1 0) scale(.96)">
+    <use href="#wheel" y="1.5" fill="#51617e"/>
+    <use href="#wheel" fill="url(#metal)" stroke="#fff" stroke-opacity=".5" stroke-width="1.25" stroke-linejoin="round"/>
+    <circle cx="24" cy="24" r="13" fill="url(#bevel)"/>
+    <circle cx="24" cy="24" r="10" fill="url(#metal)"/>
+    <circle cx="24" cy="24" r="8" fill="#3c4d6b"/>
+    <circle cx="24" cy="25" r="6" fill="#212c45"/>
+  </g>
+</svg>

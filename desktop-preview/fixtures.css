@@ -21,7 +21,7 @@ body {
 .fixture-terminal {
   height: 100%;
   overflow: auto;
-  padding: clamp(15px, 3.8cqw, 32px);
+  padding: 0;
   cursor: text;
   background: color-mix(in srgb, var(--darker_background) 15%, transparent);
 }
@@ -63,7 +63,7 @@ body {
   max-width: 31cqw;
 }
 .greeting {
-  padding: 1em 0.72em 0.5em;
+  padding-block: 1em 0.5em;
   gap: clamp(15px, 6.5cqw, 48px);
   flex-wrap: wrap;
 }
@@ -145,7 +145,7 @@ body {
     font-size: 0.9em;
   }
   .greeting {
-    padding: 0.9em 0.25em 0.5em;
+    padding-block: 0.9em 0.5em;
     gap: 1.3em;
   }
   .input-line input {
@@ -155,7 +155,6 @@ body {
 @container (max-width:410px) {
   .fixture-terminal {
     font-size: max(12px, calc(var(--font) - 2px));
-    padding: 20px 12px;
   }
   .system-info > div:not(.terminal-user) b {
     width: 4.8em;
