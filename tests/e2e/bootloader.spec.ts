@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
@@ -8,6 +8,7 @@ import { command, runShellCapture } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
+import { restingBox } from './phone'
 import {
   closeSession,
   confirmBar,
@@ -379,6 +380,29 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
   expect(lazyRequests).toEqual([])
 })
 
+// WebKit can withhold animation frames while imports are held. Check stability and the hit
+// target without waiting for the frames that locator.tap() needs.
+async function tapDuringLoad(button: Locator) {
+  await expect(button).toBeVisible()
+  await expect(button).toBeEnabled()
+  const box = await restingBox(button)
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  const hit = await button.evaluate(
+    (el, { x, y }) => el.contains(document.elementFromPoint(x, y)),
+    point,
+  )
+  expect(hit).toBe(true)
+  await button.page().touchscreen.tap(point.x, point.y)
+}
+
+async function checkInterruptedMenu(page: Page) {
+  await diagnosticsButton(page).click()
+  await expect(copyReportButton(page)).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(diagnosticsButton(page)).toBeFocused()
+  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+}
+
 async function interruptRetry(page: Page, touch: boolean) {
   const firmware = await holdAsset(page, '**' + FIRMWARE)
   const host = await holdAsset(page, '**/assets/desktop-*.js')
@@ -393,7 +417,7 @@ async function interruptRetry(page: Page, touch: boolean) {
 
     // Retry with the shared host still pending, without the failed Desktop presentation.
     await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
-    if (touch) await panic.getByRole('button', { name: 'Retry', exact: true }).tap()
+    if (touch) await tapDuringLoad(panic.getByRole('button', { name: 'Retry', exact: true }))
     else await page.keyboard.press('Enter')
     await expect(panic).toBeHidden()
     await expect(boot).toHaveAttribute('data-boot-state', 'post')
@@ -409,7 +433,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     await expect(frame.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Console…')
     const interrupt = frame.locator('[data-boot-trigger]')
     await expect(interrupt).toBeEnabled()
-    if (touch) await interrupt.tap()
+    if (touch) await tapDuringLoad(interrupt)
     else await page.keyboard.press('F2')
     await expectMenuLoading(page)
     const response = page.waitForResponse(DESKTOP_MODULE)
@@ -420,11 +444,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     firmware.release()
   }
   await expect(consoleButton(page)).toBeFocused()
-  await diagnosticsButton(page).click()
-  await expect(copyReportButton(page)).toBeEnabled()
-  await page.keyboard.press('Escape')
-  await expect(diagnosticsButton(page)).toBeFocused()
-  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+  await checkInterruptedMenu(page)
 }
 
 test('Enter retries POST and F2 interrupts it while firmware is still loading', async ({
@@ -450,11 +470,7 @@ test('the POST selection survives a late Desktop import without starting the OS'
     const response = page.waitForResponse('**' + PRESENTATION)
     held.release()
     await (await response).finished()
-    await diagnosticsButton(page).click()
-    await expect(copyReportButton(page)).toBeEnabled()
-    await page.keyboard.press('Escape')
-    await expect(diagnosticsButton(page)).toBeFocused()
-    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    await checkInterruptedMenu(page)
     expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
     expect(await page.evaluate(async () => (await navigator.locks.query()).held)).toEqual([])
   } finally {
