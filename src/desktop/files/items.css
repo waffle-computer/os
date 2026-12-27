@@ -171,3 +171,17 @@
     grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
   }
 }
+@container files (width <= 570px) {
+  .w-files .wf-items[data-view] .wf-more {
+    top: 0;
+    width: var(--touch);
+    height: var(--touch);
+  }
+  .w-files .wf-items[data-view='list'] .wf-open {
+    height: var(--touch);
+    padding-right: calc(var(--touch) + 6px);
+  }
+  .w-files .wf-items[data-view='grid'] .wf-open {
+    height: 114px;
+  }
+}

@@ -38,6 +38,11 @@ test('one shell uses the full area between equal bars for every layout', async (
   expect(bottom).toEqual({ ...top, y: viewport.height - top.height })
   await expect(page.locator('.wos-win')).toHaveCount(1)
   await expect(button(page, 'Window layout')).toContainText('Floating')
+  const art = page.locator('.greeting img')
+  await expect(art).toHaveCSS('image-rendering', 'pixelated')
+  await expect
+    .poll(() => art.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
+    .toEqual([12, 10])
   await terminal(page).fill('echo my project')
   await terminal(page).press('Enter')
   await terminal(page).press('Control+p')
@@ -67,6 +72,18 @@ test('hosted shortcuts open one search and act on the captured client', async ({
   await expect.poll(async () => (await rect(half)).x).toBe(page.viewportSize()!.width / 2)
   await expect(task(page, 'Terminal')).toHaveAttribute('data-running', 'true')
   await expect(task(page, 'Terminal')).not.toHaveAttribute('aria-current', 'true')
+})
+
+test('the Apple key label and actual Command+P binding agree', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+  })
+  await page.reload()
+  await expect(task(page, 'Command bar')).toHaveText(/⌘\s*P/)
+  await terminal(page).press('Meta+p')
+  await expect(page.getByRole('combobox')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(terminal(page)).toBeFocused()
 })
 
 test('rooted Files and command search see the same create, rename and delete', async ({ page }) => {
@@ -147,12 +164,21 @@ test.describe('touch', () => {
   }) => {
     await task(page, 'Files').tap()
     await expect(button(page, 'New file')).toBeVisible()
+    for (const target of [
+      task(page, 'Command bar'),
+      button(page, 'New file'),
+      button(page, 'Lock screen'),
+    ]) {
+      const size = await rect(target)
+      expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44)
+    }
     await task(page, 'Settings').tap()
     await expect(button(page, 'Nord')).toBeVisible()
     await expect(page.locator('.wos-win:visible')).toHaveCount(1)
     await task(page, 'App overview').tap()
     await expect(page.locator('.wos-card:not(.wos-card-action)')).toHaveCount(3)
-    await page.keyboard.press('Escape')
+    await page.locator('.wos-card[aria-label="Settings"]').tap()
+    await expect(page.locator('.wos-overview')).toBeHidden()
     await task(page, 'Command bar').tap()
     await page.getByRole('combobox').fill('Tokyo Night')
     await page.getByRole('option', { name: 'Tokyo Night' }).tap()

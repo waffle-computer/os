@@ -6,6 +6,7 @@
 
 .waffle-desktop {
   --bar-h: 36px;
+  --touch: 44px;
   --title-h: 36px;
   --terminal-width: 750px;
   --terminal-height: 464px;
@@ -123,7 +124,7 @@
       display: none;
     }
   }
-  & .wos-win:is(.is-borderless, .is-maximized) {
+  & :where(.wos-wm:not([data-wm-cards])) .wos-win:is(.is-borderless, .is-maximized) {
     border-radius: 0;
     outline: none;
     box-shadow: none;
@@ -151,6 +152,23 @@
   }
   & .wos-home-handle:after {
     background: var(--fg);
+  }
+  & .wos-wm[data-wm-cards] {
+    & .wos-card-backdrop {
+      background: var(--strong);
+    }
+    & .wos-card-under {
+      background: var(--bg);
+    }
+    & .wos-card-title {
+      color: var(--fg);
+      font-family: var(--sans);
+    }
+    & .wos-card-icon {
+      background: var(--bg);
+      color: var(--accent);
+      box-shadow: 0 0 0 1px var(--border);
+    }
   }
 }
 .waffle-desktop[data-mode='light'] {
@@ -382,9 +400,9 @@
   }
   .desktop-strip button,
   .desktop-strip .task {
-    height: 44px;
-    width: 44px;
-    min-width: 44px;
+    height: var(--touch);
+    width: var(--touch);
+    min-width: var(--touch);
     padding: 0;
   }
   .desktop-strip .brand {

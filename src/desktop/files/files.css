@@ -313,36 +313,37 @@
   }
   .w-files .wf-places button {
     max-width: 80%;
-    min-height: 36px;
+    min-height: var(--touch);
   }
   .w-files .wf-places small {
     display: none;
   }
   .w-files .wf-tools {
     padding: 0 6px;
-    height: 44px;
+    height: calc(var(--touch) + 4px);
   }
   .w-files .wf-status {
-    min-height: 40px;
+    min-height: calc(var(--touch) + 4px);
   }
   .w-files :is(.wf-tools, .wf-actions, .wf-error) button,
   .w-files .wf-sort {
-    width: 32px;
-    height: 36px;
+    width: var(--touch);
+    height: var(--touch);
   }
   .w-files .wf-trail button {
     width: auto;
-    padding-inline: 4px;
+    min-width: var(--touch);
+    padding-inline: 8px;
   }
   .w-files input,
   .w-files .wf-form textarea {
     font-size: 16px;
   }
   .w-files .wf-buttons button {
-    min-height: 38px;
+    min-height: var(--touch);
   }
 }
-@container files (width < 345px) {
+@container files (width < 485px) {
   .w-files .wf-tools {
     flex-wrap: wrap;
     height: auto;
