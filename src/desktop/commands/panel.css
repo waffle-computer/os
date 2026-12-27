@@ -1,0 +1,238 @@
+.waffle-command-panel {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(610px, 100% - 24px);
+  height: min(473px, 100% - 24px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 63px minmax(0, 1fr) 45px;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 17px;
+  box-shadow:
+    0 24px 76px #07040f77,
+    inset 0 1px #ffffff09;
+  font: 400 14px/1.42 var(--sans);
+  letter-spacing: -0.012em;
+  user-select: none;
+  -webkit-user-select: none;
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    background: color-mix(in srgb, var(--bg) 91%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.24);
+    backdrop-filter: blur(18px) saturate(1.24);
+  }
+
+  :is(button, input) {
+    font: inherit;
+    letter-spacing: inherit;
+    background: none;
+    border: 0;
+    color: inherit;
+    padding: 0;
+    min-width: 0;
+  }
+
+  :is(.command-query, .command-footer, .command-empty, button) {
+    display: flex;
+    align-items: center;
+  }
+
+  button {
+    cursor: pointer;
+    border-radius: 8px;
+    touch-action: manipulation;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  kbd {
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--surface);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 1px #0002;
+    font: 500 11px/1.5 var(--sans);
+    color: var(--sub);
+  }
+
+  .command-query {
+    gap: 14px;
+    padding: 0 12px 0 17px;
+    border-bottom: 1px solid var(--border);
+    color: var(--accent);
+  }
+
+  input {
+    flex: 1;
+    color: var(--fg);
+    caret-color: var(--accent);
+    font-size: 17px;
+    letter-spacing: -0.022em;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  input::placeholder {
+    color: var(--subtle);
+  }
+
+  .command-query button {
+    width: 44px;
+    height: 44px;
+    justify-content: center;
+    color: var(--sub);
+  }
+
+  .command-query button svg {
+    display: none;
+  }
+
+  .command-results {
+    padding: 7px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding: 5px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  small {
+    display: block;
+    padding: 9px 10px 6px;
+    color: var(--subtle);
+    font-size: 12px;
+    font-weight: 540;
+  }
+
+  .command-results button {
+    width: 100%;
+    min-height: 41px;
+    justify-content: start;
+    gap: 12px;
+    padding: 0 10px;
+    white-space: nowrap;
+    transition: none;
+    text-align: start;
+  }
+
+  button[aria-selected='true'] {
+    background: var(--hi);
+  }
+
+  .command-art {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    flex: 0 0 27px;
+    color: var(--sub);
+  }
+
+  .command-art img {
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    object-fit: cover;
+  }
+
+  .command-art[data-icon='files'] svg {
+    color: var(--bright_blue, var(--accent));
+    fill: color-mix(in srgb, currentColor 22%, transparent);
+  }
+
+  .command-art[data-icon='terminal'] {
+    color: var(--green, var(--accent));
+  }
+
+  .command-art[data-icon='editor'] {
+    color: var(--bright_magenta, var(--accent));
+  }
+
+  :is(.command-name, .command-hint) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .command-hint {
+    margin-left: auto;
+    max-width: 48%;
+    color: var(--subtle);
+    font-size: 12px;
+  }
+
+  .command-empty {
+    height: 100%;
+    gap: 10px;
+    justify-content: center;
+    color: var(--sub);
+  }
+
+  .command-footer {
+    gap: 6px;
+    padding: 0 14px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--sub);
+    font-size: 12px;
+  }
+
+  .command-footer strong {
+    font: 800 17px/1 var(--mono);
+    color: var(--focus);
+  }
+
+  .command-footer span:first-of-type {
+    margin-left: auto;
+  }
+
+  .command-footer span:last-of-type {
+    margin-left: 8px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .command-query button:hover {
+      background: var(--hover);
+    }
+  }
+
+  button:active {
+    background: var(--hover);
+  }
+
+  @media (max-width: 719px) {
+    width: min(610px, 100% - 16px);
+    height: min(545px, 100% - 16px);
+    grid-template-rows: 53px minmax(0, 1fr);
+    border-radius: 15px;
+
+    .command-footer,
+    .command-query kbd {
+      display: none;
+    }
+
+    .command-query {
+      gap: 7px;
+      padding: 0 4px 0 12px;
+    }
+
+    input {
+      font-size: 16px;
+    }
+
+    .command-query button svg {
+      display: block;
+    }
+
+    .command-results button {
+      min-height: 46px;
+    }
+  }
+}

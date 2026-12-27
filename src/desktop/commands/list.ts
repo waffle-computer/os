@@ -10,6 +10,7 @@ import {
 export const CommandIcon = {
   Files: 'files',
   Settings: 'settings',
+  Preference: 'preference',
   Terminal: 'terminal',
   Editor: 'editor',
   Folder: 'folder',
@@ -29,7 +30,7 @@ export const CommandIcon = {
 } as const
 export type CommandIconValue = (typeof CommandIcon)[keyof typeof CommandIcon]
 
-const Group = {
+export const CommandGroup = {
   Apps: 'Applications',
   Settings: 'Settings',
   Themes: 'Themes',
@@ -40,7 +41,7 @@ const Group = {
   Layout: 'Layout',
   Files: 'Files',
 } as const
-type GroupName = (typeof Group)[keyof typeof Group]
+type GroupName = (typeof CommandGroup)[keyof typeof CommandGroup]
 
 export interface CommandItem {
   readonly title: string
@@ -75,10 +76,10 @@ export interface CommandProviders {
 const arrangeIds = new Set<CatalogueEntry['id']>(ARRANGE_ENTRIES.map((entry) => entry.id))
 
 const catalogue = Map.groupBy<GroupName, CatalogueEntry>(WM_CATALOGUE, ({ id }) => {
-  if (id === WmShortcut.NewTerminal) return Group.Apps
-  if (id === WmShortcut.CycleLayout) return Group.Layout
-  if (id === WmShortcut.ToggleOverview) return Group.Workspaces
-  return Group.Window
+  if (id === WmShortcut.NewTerminal) return CommandGroup.Apps
+  if (id === WmShortcut.CycleLayout) return CommandGroup.Layout
+  if (id === WmShortcut.ToggleOverview) return CommandGroup.Workspaces
+  return CommandGroup.Window
 })
 const halves = new Set<CatalogueEntry['id']>([
   ArrangeAction.LeftHalf,
@@ -101,8 +102,8 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   const list: Command[] = []
   function add(group: GroupName, icon: CommandIconValue, items: readonly CommandItem[] = []) {
     for (const item of items) list.push({ ...item, group, icon: item.icon ?? icon })
-    if (group === Group.Window && target === null) return
-    const client = group === Group.Window ? target : null
+    if (group === CommandGroup.Window && target === null) return
+    const client = group === CommandGroup.Window ? target : null
     for (const { id, title } of catalogue.get(group) ?? []) {
       list.push({
         group,
@@ -114,17 +115,20 @@ export function commandList(providers: CommandProviders): readonly Command[] {
       })
     }
   }
-  add(Group.Apps, CommandIcon.App, providers.apps)
-  add(Group.Settings, CommandIcon.Settings, providers.settings)
-  add(Group.Themes, CommandIcon.Theme, providers.themes)
-  add(Group.System, CommandIcon.Lock, [{ title: 'Lock screen', run: providers.lock }])
-  add(Group.Windows, CommandIcon.Window, providers.windows)
-  add(Group.Workspaces, CommandIcon.Workspace, providers.workspaces)
-  add(Group.Window, CommandIcon.Window)
-  add(Group.Layout, CommandIcon.Layout, providers.layouts)
-  add(Group.Files, CommandIcon.File, providers.files)
+  add(CommandGroup.Apps, CommandIcon.App, providers.apps)
+  add(CommandGroup.Settings, CommandIcon.Preference, providers.settings)
+  add(CommandGroup.Themes, CommandIcon.Theme, providers.themes)
+  add(CommandGroup.System, CommandIcon.Lock, [{ title: 'Lock screen', run: providers.lock }])
+  add(CommandGroup.Windows, CommandIcon.Window, providers.windows)
+  add(CommandGroup.Workspaces, CommandIcon.Workspace, providers.workspaces)
+  add(CommandGroup.Window, CommandIcon.Window)
+  add(CommandGroup.Layout, CommandIcon.Layout, providers.layouts)
+  add(CommandGroup.Files, CommandIcon.File, providers.files)
   return list
 }
+
+const METADATA_WEIGHT = 0.8
+const ALL_MATCHES = 0
 
 /** Search all providers together, keeping title hits ahead of equally strong metadata hits. */
 export function commandSearch(items: readonly Command[]) {
@@ -134,9 +138,9 @@ export function commandSearch(items: readonly Command[]) {
     if (!query) return items
     return fuzzysort
       .go(query, index, {
-        limit: 0,
+        limit: ALL_MATCHES,
         threshold: 0,
-        scoreFn: (match) => (match[0]?.score ? match.score : match.score * 0.8),
+        scoreFn: (match) => (match[0]?.score ? match.score : match.score * METADATA_WEIGHT),
       })
       .map((match) => match.obj)
   }
