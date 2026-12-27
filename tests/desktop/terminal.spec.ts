@@ -88,7 +88,7 @@ test('reflow preserves a draft and never replays a desktop action', async ({ pag
   await expect(sample).toContainText('abcdefghijklmnopqrstuvwxyz')
   await expect(sample).toContainText('0123456789')
   await expect(sample).toContainText('0Oo 1Il|')
-  await expect(sample).toContainText('() [] {} <>')
+  await expect(sample).toContainText('()[]{} <>')
   await expect(sample).not.toContainText(/git status|working tree|echo/i)
   await expect(sample).toHaveCSS('font-family', /JetBrains Mono Variable/)
   await expect(sample).toHaveCSS('font-weight', '400')
@@ -125,6 +125,32 @@ test('reflow preserves a draft and never replays a desktop action', async ({ pag
   await expect(input(page)).toHaveCount(1)
   await expect(input(page)).toBeFocused()
   await expect(current(page)).toContainText('❯ echo ready')
+})
+
+test('the font slider stays in place as the specimen wraps on a narrow screen', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 750 })
+  await page.goto('/')
+  await page
+    .getByRole('navigation', { name: 'Taskbar' })
+    .getByRole('button', { name: 'Settings' })
+    .click()
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('button', { name: 'Terminal' })
+    .click()
+  const slider = page.getByRole('slider', { name: 'Font size' })
+  const sample = page.getByRole('group', { name: 'Terminal font preview' })
+  await slider.press('Home')
+  await expect(sample).toHaveCSS('font-size', '12px')
+  await page.evaluate(() => document.fonts.ready)
+  await expect(slider).toBeInViewport({ ratio: 1 })
+  const position = await slider.boundingBox()
+  await slider.press('End')
+  await expect(sample).toHaveCSS('font-size', '22px')
+  expect(await sample.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(await slider.boundingBox()).toEqual(position)
 })
 
 test.describe('touch', () => {

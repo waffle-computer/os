@@ -126,7 +126,7 @@ function TerminalSettings(props: SettingsView) {
         </div>
         <div>0123456789</div>
         <div class='similar-glyphs'>{'0Oo  1Il|  2Z  5S  8B'}</div>
-        <div>{'() [] {} <> /\\ :; ,.'}</div>
+        <div>{'()[]{} <> /\\ :; ,.'}</div>
       </div>
       <div class='settings-options'>
         <Range
