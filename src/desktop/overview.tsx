@@ -114,6 +114,13 @@ export function Overview(props: { desktop: Desktop }) {
     props.desktop.dismiss()
     spaces().focus(id)
   }
+  const dragWindow = (event: PointerEvent, id: string) => {
+    const source = spaces()
+    const target = source.capture(id)
+    drag(event, owner.signal, (to) => {
+      if (target.current()) source.move(target.id, to)
+    })
+  }
   return (
     <section class='spaces' role='dialog' aria-label='Workspaces'>
       <div class='spaces-actions'>
@@ -184,7 +191,7 @@ export function Overview(props: { desktop: Desktop }) {
                       class='space-handle'
                       title={windowById(id).label}
                       onClick={() => focus(id)}
-                      onPointerDown={(e) => drag(e, owner.signal, (to) => spaces().move(id, to))}
+                      onPointerDown={(e) => dragWindow(e, id)}
                     >
                       {name(id)}
                     </button>
