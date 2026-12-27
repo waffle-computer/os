@@ -18,6 +18,7 @@
       "solid/imports": "error",
       "solid/no-accessor-as-prop": "error",
       "solid/no-boolean-enumerated-attribute": "error",
+      "solid/no-destructure": "error",
       "solid/no-single-arg-create-effect": "error",
       "solid/no-store-mutation-outside-setter": "error",
       "solid/no-unknown-namespaces": "error",
