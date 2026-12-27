@@ -14,7 +14,9 @@
     "test": "bun test",
     "e2e": "playwright test",
     "desktop:build": "vite build --config desktop.config.ts",
-    "desktop:dev": "vite --config desktop.config.ts"
+    "desktop:dev": "vite --config desktop.config.ts",
+    "desktop:serve": "bun scripts/desktop-server.ts",
+    "desktop:e2e": "playwright test --config desktop.playwright.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",

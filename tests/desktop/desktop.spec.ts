@@ -1,0 +1,163 @@
+import { expect, test, type Page, type Locator } from '@playwright/test'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const task = (page: Page, name: string) =>
+  page.getByRole('navigation', { name: 'Taskbar' }).getByRole('button', { name, exact: true })
+const terminal = (page: Page) => page.getByRole('textbox', { name: 'Terminal input' })
+const topBar = (page: Page) => page.locator('.desktop-top')
+const bottomBar = (page: Page) => page.locator('.desktop-bottom')
+const errors = new WeakMap<Page, string[]>()
+
+test.beforeEach(async ({ page }) => {
+  const seen: string[] = []
+  errors.set(page, seen)
+  page.on('pageerror', (error) => seen.push(error.message))
+  await page.goto('/')
+  await expect(terminal(page)).toBeVisible()
+})
+
+test.afterEach(({ page }) => expect(errors.get(page)).toEqual([]))
+
+async function pick(page: Page, query: string, title: string) {
+  await task(page, 'Command bar').click()
+  await page.getByRole('combobox').fill(query)
+  await page.getByRole('option', { name: title, exact: true }).click()
+}
+async function rect(locator: Locator) {
+  const box = await locator.boundingBox()
+  if (!box) throw new Error('Expected a visible control')
+  return box
+}
+
+test('one shell uses the full area between equal bars for every layout', async ({ page }) => {
+  const viewport = page.viewportSize()!
+  const top = await rect(topBar(page)),
+    bottom = await rect(bottomBar(page))
+  expect(top.width).toBe(viewport.width)
+  expect(top.y).toBe(0)
+  expect(bottom).toEqual({ ...top, y: viewport.height - top.height })
+  await expect(page.locator('.wos-win')).toHaveCount(1)
+  await expect(button(page, 'Window layout')).toContainText('Floating')
+  await terminal(page).fill('echo my project')
+  await terminal(page).press('Enter')
+  await terminal(page).press('Control+p')
+  await expect(terminal(page)).toHaveValue('echo my project')
+  for (const name of ['Floating', 'Tiling', 'Scrolling']) {
+    await button(page, 'Window layout').click()
+    await button(page, name).click()
+    await expect(button(page, 'Window layout')).toContainText(name)
+    await button(page, 'Maximize').click()
+    await expect
+      .poll(() => rect(page.locator('.wos-win')))
+      .toEqual({ x: 0, y: top.height, width: viewport.width, height: bottom.y - top.height })
+    await button(page, 'Restore').click()
+    await expect(terminal(page)).toHaveValue('echo my project')
+  }
+})
+
+test('hosted shortcuts open one search and act on the captured client', async ({ page }) => {
+  const shortcut = await task(page, 'Command bar').innerText()
+  await terminal(page).press(shortcut.includes('⌘') ? 'Meta+p' : 'Alt+Shift+k')
+  await expect(page.getByRole('combobox')).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(task(page, 'Settings')).toHaveAttribute('aria-current', 'true')
+  await pick(page, 'right half', 'Right Half')
+  const half = page.locator('.wos-win[data-app-id="Settings"]')
+  await expect.poll(async () => (await rect(half)).x).toBe(page.viewportSize()!.width / 2)
+  await expect(task(page, 'Terminal')).toHaveAttribute('data-running', 'true')
+  await expect(task(page, 'Terminal')).not.toHaveAttribute('aria-current', 'true')
+})
+
+test('rooted Files and command search see the same create, rename and delete', async ({ page }) => {
+  await task(page, 'Files').click()
+  await button(page, 'New file').click()
+  const form = page.locator('form.wf-form')
+  await form.getByLabel('Name').fill('breakfast.txt')
+  await form.getByLabel('File contents').fill('Waffles and tea')
+  await button(page, 'Create').click()
+  await expect(button(page, 'breakfast.txt')).toBeVisible()
+  await pick(page, 'breakfast', 'breakfast.txt')
+  await expect(page.locator('.wf-preview')).toContainText('Waffles and tea')
+  await button(page, 'Rename').click()
+  await form.getByLabel('Name').fill('brunch.txt')
+  await form.locator('[type=submit]').click()
+  await expect(page.getByText('brunch.txt', { exact: true }).first()).toBeVisible()
+  await button(page, 'brunch.txt').click()
+  await button(page, 'Delete').click()
+  await form.getByText('Cancel').click()
+  await button(page, 'Delete').click()
+  await form.locator('[type=submit]').click()
+  await expect(form).toBeHidden()
+  await expect(button(page, 'brunch.txt')).toHaveCount(0)
+  await task(page, 'Command bar').click()
+  await page.getByRole('combobox').fill('brunch.txt')
+  await expect(page.getByRole('option', { name: 'brunch.txt' })).toHaveCount(0)
+})
+
+test('dragging snaps, and moving in overview preserves the same terminal input', async ({
+  page,
+}) => {
+  const title = page.locator('.wos-win-bar')
+  await terminal(page).fill('unfinished line')
+  const b = await rect(title)
+  await page.mouse.move(b.x + b.width / 2, b.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(2, 312, { steps: 10 })
+  await expect(page.locator('.wos-wm-hint.is-shown')).toBeVisible()
+  await page.mouse.up()
+  await expect
+    .poll(async () => (await rect(page.locator('.wos-win'))).width)
+    .toBe(page.viewportSize()!.width / 2)
+  await button(page, 'All workspaces').click()
+  await page.locator('.space-clients button').dragTo(button(page, 'Open Desktop 2'))
+  await expect(page.locator('.space').nth(1)).toContainText('Terminal')
+  await button(page, 'Open Desktop 2').click()
+  await expect(terminal(page)).toHaveValue('unfinished line')
+  await button(page, 'Desktop 1').click()
+  await expect(terminal(page)).toHaveCount(0)
+  await button(page, 'Desktop 2').click()
+  await expect(terminal(page)).toHaveValue('unfinished line')
+})
+
+test('change the theme, lock and unlock without running background commands', async ({ page }) => {
+  await task(page, 'Settings').click()
+  await button(page, 'Everforest').click()
+  await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
+  await expect(page.locator('.system-info')).toContainText('Everforest')
+  await button(page, 'Lock screen').click()
+  await page.keyboard.press('Alt+Shift+Enter')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Alt+Shift+Space')
+  await expect(page.locator('.lock-clock')).toBeVisible()
+  await page.locator('.lock-clock').click()
+  await button(page, 'Unlock').click()
+  await expect(page.locator('.wos-win')).toHaveCount(2)
+  await expect(button(page, 'Window layout')).toContainText('Floating')
+  await page.reload()
+  await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
+})
+
+test.describe('touch', () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+  test('one visible client, the live card picker, and a reachable command bar', async ({
+    page,
+  }) => {
+    await task(page, 'Files').tap()
+    await expect(button(page, 'New file')).toBeVisible()
+    await task(page, 'Settings').tap()
+    await expect(button(page, 'Nord')).toBeVisible()
+    await expect(page.locator('.wos-win:visible')).toHaveCount(1)
+    await task(page, 'App overview').tap()
+    await expect(page.locator('.wos-card:not(.wos-card-action)')).toHaveCount(3)
+    await page.keyboard.press('Escape')
+    await task(page, 'Command bar').tap()
+    await page.getByRole('combobox').fill('Tokyo Night')
+    await page.getByRole('option', { name: 'Tokyo Night' }).tap()
+    await expect(page.locator('.desktop-layer')).toBeHidden()
+    await button(page, 'Lock screen').tap()
+    await page.locator('.lock-clock').tap()
+    await button(page, 'Unlock').tap()
+    await expect(task(page, 'Settings')).toHaveAttribute('aria-current', 'true')
+  })
+})

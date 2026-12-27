@@ -1,0 +1,27 @@
+import { defineConfig } from '@playwright/test'
+import getPort from 'get-port'
+
+const host = '127.0.0.1'
+const port = process.env.DESKTOP_PREVIEW_PORT ?? String(await getPort({ host }))
+process.env.DESKTOP_PREVIEW_PORT = port
+const baseURL = process.env.DESKTOP_URL ?? 'http://' + host + ':' + port
+
+export default defineConfig({
+  testDir: 'tests/desktop',
+  timeout: 60000,
+  expect: { timeout: 15000 },
+  workers: 1,
+  use: { baseURL, reducedMotion: 'reduce' },
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    { name: 'webkit', use: { browserName: 'webkit' } },
+  ],
+  webServer: process.env.DESKTOP_URL
+    ? undefined
+    : {
+        command: 'bun run desktop:serve',
+        env: { PORT: port, HOST: host },
+        url: baseURL,
+        reuseExistingServer: false,
+      },
+})
