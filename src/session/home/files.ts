@@ -1,13 +1,16 @@
 import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from '../catalog'
-import { decode, DURABLE, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
+import { decode, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
 
 export { Kind }
 export const HOME_PATH = '~'
 const PREFIX = HOME_PATH + '/'
 const VISIBLE = 'visible'
+const CLOSED = 'closed'
+const CHANGED = 'This item has changed. Select it again.'
 const PREVIEW_BYTES = 1024 * 1024
 const names = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+type HomeFilesystem = Pick<RuntimeFilesystem, 'root'> & Partial<Pick<RuntimeFilesystem, 'watch'>>
 
 export interface FileEntry {
   readonly name: string
@@ -57,6 +60,8 @@ export function fileError(error: unknown) {
       return 'That name is already in use.'
     case Errno.ENOENT:
       return 'This item no longer exists.'
+    case Errno.ESTALE:
+      return CHANGED
     case Errno.ENOTDIR:
       return 'This item is no longer a folder.'
     case Errno.ELOOP:
@@ -70,36 +75,64 @@ export function fileError(error: unknown) {
   }
 }
 
-// A close rejects new work but lets admitted mutations settle before the session saves.
-function mutations(signal: AbortSignal) {
-  const writing = new Set<Promise<void>>()
-  function mutation<Args extends unknown[]>(work: (...args: Args) => Promise<void>) {
+// A close stops the watch and joins admitted mutations before the session saves.
+function tasks(signal: AbortSignal) {
+  const running = new Set<Promise<void>>()
+  function track<Args extends unknown[]>(work: (...args: Args) => Promise<void>) {
     return (...args: Args) => {
       if (signal.aborted) return Promise.reject(signal.reason)
       const pending = work(...args)
-      writing.add(pending)
-      return pending.finally(() => writing.delete(pending))
+      running.add(pending)
+      return pending.finally(() => running.delete(pending))
     }
   }
-  return { mutation, drain: () => Promise.allSettled(writing) }
+  return { track, drain: () => Promise.allSettled(running) }
 }
 
-export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: string) {
+// Only the session's fixed Home path reaches the runtime watch. Event names never
+// become paths. On a change or overflow, read through the confined root again.
+function watchHome(fs: HomeFilesystem, home: string, signal: AbortSignal) {
+  const observe = fs.watch?.bind(fs)
+  if (!observe) return
+  return async (changed: () => void) => {
+    let failure: Error | undefined
+    const handle = observe(home, {
+      recursive: true,
+      onBatch(batch) {
+        if (!signal.aborted && batch.kind !== CLOSED) changed()
+      },
+      onError(error) {
+        failure = error
+      },
+    })
+    const close = () => handle.close()
+    signal.addEventListener('abort', close, { once: true })
+    await handle.closed.finally(() => signal.removeEventListener('abort', close))
+    if (!signal.aborted)
+      throw new Error('Live updates stopped. Refresh to see changes.', { cause: failure })
+  }
+}
+
+/** The full set of actions is for a Home where Files is the only writer. */
+export async function desktopFiles(fs: HomeFilesystem, home: string) {
   const root = await fs.root(home, ROOT_OPTIONS)
   const lifetime = new AbortController()
   const { signal } = lifetime
-  const { mutation, drain } = mutations(signal)
+  const { track, drain } = tasks(signal)
+  const watch = watchHome(fs, home, signal)
 
   async function list(path: string) {
     signal.throwIfAborted()
     const entries: FileEntry[] = []
     for await (const page of root.readdir(path === HOME_PATH ? '.' : relative(path))) {
+      signal.throwIfAborted()
       for (const { name: bytes, kind, ino } of page) {
         if (kind !== Kind.File && kind !== Kind.Directory) continue
         const name = filename(bytes)
         if (name && validName(name)) entries.push({ name, path: path + '/' + name, kind, ino })
       }
     }
+    signal.throwIfAborted()
     return entries
   }
 
@@ -107,6 +140,7 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
     signal.throwIfAborted()
     if (path === HOME_PATH) return Kind.Directory
     const stat = await root.stat(relative(path), { follow: false })
+    signal.throwIfAborted()
     if (stat.kind === Kind.File || stat.kind === Kind.Directory) return stat.kind
     throw new Error('Only files and folders can be opened.')
   }
@@ -114,6 +148,7 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
   async function read(path: string) {
     signal.throwIfAborted()
     const { bytes } = await root.readFile(relative(path), { maxBytes: PREVIEW_BYTES })
+    signal.throwIfAborted()
     try {
       if (!bytes.includes(0)) return decode(bytes)
     } catch {
@@ -142,21 +177,16 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
     if (from !== to) await root.rename(from, to, { noReplace: true })
   }
 
-  async function remove(entry: FileEntry) {
-    const path = relative(entry.path)
-    const file = await checkEntry(root, path, entry)
-    signal.throwIfAborted()
-    if (file.kind === Kind.Directory) {
-      await root.unlink(path, { recursive: true })
-      return
-    }
-    await root.unlink(path, { ifVersion: file.version })
-  }
-
-  async function watch(changed: () => void) {
-    for await (const batch of root.watch({ signal, recursive: true })) {
-      if (!signal.aborted && batch.kind !== DURABLE) changed()
-    }
+  function remover(kind: FileEntry['kind']) {
+    return track(async (entry: FileEntry) => {
+      if (entry.kind !== kind) throw new Error(CHANGED)
+      const path = relative(entry.path)
+      const file = await checkEntry(root, path, entry)
+      signal.throwIfAborted()
+      const options =
+        kind === Kind.File ? { ifVersion: file.version } : { recursive: true as const }
+      if (!(await root.unlink(path, options))) throw new Error(CHANGED)
+    })
   }
 
   async function dispose() {
@@ -169,10 +199,11 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
     list,
     kind,
     read,
-    create: mutation(create),
-    rename: mutation(rename),
-    remove: mutation(remove),
-    watch,
+    create: track(create),
+    rename: track(rename),
+    removeFile: remover(Kind.File),
+    removeFolder: remover(Kind.Directory),
+    watch: watch && track(watch),
     dispose,
   }
 }
@@ -180,9 +211,11 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
 async function checkEntry(root: RootedFilesystem, path: string, entry: FileEntry) {
   const stat = await root.stat(path, { follow: false })
   if (stat.ino !== entry.ino || stat.kind !== entry.kind) {
-    throw new Error('This item has changed. Select it again.')
+    throw new Error(CHANGED)
   }
   return stat
 }
 
-export type DesktopFiles = Awaited<ReturnType<typeof desktopFiles>>
+type AllFiles = Awaited<ReturnType<typeof desktopFiles>>
+type Exclusive = 'create' | 'rename' | 'removeFolder'
+export type DesktopFiles = Omit<AllFiles, Exclusive> & Partial<Pick<AllFiles, Exclusive>>

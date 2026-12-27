@@ -1,8 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
-import { Errno } from '@waffle-os/runtime'
+import {
+  createRuntime,
+  Errno,
+  type FilesystemWatchOptions,
+  type RuntimeFilesystem,
+} from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { errno, stat } from '../../../src/session/disk'
 import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/home/files'
+import { DesktopRoots } from '../../../src/session/home/open'
 import { Sort, View } from '../../../src/desktop/files/list'
 import { type FilesState, FilesModel } from '../../../src/desktop/files/model'
 
@@ -13,17 +19,37 @@ afterEach(async () => {
   cleanup.length = 0
 })
 
-async function fixture(decorate: (port: DesktopFiles) => DesktopFiles = (port) => port) {
+async function fixture(
+  decorate: (port: DesktopFiles) => DesktopFiles = (port) => port,
+  watch?: RuntimeFilesystem['watch'],
+) {
   const disk = await createTestFilesystem()
   cleanup.push(disk.dispose)
   const root = await disk.root('/')
   cleanup.push(() => root.close())
   await root.mkdir('home/user/Projects/src', { recursive: true })
   await root.mkdir('other')
-  const port = await desktopFiles(disk, '/home/user')
+  const port = await desktopFiles({ root: disk.root, watch }, '/home/user')
   const model = await FilesModel.create(decorate(port))
   cleanup.push(() => model.dispose())
   return { root, model, disk, port }
+}
+
+// The test disk supplies only rooted operations. Watch the real runtime's Home.
+async function liveFixture(start?: string) {
+  const runtime = createRuntime({ filesystem: { storage: 'memory' } })
+  cleanup.push(() => runtime.dispose())
+  const fs = runtime.filesystem
+  await fs.ready()
+  await fs.mkdirp('/home/user/Projects/src')
+  const root = await fs.root('/')
+  cleanup.push(() => root.close())
+  const roots = new DesktopRoots()
+  cleanup.push(() => roots.drain())
+  const port = await roots.open(fs, new AbortController().signal)
+  const model = await FilesModel.create(port, start)
+  cleanup.push(() => model.dispose())
+  return { model, root, fs }
 }
 
 function until(model: FilesModel, done: (state: FilesState) => boolean) {
@@ -39,6 +65,9 @@ function until(model: FilesModel, done: (state: FilesState) => boolean) {
 
 test('new folders and files, preview, rename and confirmed removal share one home tree', async () => {
   const { model, root } = await fixture()
+  expect(model.canCreate).toBe(true)
+  expect(model.canRename).toBe(true)
+  expect(model.canRemove(model.state.entries[0]!)).toBe(true)
   await model.open('~/Projects')
   await model.create('Docs', Kind.Directory)
   await model.open('~/Projects/Docs')
@@ -112,16 +141,17 @@ test('filters and sorts the current directory while keeping folders first', asyn
 })
 
 test('watches changes by other clients and invalidates command results', async () => {
-  const { model, root } = await fixture()
+  const { model, root, fs } = await liveFixture()
   expect(await model.search()).toHaveLength(2)
   const added = until(model, (state) => state.entries.some((entry) => entry.name === 'Inbox'))
   await root.mkdir('home/user/Inbox')
   await added
   expect((await model.search()).some((entry) => entry.name === 'Inbox')).toBe(true)
-  await model.create('note', Kind.File, 'one')
-  await model.open('~/note')
+  await fs.writeFile('/home/user/Projects/note', 'one', { exclusive: true })
+  await model.open('~/Projects/note')
+  expect(model.state.preview?.text).toBe('one')
   const updated = until(model, (state) => state.preview?.text === 'two')
-  const file = await root.open('home/user/note', { access: 'write' })
+  const file = await root.open('home/user/Projects/note', { access: 'write' })
   await file.write(new TextEncoder().encode('two'))
   await file.close()
   await updated
@@ -129,9 +159,64 @@ test('watches changes by other clients and invalidates command results', async (
     model,
     (state) => !state.preview && !state.entries.some((entry) => entry.name === 'note'),
   )
-  await root.unlink('home/user/note')
+  await root.unlink('home/user/Projects/note')
   await removed
   await model.dispose()
+})
+
+test('an overflow rereads Home and a stopped watch leaves search and refresh usable', async () => {
+  const closed = Promise.withResolvers<void>()
+  let watcher: FilesystemWatchOptions | undefined
+  const { model, root } = await fixture(undefined, (path, options) => {
+    expect(path).toBe('/home/user')
+    expect(options?.recursive).toBe(true)
+    watcher = options
+    return { close: closed.resolve, closed: closed.promise }
+  })
+  expect(await model.search()).toHaveLength(2)
+  await root.mkdir('home/user/Inbox')
+  const inbox = until(model, (state) => state.places.includes('~/Inbox'))
+  watcher!.onBatch!({ kind: 'overflow', events: [] })
+  await inbox
+  expect(await model.search()).toHaveLength(3)
+  const stopped = until(model, (state) => Boolean(state.error))
+  watcher!.onError!(new Error('watch stopped'))
+  closed.resolve()
+  await stopped
+  expect(model.state.error).toContain('Refresh')
+  await root.mkdir('home/user/Incoming')
+  expect(await model.search()).toHaveLength(4)
+  model.setFilter('inc')
+  const shown = until(model, (state) => state.entries[0]?.name === 'Incoming')
+  model.reload()
+  await shown
+  expect(model.state.filter).toBe('inc')
+  expect(model.state.error).toBeUndefined()
+})
+
+test('retiring a port closes its watch and ignores late notifications', async () => {
+  const closed = Promise.withResolvers<void>()
+  let watcher: FilesystemWatchOptions | undefined
+  let closes = 0
+  let notifications = 0
+  const watch: RuntimeFilesystem['watch'] = (_, options) => {
+    watcher = options
+    return {
+      closed: closed.promise,
+      close() {
+        closes++
+        closed.resolve()
+      },
+    }
+  }
+  const { model, port } = await fixture((port) => ({ ...port, watch: undefined }), watch)
+  const watching = port.watch!(() => notifications++)
+  await model.dispose()
+  await watching
+  watcher!.onBatch!({ kind: 'overflow', events: [] })
+  expect(closes).toBe(1)
+  expect(notifications).toBe(0)
+  await expect(port.watch!(() => {})).rejects.toThrow()
 })
 
 test('older preview reads cannot overwrite later navigation or publish stale errors', async () => {
@@ -170,9 +255,7 @@ test('rejects stale deletion and removes a confirmed folder without following li
 })
 
 test('a removed folder drops out of Places and navigation falls back to Home', async () => {
-  const { root, disk } = await fixture()
-  const model = await FilesModel.create(await desktopFiles(disk, '/home/user'), '~/Projects/src')
-  cleanup.push(() => model.dispose())
+  const { root, model } = await liveFixture('~/Projects/src')
   expect(model.state.places).toContain('~/Projects/src')
   const home = until(model, (state) => state.path === '~')
   await root.rmdir('home/user/Projects/src')

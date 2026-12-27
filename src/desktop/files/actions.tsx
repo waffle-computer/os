@@ -16,32 +16,32 @@ export type Edit =
 
 export type Begin = (edit: Edit) => void
 
-export function Actions(props: { entry?: FileEntry; begin: Begin }) {
+function removable(model: FilesModel, entry?: FileEntry) {
+  if (entry && model.canRemove(entry)) return entry
+}
+
+export function Actions(props: { model: FilesModel; entry?: FileEntry; begin: Begin }) {
   return (
-    <div class='wf-actions'>
-      <Show
-        when={props.entry}
-        fallback={
-          <>
-            <button
-              aria-label={Action.File}
-              title={Action.File}
-              onClick={() => props.begin({ action: Action.File })}
-            >
-              <FilePlus2 size={16} />
-            </button>
-            <button
-              aria-label={Action.Folder}
-              title={Action.Folder}
-              onClick={() => props.begin({ action: Action.Folder })}
-            >
-              <FolderPlus size={16} />
-            </button>
-          </>
-        }
-      >
-        {(entry) => (
-          <>
+    <Show when={props.entry ?? props.model.canCreate}>
+      <div class='wf-actions'>
+        <Show when={!props.entry && props.model.canCreate}>
+          <button
+            aria-label={Action.File}
+            title={Action.File}
+            onClick={() => props.begin({ action: Action.File })}
+          >
+            <FilePlus2 size={16} />
+          </button>
+          <button
+            aria-label={Action.Folder}
+            title={Action.Folder}
+            onClick={() => props.begin({ action: Action.Folder })}
+          >
+            <FolderPlus size={16} />
+          </button>
+        </Show>
+        <Show when={props.model.canRename && props.entry}>
+          {(entry) => (
             <button
               aria-label={Action.Rename}
               title={Action.Rename}
@@ -49,6 +49,10 @@ export function Actions(props: { entry?: FileEntry; begin: Begin }) {
             >
               <Pencil size={15} />
             </button>
+          )}
+        </Show>
+        <Show when={removable(props.model, props.entry)}>
+          {(entry) => (
             <button
               aria-label={Action.Delete}
               title={Action.Delete}
@@ -56,10 +60,10 @@ export function Actions(props: { entry?: FileEntry; begin: Begin }) {
             >
               <Trash2 size={15} />
             </button>
-          </>
-        )}
-      </Show>
-    </div>
+          )}
+        </Show>
+      </div>
+    </Show>
   )
 }
 
@@ -146,7 +150,7 @@ export function EditForm(props: {
           <p role='alert'>{props.error}</p>
         </Show>
         <div class='wf-buttons'>
-          <Show when={!deleting() && entry()}>
+          <Show when={!deleting() && removable(props.model, entry())}>
             {(item) => (
               <button
                 type='button'

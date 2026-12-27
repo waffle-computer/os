@@ -1,4 +1,4 @@
-import { Braces, Ellipsis, FileCode2, FileText, Folder, X } from '@lucide/solid'
+import { Braces, Ellipsis, FileCode2, FileText, Folder, Trash2, X } from '@lucide/solid'
 import { createSignal, For, onSettled, Show } from 'solid-js'
 import { type FileEntry, Kind } from '../../session/home/files'
 import { Action, Actions, type Begin, type Edit, EditForm } from './actions'
@@ -37,15 +37,23 @@ function Glyph(props: { entry: FileEntry }) {
 }
 
 function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
-  const edit = () => props.begin({ action: Action.Rename, entry: props.entry })
+  const canRemove = () => props.model.canRemove(props.entry)
+  const canEdit = () => props.model.canRename || canRemove()
+  function edit() {
+    const action = props.model.canRename ? Action.Rename : Action.Delete
+    props.begin({ action, entry: props.entry })
+  }
   function shortcut(event: KeyboardEvent) {
-    if (event.key === Key.Rename) edit()
-    if (event.key === Key.Delete) props.begin({ action: Action.Delete, entry: props.entry })
+    if (event.isComposing) return
+    if (event.key === Key.Rename && props.model.canRename) edit()
+    if (event.key === Key.Delete && canRemove())
+      props.begin({ action: Action.Delete, entry: props.entry })
   }
 
   return (
     <li
       onContextMenu={(event) => {
+        if (!canEdit()) return
         event.preventDefault()
         edit()
       }}
@@ -61,14 +69,18 @@ function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
         <bdi>{props.entry.name}</bdi>
         <span class='wf-type'>{fileType(props.entry)}</span>
       </button>
-      <button
-        class='wf-more'
-        aria-label={'Actions for ' + props.entry.name}
-        title='Rename or delete'
-        onClick={edit}
-      >
-        <Ellipsis size={16} />
-      </button>
+      <Show when={canEdit()}>
+        <button
+          class='wf-more'
+          aria-label={(props.model.canRename ? 'Actions for ' : 'Delete ') + props.entry.name}
+          title={props.model.canRename ? 'File actions' : Action.Delete}
+          onClick={edit}
+        >
+          <Show when={props.model.canRename} fallback={<Trash2 size={16} />}>
+            <Ellipsis size={16} />
+          </Show>
+        </button>
+      </Show>
     </li>
   )
 }
@@ -170,7 +182,7 @@ export function FilesApp(props: { model: FilesModel }) {
                 {count()} {count() === 1 ? 'item' : 'items'}
               </span>
             </Show>
-            <Actions entry={state().preview?.entry} begin={begin} />
+            <Actions model={props.model} entry={state().preview?.entry} begin={begin} />
           </div>
         </div>
       </div>

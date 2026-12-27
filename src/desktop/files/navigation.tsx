@@ -12,6 +12,7 @@ import {
   Image,
   LayoutGrid,
   List,
+  RefreshCw,
   Search,
   X,
 } from '@lucide/solid'
@@ -124,6 +125,14 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
         onClick={() => void props.model.forward()}
       >
         <ChevronRight size={17} />
+      </button>
+      <button
+        aria-label='Refresh'
+        title='Refresh'
+        disabled={props.state.saving}
+        onClick={() => props.model.reload()}
+      >
+        <RefreshCw size={16} />
       </button>
       <Show when={props.searching} fallback={<Trail model={props.model} state={props.state} />}>
         <input

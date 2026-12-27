@@ -1,12 +1,22 @@
 import { expect, test } from 'bun:test'
+import { OwnerLossReason, type RootedFilesystem } from '@waffle-os/runtime'
+import { FilesModel } from '../../../src/desktop/files/model'
+import { Mode } from '../../../src/session/catalog'
 import { HOME_PATH, Kind } from '../../../src/session/home/files'
-import { decode, rooted } from '../../../src/session/disk'
+import { encode, rooted, stat, write } from '../../../src/session/disk'
 import { HOME } from '../../../src/session/storage'
 import { Phase } from '../../../src/session/state'
 import { fixture, joining } from '../fixture'
 
 function failureName(error: unknown) {
   return error instanceof Error ? error.name : undefined
+}
+
+async function seed(disk: ReturnType<typeof fixture>['disk']) {
+  const { signal } = new AbortController()
+  await rooted(await disk, (root) =>
+    write(root, 'home/user/shared.txt', encode('from the shell'), Mode.Data, signal),
+  )
 }
 
 test('opening a view borrows the running guest home and detaching releases only that root', async () => {
@@ -16,28 +26,90 @@ test('opening a view borrows the running guest home and detaching releases only 
   await session.open()
   try {
     const files = await session.openDesktopFiles(view.signal)
-    await files.create(HOME_PATH, 'shared.txt', Kind.File, 'read this from the shell')
-    await rooted(await disk, async (root) => {
-      const file = await root.readFile('home/user/shared.txt')
-      expect(decode(file.bytes)).toBe('read this from the shell')
-      await root.rename('home/user/shared.txt', 'home/user/from-shell.txt')
-    })
-    expect(await files.read('~/from-shell.txt')).toBe('read this from the shell')
-    await expect(files.read('~/../../etc/passwd')).rejects.toThrow()
-    view.abort()
-    expect(await files.create(HOME_PATH, 'retired', Kind.File).catch(failureName)).toBe(
-      'AbortError',
+    await seed(disk)
+    expect(await files.read('~/shared.txt')).toBe('from the shell')
+    await rooted(await disk, (root) =>
+      root.rename('home/user/shared.txt', 'home/user/from-shell.txt'),
     )
+    expect(await files.read('~/from-shell.txt')).toBe('from the shell')
+    await expect(files.read('~/../../etc/passwd')).rejects.toThrow()
+    const [entry] = await files.list(HOME_PATH)
+    view.abort()
+    expect(await files.removeFile(entry!).catch(failureName)).toBe('AbortError')
     await files.dispose()
     expect(session.state.phase).toBe(Phase.Ready)
     const next = await session.openDesktopFiles(new AbortController().signal)
-    expect(await next.read('~/from-shell.txt')).toBe('read this from the shell')
+    expect(await next.read('~/from-shell.txt')).toBe('from the shell')
     await session.close()
     expect(await next.list(HOME_PATH).catch(failureName)).toBe('AbortError')
   } finally {
     await session.close()
   }
 })
+
+test('a live Home lends only version-checked file deletion to the desktop', async () => {
+  const { session, disk } = fixture()
+  await session.open()
+  try {
+    await seed(disk)
+    await rooted(await disk, (root) => root.mkdir('home/user/Projects'))
+    const files = await session.openDesktopFiles(new AbortController().signal)
+    expect(files.create).toBeUndefined()
+    expect(files.rename).toBeUndefined()
+    expect(files.removeFolder).toBeUndefined()
+    const model = await FilesModel.create(files)
+    const [folder, file] = model.state.entries
+    expect(model.canCreate).toBe(false)
+    expect(model.canRename).toBe(false)
+    expect(model.canRemove(folder!)).toBe(false)
+    expect(model.canRemove(file!)).toBe(true)
+    expect(await model.create('new', Kind.File)).toBe(false)
+    expect(await model.create('new', Kind.Directory)).toBe(false)
+    expect(await model.rename(file!, 'renamed')).toBe(false)
+    expect(await model.remove(folder!)).toBe(false)
+    await expect(files.removeFile(folder!)).rejects.toThrow()
+    await model.open(file!.path)
+    expect(model.state.preview?.text).toBe('from the shell')
+    expect(await model.remove(model.state.preview!.entry)).toBe(true)
+    expect(model.state.entries).toEqual([folder!])
+    expect(await rooted(await disk, (root) => stat(root, 'home/user/shared.txt'))).toBeUndefined()
+    await model.dispose()
+  } finally {
+    await session.close()
+  }
+})
+
+test('a file replaced after the final stat survives confirmation', async () => {
+  const { session, fs, disk } = fixture()
+  await session.open()
+  try {
+    await seed(disk)
+    const original = fs.root
+    fs.root = async (path, options) => {
+      const root = await original(path, options)
+      if (path === HOME) replaceBeforeUnlink(root)
+      return root
+    }
+    const files = await session.openDesktopFiles(new AbortController().signal)
+    const model = await FilesModel.create(files)
+    expect(await model.remove(model.state.entries[0]!)).toBe(false)
+    expect(model.state.error).toContain('changed')
+    expect(await files.read('~/shared.txt')).toBe('replacement')
+    expect(await files.read('~/previous')).toBe('from the shell')
+    await model.dispose()
+  } finally {
+    await session.close()
+  }
+})
+
+function replaceBeforeUnlink(root: RootedFilesystem) {
+  const unlink = root.unlink.bind(root)
+  root.unlink = async (path, options) => {
+    await root.rename(path, 'previous')
+    await write(root, 'shared.txt', encode('replacement'), Mode.Data, new AbortController().signal)
+    return unlink(path, options)
+  }
+}
 
 test('a follower cannot open Home through the page it follows', async () => {
   const app = fixture()
@@ -55,17 +127,53 @@ test('a follower cannot open Home through the page it follows', async () => {
   }
 })
 
+test('losing leadership revokes writes and discards a preview still in flight', async () => {
+  const { session, disk, fs } = fixture()
+  await session.open()
+  await seed(disk)
+  const original = fs.root
+  const reading = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  fs.root = async (path, options) => {
+    const root = await original(path, options)
+    if (path !== HOME) return root
+    const read = root.readFile.bind(root)
+    root.readFile = async (name, request) => {
+      const result = await read(name, request)
+      reading.resolve()
+      await release.promise
+      return result
+    }
+    return root
+  }
+  try {
+    const files = await session.openDesktopFiles(new AbortController().signal)
+    const [entry] = await files.list(HOME_PATH)
+    const preview = files.read(entry!.path).catch(failureName)
+    await reading.promise
+    fs.ownershipLost = true
+    fs.onOwnershipLost!({ reason: OwnerLossReason.Superseded, message: 'Another tab took over' })
+    release.resolve()
+    expect(await files.removeFile(entry!).catch(failureName)).toBe('AbortError')
+    expect(await preview).toBe('AbortError')
+  } finally {
+    release.resolve()
+    await session.close()
+  }
+})
+
 test('reset revokes the old port before replacing Home and exposes a fresh root', async () => {
-  const { session } = fixture()
+  const { session, disk } = fixture()
   const { signal } = new AbortController()
   await session.open()
   try {
     const files = await session.openDesktopFiles(signal)
-    await files.create(HOME_PATH, 'before', Kind.File)
+    await seed(disk)
+    const [entry] = await files.list(HOME_PATH)
     const reset = session.resetHome()
-    expect(await files.create(HOME_PATH, 'during', Kind.File).catch(failureName)).toBe('AbortError')
+    expect(await files.removeFile(entry!).catch(failureName)).toBe('AbortError')
     await reset
-    expect(await files.create(HOME_PATH, 'after', Kind.File).catch(failureName)).toBe('AbortError')
+    expect(await files.removeFile(entry!).catch(failureName)).toBe('AbortError')
     const fresh = await session.openDesktopFiles(signal)
     expect(await fresh.list(HOME_PATH)).toEqual([])
     await fresh.dispose()
@@ -104,9 +212,10 @@ test('a late root closes once and before the final save even when its view has g
   expect(events.indexOf('desktop root closed')).toBeLessThan(events.lastIndexOf('flush'))
 })
 
-test('powering down joins a write already accepted by Files before the final save', async () => {
-  const { session, fs, events } = fixture()
+test('powering down joins an admitted deletion before the final save', async () => {
+  const { session, fs, disk, events } = fixture()
   await session.open()
+  await seed(disk)
   const original = fs.root
   const writing = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -115,23 +224,25 @@ test('powering down joins a write already accepted by Files before the final sav
   fs.root = async (path, options) => {
     const root = await original(path, options)
     if (path !== HOME) return root
-    const mkdir = root.mkdir.bind(root)
-    root.mkdir = async (name, mode) => {
+    const unlink = root.unlink.bind(root)
+    root.unlink = async (name, condition) => {
       writing.resolve()
       await release.promise
-      await mkdir(name, mode)
-      events.push('folder created')
+      const removed = await unlink(name, condition)
+      events.push('file removed')
+      return removed
     }
     return root
   }
   const files = await session.openDesktopFiles(new AbortController().signal)
-  const created = files.create(HOME_PATH, 'folder', Kind.Directory)
+  const [entry] = await files.list(HOME_PATH)
+  const removed = files.removeFile(entry!)
   await writing.promise
   const closing = session.close()
   await stopped.promise
   release.resolve()
-  await created
+  await removed
   await closing
-  expect(events.indexOf('folder created')).toBeGreaterThanOrEqual(0)
-  expect(events.indexOf('folder created')).toBeLessThan(events.lastIndexOf('flush'))
+  expect(events.indexOf('file removed')).toBeGreaterThanOrEqual(0)
+  expect(events.indexOf('file removed')).toBeLessThan(events.lastIndexOf('flush'))
 })

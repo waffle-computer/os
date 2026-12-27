@@ -34,7 +34,7 @@ export class FilesModel {
   private readonly listeners = new Set<Listener>()
   private readonly previous: string[] = []
   private readonly next: string[] = []
-  private readonly watching: Promise<void>
+  private watching?: Promise<void>
   private all: readonly FileEntry[] = []
   private index?: Promise<readonly FileEntry[]>
   private request = 0
@@ -58,9 +58,13 @@ export class FilesModel {
     private readonly start: string,
   ) {
     this.watching = port
-      .watch(() => this.changed())
+      .watch?.(() => this.changed())
       .catch((error: unknown) => {
         this.update({ error: fileError(error) })
+      })
+      .finally(() => {
+        this.watching = undefined
+        this.index = undefined
       })
   }
 
@@ -83,6 +87,7 @@ export class FilesModel {
   }
 
   search(): Promise<readonly FileEntry[]> {
+    if (!this.watching) return homeTree(this.port)
     if (!this.index) {
       const index = homeTree(this.port)
       this.index = index
@@ -95,6 +100,11 @@ export class FilesModel {
 
   open(path: string) {
     return this.load(path)
+  }
+
+  reload() {
+    this.clearError()
+    this.changed()
   }
 
   back() {
@@ -128,16 +138,38 @@ export class FilesModel {
     this.update({ error: undefined })
   }
 
+  get canCreate() {
+    return this.port.create !== undefined
+  }
+
+  get canRename() {
+    return this.port.rename !== undefined
+  }
+
+  canRemove(entry: FileEntry) {
+    return this.remover(entry) !== undefined
+  }
+
+  private remover(entry: FileEntry) {
+    return entry.kind === Kind.File ? this.port.removeFile : this.port.removeFolder
+  }
+
   create(name: string, kind: FileEntry['kind'], text?: string) {
-    return this.mutate(() => this.port.create(this.current.path, name, kind, text))
+    const { create } = this.port
+    if (!create) return Promise.resolve(false)
+    return this.mutate(() => create(this.current.path, name, kind, text))
   }
 
   rename(entry: FileEntry, name: string) {
-    return this.mutate(() => this.port.rename(entry, name))
+    const { rename } = this.port
+    if (!rename) return Promise.resolve(false)
+    return this.mutate(() => rename(entry, name))
   }
 
   remove(entry: FileEntry) {
-    return this.mutate(() => this.port.remove(entry))
+    const remove = this.remover(entry)
+    if (!remove) return Promise.resolve(false)
+    return this.mutate(() => remove(entry))
   }
 
   async dispose() {
