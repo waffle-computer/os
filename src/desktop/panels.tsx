@@ -38,8 +38,8 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
   function press(e: KeyboardEvent) {
     if (e.key === 'Tab' || e.isComposing) return
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
-      // A focused button would otherwise turn a modified Space or Enter into a click.
-      if (e.key === 'Enter' || e.key === ' ') e.preventDefault()
+      // Option+Shift+Space types a nonbreaking space but can still click a focused button.
+      if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') e.preventDefault()
       return
     }
     if (e.target instanceof HTMLButtonElement && e.key !== 'Escape') return
