@@ -7,9 +7,17 @@ import type { WindowView } from '../wm'
 const DRAG_DISTANCE = 6
 const PERCENT = 100
 type Destination = (id: string, index: number) => void
+
+function stopDragClick(event: MouseEvent) {
+  // Keyboard activation has no click count.
+  if (event.detail) event.stopImmediatePropagation()
+}
+
 function drag(press: PointerEvent, owner: AbortSignal, drop: Destination) {
   if (!press.isPrimary || press.button !== 0) return
   const node = press.currentTarget as HTMLElement
+  // A cancelled drag may have produced no click.
+  node.removeEventListener('click', stopDragClick, true)
   const doc = node.ownerDocument
   const lifetime = new AbortController()
   const signal = AbortSignal.any([owner, lifetime.signal])
@@ -41,9 +49,13 @@ function drag(press: PointerEvent, owner: AbortSignal, drop: Destination) {
       if (e.pointerId !== press.pointerId) return
       const dx = e.clientX - x,
         dy = e.clientY - y
-      if (!moved && Math.hypot(dx, dy) < DRAG_DISTANCE) return
-      moved = true
-      node.dataset.held = 'true'
+      if (!moved) {
+        if (Math.hypot(dx, dy) < DRAG_DISTANCE) return
+        moved = true
+        node.dataset.held = 'true'
+        // After capture loss the native click can arrive before pointerup.
+        node.addEventListener('click', stopDragClick, { capture: true, once: true, signal: owner })
+      }
       node.style.translate = dx + 'px ' + dy + 'px'
       mark(targetAt(e))
     },
@@ -53,9 +65,6 @@ function drag(press: PointerEvent, owner: AbortSignal, drop: Destination) {
     if (signal.aborted) return
     cancel()
     if (!moved || !node.isConnected) return
-    const stop = (event: MouseEvent) => event.stopImmediatePropagation()
-    node.addEventListener('click', stop, { capture: true, once: true })
-    setTimeout(() => node.removeEventListener('click', stop, true))
     if (target?.dataset.workspace) drop(target.dataset.workspace, Number(target.dataset.index))
   }
   // The last mouse move can lose capture before release over a different card.
