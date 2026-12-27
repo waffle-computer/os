@@ -174,7 +174,7 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
 export function Panels({ desktop: d }: { desktop: Desktop }) {
   return (
     <Switch>
-      <Match when={d.panel() === Panel.Context && d.context} keyed>
+      <Match when={d.context} keyed>
         {(context) => <ContextMenu desktop={d} context={context} />}
       </Match>
       <Match when={d.panel() === Panel.Commands}>

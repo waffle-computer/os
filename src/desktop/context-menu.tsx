@@ -1,32 +1,16 @@
 import { For, Show, onSettled } from 'solid-js'
-import {
-  AppWindow,
-  Folder,
-  LockKeyhole,
-  Palette,
-  PanelsTopLeft,
-  Settings,
-  SquareTerminal,
-  X,
-  type LucideIcon,
-} from '@lucide/solid'
-import { App, Panel, type AppName } from './contracts'
-import type { Desktop } from './shell'
-import { desktopNumber } from './actions'
+import { WindowKind, WmCommandKind } from '../wm'
+import { Panel, pinned, type AppName } from './contracts'
+import { appChoices, desktopChoices, windowChoices, type Choice, type Row } from './context-actions'
 import { appIcons } from './icons'
-
-interface Choice {
-  title: string
-  icon: LucideIcon
-  run(): void
-  hint?: string
-  separate?: boolean
-}
+import type { Desktop } from './shell'
 
 export interface Context {
   point: { x: number; y: number }
+  strip: Element | null
   app?: AppName
-  choices: readonly Choice[]
+  label: string
+  choices: readonly Row[]
 }
 
 const Shortcut = {
@@ -34,106 +18,164 @@ const Shortcut = {
   Down: 'context.down',
   First: 'context.first',
   Last: 'context.last',
+  Dismiss: 'context.dismiss',
 } as const
+const INSET = 8
+const GAP = 4
+const OUTSIDE_TAB_ORDER = -1
 
-function desktopChoices(d: Desktop): Choice[] {
-  return [
-    { title: 'New terminal', icon: SquareTerminal, run: () => d.clients.open(App.Terminal, true) },
-    { title: 'Open Files', icon: Folder, run: () => d.clients.open(App.Files) },
-    {
-      title: 'Workspaces',
-      icon: PanelsTopLeft,
-      run: () => d.show(Panel.Workspaces),
-      separate: true,
-    },
-    { title: 'Change wallpaper', icon: Palette, run: () => d.appearance() },
-    { title: 'Settings', icon: Settings, run: () => d.clients.open(App.Settings) },
-    { title: 'Lock screen', icon: LockKeyhole, run: () => d.show(Panel.Lock), separate: true },
-  ]
+function windowContext(d: Desktop, target: Element) {
+  const frame = target.closest<HTMLElement>('.wos-win[data-window-id]')
+  const id = frame?.dataset.windowId
+  const w = id && d.wm.engine.frame.get().windows.get(id)
+  if (!w || !w.visible || w.output !== d.spaces.current().id) return
+  // Only desktop-owned content opts into the window menu. Guest surfaces own their presses.
+  if (!target.closest('.wos-win-bar')) {
+    const mount = target.closest<HTMLElement>('.desktop-client')
+    if (!mount || w.kind === WindowKind.Wayland || !d.wm.views.registered(w.id, mount)) return
+    const selection = d.doc.getSelection()
+    if (selection && !selection.isCollapsed && mount.contains(selection.anchorNode)) return
+  }
+  // Title bar controls and touch can open a menu without a preceding WM focus command.
+  if (d.wm.engine.focusedId !== w.id) d.spaces.run({ kind: WmCommandKind.Focus, id: w.id })
+  const app = w.kind === WindowKind.Wayland ? undefined : pinned.find((name) => name === w.appId)
+  return { app, label: app ?? w.label, choices: windowChoices(d, w) }
 }
 
-function appChoices(d: Desktop, app: AppName) {
-  const frame = d.wm.engine.frame.get()
-  const output = d.spaces.current()
-  const matches = Array.from(frame.windows.values()).filter((w) => w.appId === app)
-  const choices: Choice[] = matches.map((w) => ({
-    title: w.label,
-    hint: desktopNumber(output.workspaces.findIndex((space) => space.id === w.workspaceId)),
-    icon: AppWindow,
-    run: () => d.spaces.focus(w.id),
-  }))
-  if (app === App.Terminal)
-    choices.push({
-      title: 'New terminal',
-      icon: SquareTerminal,
-      run: () => d.clients.open(app, true),
-      separate: matches.length > 0,
-    })
-  if (!choices.length)
-    choices.push({ title: 'Open ' + app, icon: AppWindow, run: () => d.clients.open(app) })
-  const front = matches.find((w) => w.id === frame.focusedId) ?? matches[0]
-  if (front)
-    choices.push({
-      title: 'Close window',
-      icon: X,
-      run: () => d.clients.close(front.id),
-      separate: app !== App.Terminal,
-    })
-  return choices
+function actions(d: Desktop, target: Element, strip: Element | null, app?: AppName) {
+  if (app) return { app, label: app, choices: appChoices(d, app) }
+  if (strip || target.matches('.desktop-stage'))
+    return { label: 'Desktop', choices: desktopChoices(d) }
+  return windowContext(d, target)
+}
+
+function menuPoint(e: MouseEvent, target: Element) {
+  if (e.clientX || e.clientY) return { x: e.clientX, y: e.clientY }
+  const host = target.getBoundingClientRect()
+  return { x: host.left + host.width / 2, y: host.top }
 }
 
 export function openContext(d: Desktop, e: MouseEvent, app?: AppName) {
-  if (e.defaultPrevented || d.activePanel()) return
+  const target = e.target
+  if (
+    e.defaultPrevented ||
+    d.doc.pointerLockElement ||
+    !(target instanceof d.doc.defaultView!.Element)
+  )
+    return
+  if (target.closest('input, textarea, select, [contenteditable], a[href]')) return
+  const panel = d.activePanel()
+  if (panel && panel !== Panel.Context) return
+  const strip = target.closest('.desktop-strip')
+  const menu = actions(d, target, strip, app)
+  if (!menu) return
   e.preventDefault()
-  const host = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const point =
-    e.clientX || e.clientY
-      ? { x: e.clientX, y: e.clientY }
-      : { x: host.left + host.width / 2, y: host.top }
-  d.context = { point, app, choices: app ? appChoices(d, app) : desktopChoices(d) }
-  d.show(Panel.Context)
+  d.show(Panel.Context, { point: menuPoint(e, target), strip, ...menu })
 }
 
-const INSET = 8
+function align(start: number, end: number, size: number, extent: number) {
+  const limit = extent - size - INSET
+  const preferred = end + GAP > limit ? start - size - GAP : end + GAP
+  return Math.max(INSET, Math.min(preferred, limit))
+}
+
+function position(menu: HTMLElement, { point, strip }: Context) {
+  const host = menu.parentElement!.getBoundingClientRect()
+  const anchor = strip?.getBoundingClientRect()
+  const x = point.x - host.left
+  const start = (anchor?.top ?? point.y) - host.top
+  const end = (anchor?.bottom ?? point.y) - host.top
+  if (anchor) menu.style.maxHeight = Math.max(0, host.height - anchor.height - 2 * INSET) + 'px'
+  menu.style.left = align(x, x, menu.offsetWidth, host.width) + 'px'
+  menu.style.top = align(start, end, menu.offsetHeight, host.height) + 'px'
+}
+
+function navigation(d: Desktop, menu: HTMLElement, dismiss: () => void) {
+  const items = Array.from(menu.querySelectorAll('button'))
+  const focus = (index: number) => items.at(index % items.length)?.focus()
+  const step = (offset: number) => focus(items.findIndex((n) => n === d.doc.activeElement) + offset)
+  const keys = d.wm.keys.scope(menu, {
+    bindings: [
+      { keys: 'ArrowUp', command: Shortcut.Up },
+      { keys: 'ArrowDown', command: Shortcut.Down },
+      { keys: 'Home', command: Shortcut.First },
+      { keys: 'End', command: Shortcut.Last },
+      { keys: 'Tab', command: Shortcut.Dismiss },
+      { keys: 'Shift+Tab', command: Shortcut.Dismiss },
+    ],
+    commands: {
+      [Shortcut.Up]: () => step(-1),
+      [Shortcut.Down]: () => step(1),
+      [Shortcut.First]: () => focus(0),
+      [Shortcut.Last]: () => focus(-1),
+      [Shortcut.Dismiss]: dismiss,
+    },
+  })
+  items[0]?.focus({ preventScroll: true })
+  return keys.dispose
+}
+
 export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context: Context }) {
   let menu!: HTMLElement
-  function position() {
-    const host = menu.parentElement!.getBoundingClientRect()
-    const x = context.point.x - host.x,
-      y = context.point.y - host.y
-    const top = y + menu.offsetHeight + INSET > host.height ? y - menu.offsetHeight : y
-    menu.style.left = Math.max(INSET, Math.min(x, host.width - menu.offsetWidth - INSET)) + 'px'
-    menu.style.top = Math.max(INSET, Math.min(top, host.height - menu.offsetHeight - INSET)) + 'px'
+  const current = () => d.hasContext(context)
+  const dismiss = () => {
+    if (current()) d.dismiss()
   }
   onSettled(() => {
-    position()
-    const observer = new ResizeObserver(position)
+    if (!current()) return
+    const place = () => {
+      if (current()) position(menu, context)
+    }
+    place()
+    const observer = new ResizeObserver(place)
     observer.observe(menu.parentElement!)
     observer.observe(menu)
-    const items = Array.from(menu.querySelectorAll('button'))
-    const focus = (index: number) => items.at(index % items.length)?.focus({ preventScroll: true })
-    const step = (offset: number) =>
-      focus(items.findIndex((n) => n === d.doc.activeElement) + offset)
-    const keys = d.wm.keys.scope(menu, {
-      bindings: [
-        { keys: 'ArrowUp', command: Shortcut.Up },
-        { keys: 'ArrowDown', command: Shortcut.Down },
-        { keys: 'Home', command: Shortcut.First },
-        { keys: 'End', command: Shortcut.Last },
-      ],
-      commands: {
-        [Shortcut.Up]: () => step(-1),
-        [Shortcut.Down]: () => step(1),
-        [Shortcut.First]: () => focus(0),
-        [Shortcut.Last]: () => focus(-1),
-      },
-    })
-    focus(0)
+    const release = navigation(d, menu, dismiss)
+    const view = d.doc.defaultView!
+    view.addEventListener('blur', dismiss)
+    view.addEventListener('resize', dismiss)
     return () => {
+      view.removeEventListener('blur', dismiss)
+      view.removeEventListener('resize', dismiss)
       observer.disconnect()
-      keys.dispose()
+      release()
     }
   })
+
+  function item(choice: Choice, split = false) {
+    const Icon = choice.icon
+    return (
+      <>
+        <Show when={choice.separate}>
+          <hr />
+        </Show>
+        <button
+          role='menuitem'
+          aria-label={choice.title}
+          aria-description={choice.hint}
+          tabindex={OUTSIDE_TAB_ORDER}
+          onClick={() => d.pickContext(context, choice)}
+        >
+          <Icon size={split ? 19 : 16} />
+          <span>{split ? choice.title.split(' ')[0] : choice.title}</span>
+          <Show when={choice.hint}>
+            <small>{choice.hint}</small>
+          </Show>
+        </button>
+      </>
+    )
+  }
+  function row(entry: Row) {
+    if (!('halves' in entry)) return item(entry)
+    return (
+      <>
+        <div role='group' aria-label='Snap window' class='context-snap'>
+          <For each={entry.halves}>{(choice) => item(choice, true)}</For>
+        </div>
+        <hr />
+      </>
+    )
+  }
   return (
     <section
       class='desktop-menu context-menu'
@@ -141,7 +183,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
         menu = n
       }}
       role='menu'
-      aria-label={context.app ?? 'Desktop'}
+      aria-label={context.label}
     >
       <Show when={context.app}>
         {(app) => (
@@ -151,31 +193,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
           </h3>
         )}
       </Show>
-      <For each={context.choices}>
-        {(choice) => {
-          const Icon = choice.icon
-          return (
-            <>
-              <Show when={choice.separate}>
-                <hr />
-              </Show>
-              <button
-                role='menuitem'
-                onClick={() => {
-                  d.dismiss()
-                  choice.run()
-                }}
-              >
-                <Icon size={16} />
-                <span>{choice.title}</span>
-                <Show when={choice.hint}>
-                  <small>{choice.hint}</small>
-                </Show>
-              </button>
-            </>
-          )
-        }}
-      </For>
+      <For each={context.choices}>{row}</For>
     </section>
   )
 }

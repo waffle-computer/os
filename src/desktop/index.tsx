@@ -43,17 +43,20 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
   root.append(surface, layer)
   try {
     const d = new Desktop(surface, stage, layer, services, signal)
-    stage.addEventListener(
-      'contextmenu',
-      (e) => {
-        if (e.target === stage) openContext(d, e)
-      },
-      { signal },
-    )
+    // Client and task handlers have first refusal when the event bubbles out of their roots.
+    surface.addEventListener('contextmenu', (event) => openContext(d, event), { signal })
     const controls = render(() => <Controls desktop={d} />, bars)
     signal.addEventListener('abort', controls, { once: true })
     const panels = render(() => <Panels desktop={d} />, layer)
     signal.addEventListener('abort', panels, { once: true })
+    layer.addEventListener(
+      'contextmenu',
+      (event) => {
+        const panel = d.activePanel()
+        if (panel === Panel.Context || panel === Panel.Lock) event.preventDefault()
+      },
+      { signal },
+    )
     layer.addEventListener(
       'click',
       (event) => {

@@ -296,9 +296,16 @@
   border-bottom: 1px solid var(--border);
 }
 
+.desktop-layer:has(.context-menu) {
+  pointer-events: none;
+}
+.waffle-desktop:has(.context-menu) .app-tip {
+  display: none;
+}
 .desktop-menu.context-menu {
-  width: max-content;
-  min-width: min(220px, 100% - 16px);
+  pointer-events: auto;
+  width: 266px;
+  min-width: 0;
   max-height: calc(100% - 16px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -324,5 +331,18 @@
   & button:focus-visible {
     outline: none;
     background: var(--hi);
+  }
+  & .context-snap {
+    display: flex;
+    gap: 4px;
+    margin-block: 4px;
+  }
+  & .context-snap button {
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 4px;
+    font-size: 12px;
   }
 }

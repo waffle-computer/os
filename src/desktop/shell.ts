@@ -10,11 +10,13 @@ import type { Preferences } from './preferences'
 import type { Command } from './commands/list'
 import { SettingsPage } from './settings'
 import type { Context } from './context-menu'
+import type { Choice } from './context-actions'
 
 const NOTICE_MS = 3200
 const desktopPanels = Object.values(Panel)
+type SimplePanel = Exclude<PanelName, typeof Panel.Context>
 export class Desktop {
-  context?: Context
+  #context?: Context
   readonly services: DesktopServices
   readonly wm: Windows
   readonly spaces: Workspaces
@@ -26,6 +28,7 @@ export class Desktop {
   readonly #layer: HTMLElement
   readonly #notice = createSignal('')
   readonly #items = createSignal<readonly Command[]>([])
+  #returnTo?: HTMLElement
   #timer?: number
   #request = 0
 
@@ -51,6 +54,7 @@ export class Desktop {
       stage,
       {
         focus: (id, explicit) => {
+          if (this.#context && !explicit) return
           const active = this.doc.activeElement
           if (explicit || active === this.doc.body || surface.contains(active))
             this.clients?.focus(id)
@@ -79,6 +83,7 @@ export class Desktop {
     })
     const parts: WmParts = desktopParts(wm, root, () => services.settings.snapshot().motion)
     wm.present(parts, signal)
+    wm.views.registerLayerElement(Panel.Context, layer, signal)
     bindDesktopKeys(
       this.doc.body,
       wm.keys,
@@ -117,6 +122,10 @@ export class Desktop {
   get shortcut() {
     return this.wm.keys.label(Shortcut.Palette) ?? ''
   }
+  get context() {
+    // Track the whole frame even when two consecutive layers have the same panel id.
+    return this.panel() === Panel.Context ? this.#context : undefined
+  }
   readonly commands = this.#items[0]
   readonly message = this.#notice[0]
   activePanel() {
@@ -130,21 +139,32 @@ export class Desktop {
     this.toggle(Panel.Workspaces)
     return true
   }
-  toggle(name: PanelName) {
+  toggle(name: SimplePanel) {
     if (this.activePanel() === name) {
       this.dismiss()
       return
     }
     this.show(name)
   }
-  show(name: PanelName) {
+  show(name: SimplePanel): void
+  show(name: typeof Panel.Context, context: Context): void
+  show(name: PanelName, context?: Context) {
     if (this.activePanel() === Panel.Lock) return
-    this.dismiss()
+    this.dismiss(false)
     if (this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
     if (name === Panel.Commands) this.#search()
     const lock = name === Panel.Lock
+    this.#context = context
+    const active = this.doc.activeElement
+    if (
+      context &&
+      active instanceof this.doc.defaultView!.HTMLElement &&
+      this.#surface.contains(active) &&
+      !active.matches('.desktop-client')
+    )
+      this.#returnTo = active
     if (lock) this.wm.views.setExclusiveInput(this.#layer)
-    this.#surface.inert = true
+    this.#surface.inert = !context
     this.#layer.hidden = false
     this.wm.openLayer({
       kind: LayerKind.Launcher,
@@ -153,7 +173,7 @@ export class Desktop {
       connectionGen: null,
       holdsFocus: true,
       dismissOnEscape: !lock,
-      dismissOnOutside: false,
+      dismissOnOutside: Boolean(context),
     })
     this.wm.engine.frame.flush()
     this.#layer.focus({ preventScroll: true })
@@ -171,20 +191,42 @@ export class Desktop {
         if (request === this.#request) this.notice('Files are unavailable')
       })
   }
-  #restore() {
-    this.context = undefined
+  #restore(restoreFocus = true) {
+    const previous = this.#returnTo
+    this.#returnTo = undefined
+    const ownsFocus = this.#ownsFocus()
+    this.#context = undefined
     this.#request++
     this.#layer.hidden = true
     this.#surface.inert = false
     this.wm.views.setExclusiveInput(null)
-    this.clients.focus(this.wm.engine.focusedId)
+    if (!restoreFocus || !ownsFocus || !this.doc.hasFocus()) return
+    const id = this.wm.engine.focusedId
+    const owner = previous?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
+    if (previous && this.#surface.contains(previous) && (!owner || owner === id))
+      previous.focus({ preventScroll: true })
+    if (this.#ownsFocus()) this.clients.focus(id)
   }
-  dismiss() {
+  #ownsFocus() {
+    const active = this.doc.activeElement
+    return active === this.doc.body || this.#layer.contains(active)
+  }
+  dismiss(restoreFocus = true) {
     const panel = this.activePanel()
     if (!panel) return
     this.wm.closeLayer(panel)
     this.wm.engine.frame.flush()
-    this.#restore()
+    this.#restore(restoreFocus)
+  }
+  hasContext(context: Context) {
+    return !this.signal.aborted && this.#context === context && this.wm.isOpen(Panel.Context)
+  }
+  pickContext(context: Context, choice: Choice) {
+    if (!this.hasContext(context)) return
+    this.dismiss(false)
+    if (this.signal.aborted || this.activePanel()) return
+    choice.run()
+    if (!this.activePanel() && this.#ownsFocus()) this.clients.focus(this.wm.engine.focusedId)
   }
   notice(text: string) {
     window.clearTimeout(this.#timer)
