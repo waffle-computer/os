@@ -4,6 +4,8 @@ import { createRuntime } from '@waffle-os/runtime'
 import { desktopFiles, Kind } from '../src/session/home/files'
 import { FilesApp, FilesModel } from '../src/desktop/files'
 
+if (!isDev) throw new Error('The Files smoke test needs a Solid development build.')
+
 function subscriptions(model: FilesModel) {
   const subscribe = model.subscribe.bind(model)
   let active = 0
@@ -19,8 +21,7 @@ function subscriptions(model: FilesModel) {
 }
 
 /** A second consumer can replace the model without remounting Files. */
-export async function mountFiles() {
-  if (!isDev) throw new Error('The Files smoke test needs a Solid development build.')
+async function mountFiles() {
   await using setup = new AsyncDisposableStack()
   const runtime = createRuntime({ filesystem: { storage: 'memory' } })
   setup.defer(() => runtime.dispose())
@@ -54,3 +55,30 @@ export async function mountFiles() {
     dispose: () => lifetime.disposeAsync(),
   }
 }
+
+/** Observe the model already mounted by the desktop, without opening a second Home. */
+function observeSearch() {
+  const follow = FilesModel.prototype.followSearch
+  let active = 0
+  let create: () => Promise<boolean>
+  FilesModel.prototype.followSearch = function (listener) {
+    create = () => this.create('added.md', Kind.File)
+    active++
+    const stop = follow.call(this, listener)
+    return () => {
+      active--
+      stop()
+    }
+  }
+  return {
+    active: () => active,
+    create: () => create(),
+    restore() {
+      FilesModel.prototype.followSearch = follow
+    },
+  }
+}
+
+const filesDriver = { mountFiles, observeSearch }
+export type FilesPage = typeof window & { filesDriver: typeof filesDriver }
+Object.assign(window, { filesDriver })

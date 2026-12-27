@@ -1,7 +1,7 @@
 import { expect, test as base } from '@playwright/test'
-import type * as FilesConsumer from '../../desktop-preview/files-consumer'
-import type * as Files from '../../src/desktop/files/model'
-import { Kind } from '../../src/session/home/files'
+import type { FilesPage } from '../../desktop-preview/files-consumer'
+
+const filesDriver = { type: 'module', url: '/files-consumer.tsx' }
 
 const test = base.extend({
   page: async ({ page }, use) => {
@@ -58,10 +58,8 @@ test('the development desktop navigates and updates Files without Solid diagnost
 test('Files preserves focus on external changes and releases each model', async ({ page }) => {
   // Each page owns one Waffle runtime. This consumer also owns its two Homes.
   await page.goto('/files-consumer.html')
-  const files = await page.evaluateHandle(async (path) => {
-    const consumer: typeof FilesConsumer = await import(path)
-    return consumer.mountFiles()
-  }, '/files-consumer.tsx')
+  await page.addScriptTag(filesDriver)
+  const files = await page.evaluateHandle(() => (window as FilesPage).filesDriver.mountFiles())
   const subscriptions = () => files.evaluate((client) => client.subscriptions())
   const items = page.getByRole('list', { name: 'Folder contents' })
   const notes = items.getByRole('button', { name: 'notes', exact: true })
@@ -120,32 +118,8 @@ test('an open command bar keeps its selection across Home updates and releases i
   await page.goto('/')
   const launcher = page.getByRole('button', { name: 'Command bar', exact: true })
   await expect(launcher).toBeVisible()
-  const home = await page.evaluateHandle(async (kind) => {
-    const path = performance
-      .getEntriesByType('resource')
-      .find((entry) => entry.name.includes('/src/desktop/files/model.ts'))?.name
-    if (!path) throw new Error('Files did not load')
-    const { FilesModel }: typeof Files = await import(path)
-    const follow = FilesModel.prototype.followSearch
-    let active = 0
-    let create: () => Promise<boolean>
-    FilesModel.prototype.followSearch = function (listener) {
-      create = () => this.create('added.md', kind)
-      active++
-      const stop = follow.call(this, listener)
-      return () => {
-        active--
-        stop()
-      }
-    }
-    return {
-      active: () => active,
-      create: () => create(),
-      restore() {
-        FilesModel.prototype.followSearch = follow
-      },
-    }
-  }, Kind.File)
+  await page.addScriptTag(filesDriver)
+  const home = await page.evaluateHandle(() => (window as FilesPage).filesDriver.observeSearch())
   const subscriptions = () => home.evaluate((client) => client.active())
   const query = page.getByRole('combobox', { name: 'Search commands' })
   try {
