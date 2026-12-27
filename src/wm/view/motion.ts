@@ -65,12 +65,14 @@ function drawnOffset(
 
 export class WindowMotion {
   readonly #reduced: MediaQueryList | null
+  readonly #allowed: () => boolean
   /** A phone window fades in without a rise. Its strip owns the transform. */
   readonly #entering = new WeakMap<HTMLElement, { rise: Animation | null; fade: Animation }>()
   readonly #exits = new Map<Animation, () => void>()
   readonly #slides = new WeakMap<object, Animation>()
 
-  constructor(doc: Document) {
+  constructor(doc: Document, allowed: () => boolean) {
+    this.#allowed = allowed
     const view = doc.defaultView
     this.#reduced =
       typeof view?.matchMedia === 'function' ? view.matchMedia(REDUCED_MOTION_QUERY) : null
@@ -78,7 +80,7 @@ export class WindowMotion {
 
   /** Users who ask for reduced motion get none; drags and configures never animate anyway. */
   get enabled(): boolean {
-    return this.#reduced !== null && !this.#reduced.matches
+    return this.#reduced !== null && !this.#reduced.matches && this.#allowed()
   }
 
   /**

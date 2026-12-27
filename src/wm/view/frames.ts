@@ -224,7 +224,7 @@ export class FrameView {
     this.#doc = root.ownerDocument
     this.#mounts = mounts
     this.#actions = actions
-    this.#motion = new WindowMotion(this.#doc)
+    this.#motion = new WindowMotion(this.#doc, () => this.#presentation?.parts.animate?.() ?? true)
     this.#clock = clock
     this.#shown = new FrameShownObserver(this.#doc, (frame) => this.#shownChanged(frame), lifetime)
     const layer = this.#doc.createElement('div')

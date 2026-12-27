@@ -76,7 +76,7 @@ export class Desktop {
       commands: () => this.show(Panel.Commands),
       lock: () => this.show(Panel.Lock),
     })
-    const parts: WmParts = desktopParts(wm, root)
+    const parts: WmParts = desktopParts(wm, root, () => services.settings.snapshot().motion)
     wm.present(parts, signal)
     bindDesktopKeys(
       this.doc.body,

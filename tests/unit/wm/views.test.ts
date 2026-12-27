@@ -519,6 +519,26 @@ describe('Window motion', () => {
     expect(frame.parentElement).toBeNull()
   })
 
+  test('the current presentation can turn off window motion without overriding reduced motion', () => {
+    const h = createViews()
+    h.presentation.abort()
+    let enabled = false
+    h.output.present(
+      { ...defaultWindowParts, footer: fakeFooter(h), animate: () => enabled },
+      h.abort.signal,
+    )
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('without'))
+    expect(h.frameOf('without').animations).toHaveLength(0)
+    enabled = true
+    h.mount(addTerminal('with'))
+    expect(h.frameOf('with').animations.length).toBeGreaterThan(0)
+    h.doc.defaultView.prefersReducedMotion = true
+    h.mount(addTerminal('system'))
+    expect(h.frameOf('system').animations).toHaveLength(0)
+    h.abort.abort()
+  })
+
   test('reduced motion animates nothing and detaches closed windows at once', () => {
     const h = createViews()
     h.mount(addTerminal('term-1'))

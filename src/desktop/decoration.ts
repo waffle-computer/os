@@ -51,8 +51,9 @@ function titleBar(wm: Windows): FrameBuilder {
   }
 }
 
-export function desktopParts(wm: Windows, root: HTMLElement): WmParts {
+export function desktopParts(wm: Windows, root: HTMLElement, animate: () => boolean): WmParts {
   return {
+    animate,
     frame: titleBar(wm),
     picker: defaultPicker,
     dragHint: defaultDragHint,
