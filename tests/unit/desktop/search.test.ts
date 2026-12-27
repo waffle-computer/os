@@ -52,8 +52,38 @@ async function fixture() {
       },
     }
   }
-  return { model, follow, scan, changed, results, reads }
+  return { model, follow, scan, changed, closed, results, reads }
 }
+
+test('a manual refresh after watch loss supersedes the in-flight Home scan', async () => {
+  const { model, follow, scan, closed, results } = await fixture()
+  try {
+    const stop = follow()
+    await (await scan()).finish('cached')
+    const stopped = Promise.withResolvers<void>()
+    const unsubscribe = model.subscribe(({ watchWarning }) => {
+      if (watchWarning) stopped.resolve()
+    })
+    closed.reject(new Error('watch stopped'))
+    await stopped.promise
+    unsubscribe()
+    const stale = await scan()
+    model.reload()
+    await (await scan()).finish('current')
+    await expect(stale.finish('gone')).rejects.toMatchObject({ name: 'AbortError' })
+    expect(results).toEqual([
+      ['docs', 'cached'],
+      ['docs', 'current'],
+    ])
+    stop()
+    follow()
+    await (await scan()).finish('reopened')
+    expect(results.at(-1)).toEqual(['docs', 'reopened'])
+    expect(model.state.watchWarning).toContain('Refresh')
+  } finally {
+    await model.dispose()
+  }
+})
 
 test('a newer Home scan wins even when superseded reads succeed or fail later', async () => {
   const { model, follow, scan, changed, results } = await fixture()
@@ -65,7 +95,7 @@ test('a newer Home scan wins even when superseded reads succeed or fail later', 
     changed()
     const latest = await scan()
     await latest.finish('current')
-    await initial.finish('gone')
+    await expect(initial.finish('gone')).rejects.toMatchObject({ name: 'AbortError' })
     await second.fail()
     expect(results).toEqual([['docs', 'current']])
     changed()
@@ -81,13 +111,13 @@ test('a newer Home scan wins even when superseded reads succeed or fail later', 
 })
 
 test('only open searches receive results and folder controls never start a new scan', async () => {
-  const { model, follow, scan, changed, reads, results } = await fixture()
+  const { model, follow, scan, changed, closed, reads, results } = await fixture()
   try {
     const stop = follow()
     const initial = await scan()
     stop()
     changed()
-    await initial.finish('late')
+    await expect(initial.finish('late')).rejects.toMatchObject({ name: 'AbortError' })
     expect(results).toEqual([])
     expect(reads).toHaveLength(1)
     follow()
@@ -97,8 +127,10 @@ test('only open searches receive results and folder controls never start a new s
     expect(results).toEqual([['docs', 'fresh']])
     changed()
     const pending = await scan()
+    closed.reject(new Error('watch stopped during teardown'))
     await model.dispose()
-    await pending.finish('retired')
+    expect(model.state.watchWarning).toBeUndefined()
+    await expect(pending.finish('retired')).rejects.toMatchObject({ name: 'AbortError' })
     expect(results).toEqual([['docs', 'fresh'], []])
   } finally {
     await model.dispose()

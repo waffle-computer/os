@@ -33,9 +33,11 @@ export function visible(entries: readonly FileEntry[], filter: string, sort: Sor
 export async function homeTree(port: DesktopFiles, signal: AbortSignal) {
   const result: FileEntry[] = []
   const folders: string[] = [HOME_PATH]
+  signal.throwIfAborted()
   for (const path of folders) {
+    const entries = await port.list(path)
     signal.throwIfAborted()
-    for (const entry of await port.list(path)) {
+    for (const entry of entries) {
       result.push(entry)
       if (entry.kind === Kind.Directory) folders.push(entry.path)
     }
