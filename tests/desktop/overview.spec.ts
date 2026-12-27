@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test'
+import { typeLikeAMac } from '../mac-keyboard'
 
 test.describe('phone', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
   test('app overview replaces the open launcher and leaves the lock alone', async ({ page }) => {
+    await typeLikeAMac(page.context())
     await page.goto('/')
     const menu = page.getByRole('button', { name: 'Waffle OS menu' })
     const cards = page.getByRole('group', { name: 'Open windows' })
