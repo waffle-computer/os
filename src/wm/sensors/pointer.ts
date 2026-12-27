@@ -2,6 +2,7 @@ import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contr
 import { WmCommandKind, type BeginResizeCommand, type WmCommand } from '../engine/commands'
 import type { Point } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
+import type { ExclusiveInput } from './exclusive-input'
 import { isAction, PART_CLICK, WmPart, type PartHit } from './parts'
 
 /** Activation constraints for window drags (dnd-kit `PointerSensor` style). */
@@ -106,6 +107,7 @@ export interface PointerWindows {
 }
 
 export interface PointerSensorOptions {
+  readonly exclusive: ExclusiveInput
   readonly engine: SensorEngine
   readonly windows: PointerWindows
   readonly clock: FrameClock
@@ -263,6 +265,7 @@ function distance(from: Point, to: Point): number {
 export class PointerSensor implements EventListenerObject {
   readonly #doc: Document
   readonly #engine: SensorEngine
+  readonly #exclusive: ExclusiveInput
   readonly #windows: PointerWindows
   readonly #clock: FrameClock
   readonly #timers: SensorTimers
@@ -273,12 +276,13 @@ export class PointerSensor implements EventListenerObject {
   #grab: Grab | null = null
   #suppressClickIn: string | null = null
   /** Clicks this binding admitted in capture, keyed by the part that can act on them. */
-  readonly #clicks = new WeakMap<PartHit, MouseEvent>()
+  #clicks = new WeakMap<PartHit, MouseEvent>()
   #disposed = false
 
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#engine = options.engine
+    this.#exclusive = options.exclusive
     this.#windows = options.windows
     this.#clock = options.clock
     this.#timers = options.timers
@@ -300,7 +304,18 @@ export class PointerSensor implements EventListenerObject {
     return gesture?.phase === GesturePhase.Resize
   }
 
+  /** Unlike Escape, a handoff will not see the rest of the press or its click. */
+  suspend(): void {
+    this.#releaseCapture()
+    this.#grab = null
+    this.#tracked = null
+    this.#clicks = new WeakMap()
+    this.cancel()
+    if (this.#pressed !== null) this.#release(this.#pressed, false)
+  }
+
   handleEvent(event: Event): void {
+    if (this.#exclusive.active) return
     switch (event.type) {
       case PointerDomEvent.PointerDown:
         return this.#onDown(event as PointerEvent)
@@ -377,6 +392,7 @@ export class PointerSensor implements EventListenerObject {
     const tracked = this.#tracked
     if (
       this.#disposed ||
+      this.#exclusive.active ||
       this.#locked ||
       !tracked?.down ||
       tracked.hit?.part !== WmPart.Body ||
@@ -722,6 +738,7 @@ export class PointerSensor implements EventListenerObject {
    * comes after Ghostty has read the tap, because the pick can move what is under the finger.
    */
   #onTap(event: PointerEvent): void {
+    if (this.#exclusive.active) return
     const tracked = this.#tracked
     if (!isTouch(event) || tracked?.pointerId !== event.pointerId || !tracked.still) return
     const hit = this.#windows.hit(event.target)

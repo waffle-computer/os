@@ -9,6 +9,7 @@ import {
   MAIN_OUTPUT,
   STAND_IN,
   WmCommandKind as Cmd,
+  WmShortcut,
   type KeyboardClient,
   type LayerEntry,
 } from '../../../src/wm'
@@ -177,6 +178,33 @@ describe('multi-desktop keyboard routing', () => {
       },
     }
   }
+
+  test('the lock covers secondary input and commands stay local to their document', () => {
+    const { h, side, sideWl, log } = setupSideWayland()
+    const lock = h.doc.createElement('div')
+    h.doc.body.append(lock)
+    const close = (doc: FakeDocument) =>
+      h.views.executeCommand(doc as unknown as Document, WmShortcut.CloseFocused, 'wl-side')
+    expect(close(h.doc)).toBe(false)
+    h.views.setExclusiveInput(lock as unknown as HTMLElement)
+    expect(log.blurs).toBe(1)
+    expect(close(side.doc)).toBe(false)
+    h.engine.run([{ kind: Cmd.Focus, id: 'term-main' }])
+    sideWl.focus()
+    trustedKey(sideWl, { ...CHORD, code: 'KeyQ', key: 'Q' })
+    trustedKey(sideWl)
+    sideWl.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse' }))
+    expect(h.engine.focusedId).toBe('term-main')
+    expect(log.downs).toEqual([])
+    expect(h.log.closes).toEqual([])
+    h.views.setExclusiveInput(null)
+    trustedKey(sideWl)
+    expect(h.engine.focusedId).toBe('wl-side')
+    expect(close(side.doc)).toBe(true)
+    expect(h.log.closes).toEqual(['wl-side'])
+    side.owner.abort()
+    h.abort.abort()
+  })
 
   test('trusted first key reconciles focus for Wayland active host and sole matching IME field before shortcuts', () => {
     const { h, sideWl, ime, log } = setupSideWayland()

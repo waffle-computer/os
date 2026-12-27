@@ -4,6 +4,7 @@ import { WmCommandKind } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
 import { MAIN_OUTPUT, ShellMode, type ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
+import type { ExclusiveInput } from './exclusive-input'
 import type { LayerElements } from './layers'
 import type { SensorEngine } from './pointer'
 import { WindowCommands, type WindowCommandOptions } from './window-commands'
@@ -52,6 +53,7 @@ export interface CancellableDrag {
 
 export interface KeyboardRouterOptions extends WindowCommandOptions {
   readonly engine: RouterEngine
+  readonly exclusive: ExclusiveInput
   /** The front, visible, registered local client owning `field`, when outputs share focus. */
   readonly frontClient: (field: Element) => string | null
   readonly roots: readonly HTMLElement[]
@@ -109,16 +111,24 @@ export class KeyboardRouter implements EventListenerObject {
     signal.addEventListener('abort', () => this.#focusedClient()?.blur(), { once: true })
   }
 
+  /** Drop a pending chord and any held keys whose releases now belong to another owner. */
+  suspend(): void {
+    this.#dispatcher.cancel(END_CHORD)
+    this.#dispatcher.releaseAll()
+    this.#blur()
+  }
+
   handleEvent(event: Event): void {
+    if (event.type === KeyboardDomEvent.Blur) return this.#blur()
+    if (this.#options.exclusive.active) return this.#options.exclusive.handleEvent(event)
     if (event.type === KeyboardDomEvent.KeyDown) {
       this.#onKeyDown(event as KeyboardEvent)
       return
     }
-    if (event.type === KeyboardDomEvent.KeyUp) {
-      this.#onKeyUp(event as KeyboardEvent)
-      return
-    }
-    if (event.type !== KeyboardDomEvent.Blur) return
+    if (event.type === KeyboardDomEvent.KeyUp) this.#onKeyUp(event as KeyboardEvent)
+  }
+
+  #blur(): void {
     this.#consumedCodes.clear()
     this.#focusedClient()?.blur()
     for (const drag of this.#options.drags) drag.cancel()
@@ -131,7 +141,7 @@ export class KeyboardRouter implements EventListenerObject {
       if (this.#owns(this.#doc.pointerLockElement)) this.#toClient(event, this.#focusedClient())
       return
     }
-    if (!this.#restoreLocalFocus(event)) return
+    if (!this.#restoreLocalFocus(event) || this.#options.exclusive.active) return
     const client = this.#focusedClient()
     const guest = client?.acceptsInput(event.target) ?? false
     const owned = guest || this.#owns(event.target)

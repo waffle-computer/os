@@ -16,6 +16,7 @@ import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
 import type { CatalogueEntry } from '../sensors/catalogue'
+import { backgroundLayers, ExclusiveInput } from '../sensors/exclusive-input'
 import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import {
@@ -107,6 +108,7 @@ export class WmViews {
   readonly #mounts = new Map<string, HTMLElement>()
   #reserved?: { id: string; mount: HTMLElement }
   readonly #registered = new WeakMap<HTMLElement, Registration>()
+  readonly #exclusive = new ExclusiveInput()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
@@ -127,9 +129,20 @@ export class WmViews {
 
   /** Dispatch after dismissing the launcher. A window command needs its original focused client. */
   executeCommand(doc: Document, command: CatalogueEntry['id'], target: string | null): boolean {
+    if (this.#exclusive.active) return false
     const sensors = this.#documents.get(doc)
     if (!sensors || sensors.signal.aborted || !this.#options.engine.canRunImmediately) return false
     return sensors.router.commands.execute(command, target)
+  }
+
+  /** Yield every output to a native DOM subtree. Pass null to resume normal routing. */
+  setExclusiveInput(root: HTMLElement | null): void {
+    if (!this.#exclusive.set(root) || !root) return
+    for (const [doc, { signal }] of this.#documents) this.#exclusive.bind(doc, signal)
+    for (const { pointer, router } of this.#documents.values()) {
+      pointer.suspend()
+      router.suspend()
+    }
   }
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
@@ -317,6 +330,7 @@ export class WmViews {
 
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
   toggleOverview(): boolean {
+    if (this.#exclusive.active) return false
     for (const view of this.#views.values()) {
       if (view.toggleOverview()) return true
     }
@@ -377,8 +391,10 @@ export class WmViews {
     for (const notify of this.#terminalListeners) notify()
   }
 
-  #newTerminal(output: string): void {
-    if (this.#newTerminalAvailable) this.#options.onNewTerminal(output)
+  #newTerminal(output: string): boolean {
+    if (this.#exclusive.active || !this.#newTerminalAvailable) return false
+    this.#options.onNewTerminal(output)
+    return true
   }
 
   get cardLook(): CardLookValue {
@@ -434,6 +450,7 @@ export class WmViews {
       lifetime,
       {
         run: (commands) => {
+          if (this.#exclusive.active) return
           engine.run(commands)
           engine.frame.flush()
         },
@@ -484,15 +501,19 @@ export class WmViews {
     pageKeys: boolean,
   ): HostedKeys {
     const { engine, clock } = this.#options
-    if (outputId === MAIN_OUTPUT) new LayerSensor(doc, engine, this.layerElements, signal)
+    const exclusive = this.#exclusive
+    exclusive.bind(doc, signal)
+    if (outputId === MAIN_OUTPUT)
+      new LayerSensor(doc, backgroundLayers(engine, exclusive), this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
     const windows = this.#pointerWindows(view, signal)
-    const pointer = new PointerSensor(doc, { engine, windows, clock, timers }, signal)
+    const pointer = new PointerSensor(doc, { engine, windows, clock, timers, exclusive }, signal)
     const router = new KeyboardRouter(
       doc,
       {
         engine,
         output: outputId,
+        exclusive,
         local: (id) => {
           const mount = this.#mounts.get(id)
           return (
@@ -631,7 +652,7 @@ export class WmViews {
   #arrangeTarget(view: FrameView, signal: AbortSignal): string | null {
     // The overview may have closed since the last frame, or the card's window with it.
     this.#options.engine.frame.flush()
-    if (signal.aborted) return null
+    if (signal.aborted || this.#exclusive.active) return null
     return view.focusedCard ?? this.#options.engine.focusedId
   }
 }

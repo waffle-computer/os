@@ -1,6 +1,7 @@
 import type { CommandHandler } from '@shaulavo/hotkeys'
 import { LayoutMode, WindowStateKey, type LayoutModeValue } from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
+import type { WmEngine } from '../engine/engine'
 import { MAIN_OUTPUT, ShellMode } from '../engine/model'
 import {
   ARRANGE_ENTRIES,
@@ -9,7 +10,6 @@ import {
   type ArrangeEntry,
   type CatalogueEntry,
 } from './catalogue'
-import type { WmEngine } from '../engine/engine'
 import { SHELL_KEY_CONTEXT } from './shortcuts'
 
 export const LAYOUT_CYCLE: readonly LayoutModeValue[] = [
@@ -29,7 +29,7 @@ export interface WindowCommandOptions {
   readonly engine: Pick<WmEngine, 'focusedId' | 'shell' | 'layoutOf' | 'run'>
   readonly output: string
   readonly local: (id: string) => boolean
-  readonly onNewTerminal: () => void
+  readonly onNewTerminal: () => boolean
   /** Opens or closes the phone overview; `false` leaves the key to the page. */
   readonly onToggleOverview: () => boolean
   /** The phone's focused card can take an arrangement shortcut. */
@@ -60,10 +60,7 @@ export class WindowCommands {
     const { engine, output, onNewTerminal, onToggleOverview } = this.#options
     const entry = catalogue.get(id)
     if (!entry || (entry.context && entry.context !== SHELL_KEY_CONTEXT[engine.shell])) return false
-    if (id === WmShortcut.NewTerminal) {
-      onNewTerminal()
-      return true
-    }
+    if (id === WmShortcut.NewTerminal) return onNewTerminal()
     if (id === WmShortcut.ToggleOverview) return output === MAIN_OUTPUT && onToggleOverview()
     if (id === WmShortcut.CycleLayout) {
       const current = engine.layoutOf(output) ?? LayoutMode.Floating
