@@ -2,6 +2,7 @@ import { expect, mock, spyOn, test } from 'bun:test'
 import { Phase, type State } from '../../src/session/state'
 import { defaultParts } from '../../src/ui/defaults'
 import { createShellHost } from '../../src/ui/page-host'
+import { offerPresentationRetry } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import type { DesktopPresentation, ShellUi, ShellUiContext } from '../../src/ui/shell/ui'
 import { ShellWm } from '../../src/ui/shell/wm'
@@ -52,7 +53,6 @@ function presentationFixture() {
     mount(ctx) {
       expect(ctx.wm).toBe(manager)
       expect(ctx.stage).toBe(roots.stage)
-      expect(ctx.session()).toBeUndefined()
       context = ctx
       return ui
     },
@@ -159,6 +159,59 @@ test('a failed desktop mount releases its bindings before opening the workspace'
     expect(open).not.toHaveBeenCalled()
     expect(session.onChange).toBeUndefined()
   } finally {
+    await host.shutdown()
+  }
+})
+
+test('a retired desktop retries outside the stage and keeps the live session and client', async () => {
+  const fixture = presentationFixture()
+  const { roots, slots, presentation, session, publish } = fixture
+  using startup = supplySession(fixture)
+  using open = spyOn(session, 'open')
+  using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
+  const panic = document.createElement('pre')
+  document.body.append(panic)
+  const report = (error: unknown): void =>
+    offerPresentationRetry(panic, error, () => host.attach(slots, defaultParts), host.signal)
+  const host = createShellHost(
+    { roots, mode: ShellMode.Desktop, onPresentationError: report },
+    { presentation },
+  )
+  try {
+    host.attach(slots, defaultParts)
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    const original = fixture.context()
+    const { wm } = original
+    const mount = document.createElement('div')
+    wm.addTerminal({ id: 'terminal-1', title: 'Terminal 1', mount, output: wm.outputs.main.id })
+    original.fail(new Error('Frame update failed'))
+    await Promise.resolve()
+    expect(original.signal.aborted).toBe(true)
+    expect(roots.stage.inert).toBe(true)
+    expect(panic.hidden).toBe(false)
+    expect(panic.textContent).toContain('Frame update failed')
+    const retry = panic.querySelector('button')!
+    expect(document.activeElement).toBe(retry)
+    const create = presentation.mount
+    presentation.mount = () => {
+      throw new Error('Mount failed again')
+    }
+    retry.click()
+    expect(panic.textContent).toContain('Mount failed again')
+    presentation.mount = create
+    retry.click()
+    expect(roots.stage.inert).toBe(true)
+    panic.querySelector('button')!.click()
+    expect(panic.hidden).toBe(true)
+    expect(roots.stage.inert).toBe(false)
+    expect(fixture.context().wm).toBe(wm)
+    expect(fixture.context().session()).toBe(session)
+    expect(wm.views.mountOf('terminal-1')).toBe(mount)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(1)
+  } finally {
+    publish({ phase: Phase.Closed })
     await host.shutdown()
   }
 })

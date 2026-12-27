@@ -7,6 +7,7 @@ import { setController } from './controller'
 import { defaultParts } from './defaults'
 import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
 import { createShellHost } from './page-host'
+import { offerPresentationRetry } from './recovery'
 import { storedCardLook } from './shell/card-look'
 import { resolveShellMode } from './shell/mode'
 import type { DesktopPresentation } from './shell/ui'
@@ -73,6 +74,11 @@ export async function desktop(
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   const look = storedCardLook(() => localStorage)
+  const parts = { ...defaultParts, ...overrides }
+  const panic = document.querySelector<HTMLElement>('#panic')
+  const recover = (error: unknown): void => {
+    if (panic) offerPresentationRetry(panic, error, () => host.attach(slots, parts), host.signal)
+  }
   let openingBootMenu = false
   const openBootMenu = () => {
     if (openingBootMenu) return
@@ -89,7 +95,7 @@ export async function desktop(
       titleBarHeightPx,
       terminalAppearance,
       pageKeys: true,
-      onPresentationError,
+      onPresentationError: onPresentationError ?? (presentation && panic ? recover : undefined),
       onBootMenu: openBootMenu,
       cardLook: look.read(),
       onCardLookChange: (value) => look.remember(value),
@@ -109,7 +115,6 @@ export async function desktop(
       },
       { once: true },
     )
-    const parts = { ...defaultParts, ...overrides }
     if (present) present(host, slots, parts, host.signal)
     else host.attach(slots, parts)
     await host.start()

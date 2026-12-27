@@ -12,6 +12,44 @@ import {
 } from './confirm-bar'
 import type { StatusLine } from './status'
 
+/** A detached presentation cannot display its own retry. Keep the same host and running boot. */
+export function offerPresentationRetry(
+  panic: HTMLElement,
+  error: unknown,
+  attach: () => void,
+  signal: AbortSignal,
+): void {
+  if (signal.aborted) return
+  const retry = panic.ownerDocument.createElement('button')
+  retry.type = 'button'
+  retry.className = 'wos-btn is-primary'
+  retry.textContent = 'Retry desktop'
+  function clear(): void {
+    signal.removeEventListener('abort', clear)
+    retry.removeEventListener('click', restore)
+    if (!panic.contains(retry)) return
+    panic.hidden = true
+    panic.replaceChildren()
+    panic.removeAttribute('role')
+  }
+  function restore(): void {
+    if (signal.aborted || !panic.contains(retry)) return
+    clear()
+    try {
+      attach()
+    } catch (cause) {
+      offerPresentationRetry(panic, cause, attach, signal)
+    }
+  }
+  panic.textContent = `Could not display the desktop\n${describe(error)}\n\n`
+  panic.append(retry)
+  panic.setAttribute('role', 'alert')
+  panic.hidden = false
+  signal.addEventListener('abort', clear, { once: true })
+  retry.addEventListener('click', restore)
+  retry.focus()
+}
+
 /**
  * Banners shown while no shell is live. Only a halt or error with actions takes focus and keys.
  */
