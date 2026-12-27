@@ -9,6 +9,7 @@ import {
   windowFrame,
   type DesktopModuleApi,
 } from './desktop'
+import { closeButton, openSystemMenu, systemButton, systemItem } from './desktop-controls'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { HARDWARE_GPU_TAG } from './gpu-mode'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -143,12 +144,13 @@ function windowCanvasSelector(windowId: string): string {
 }
 
 async function openSecondDesktop(main: Page): Promise<Page> {
-  await main.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  await main.bringToFront()
+  await openSystemMenu(main)
   const [second] = await Promise.all([
     main.waitForEvent('popup'),
-    main.getByRole('menuitem', { name: 'Open desktop' }).click(),
+    systemItem(main, 'Open desktop').click(),
   ])
-  await expect(second.getByRole('toolbar', { name: 'Desktop' })).toBeVisible()
+  await expect(systemButton(second)).toBeVisible()
   return second
 }
 
@@ -316,9 +318,14 @@ async function verifyMixedSameDesktopRecovery(
 
   // Move BOTH live SHM and GPU windows onto the SAME secondary desktop, then close B abruptly.
   const second = await openSecondDesktop(page)
-  const secondTiling = second.locator(`.wos-top-layout[data-layout="${LayoutMode.Tiling}"]`)
-  await secondTiling.click()
-  await expect(secondTiling).toHaveAttribute('aria-pressed', 'true')
+  await second.bringToFront()
+  const layer = second.locator('.wos-wm')
+  await expect(layer).toHaveAttribute('data-wm-mode', LayoutMode.Floating)
+  for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling]) {
+    await second.keyboard.press('Alt+Shift+Space')
+    await expect(layer).toHaveAttribute('data-wm-mode', mode)
+  }
+  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', LayoutMode.Tiling)
   await moveWindow(desktop, shmWindowId, SECOND_OUTPUT)
   await moveWindow(desktop, gpuWindowId, SECOND_OUTPUT)
   await expect(page.locator(CANVAS_SELECTOR)).toHaveCount(0)
@@ -332,9 +339,9 @@ async function verifyMixedSameDesktopRecovery(
   await expectWaylandColor(page, gpuWindowId, gpuSurfaceId, GPU_GREEN)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(1)
 
-  await windowFrame(page, gpuWindowId).locator('.wayland-close').click()
+  await closeButton(windowFrame(page, gpuWindowId)).click()
   await expect.poll(() => screen(page)).toContain('gpu-ended')
-  await windowFrame(page, shmWindowId).locator('.wayland-close').click()
+  await closeButton(windowFrame(page, shmWindowId)).click()
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])
 }
@@ -408,7 +415,7 @@ async function runGpuRoundTrip(page: Page, binPath: string): Promise<void> {
   await expect.poll(() => screen(page)).toContain('published')
   await verifyCrossDesktopRoundTrip(page, desktop, GPU_GREEN, 1)
 
-  await page.locator('.wayland-window .wayland-close').first().click()
+  await closeButton(page.locator('.wayland-window')).click()
   await expect.poll(() => screen(page)).toContain('gpu-ended')
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])

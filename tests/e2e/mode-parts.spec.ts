@@ -8,6 +8,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import { openSystemMenu, systemButton, systemItem, task } from './desktop-controls'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
@@ -505,17 +506,22 @@ test.describe('desktop to phone', () => {
     await expect(button(page, 'Windows')).toBeVisible()
     await expect(button(page, 'Send to Desktop 2')).toHaveCount(0)
   })
-  test('the stock launcher only offers Open desktop on a wide desktop', async ({ page }) => {
+  test('the system menu only offers Open desktop on a wide desktop', async ({ page }) => {
     await openDesktop(page)
-    await button(page, 'Waffle OS').click()
-    const action = item(page, 'Open desktop')
+    const menu = await openSystemMenu(page)
+    const action = systemItem(page, 'Open desktop')
     await expect(action).toBeVisible()
     await expect(action).toBeEnabled()
     await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
     await page.setViewportSize(PHONE.viewport)
-    await button(page, 'Waffle OS').tap()
-    await expect(page.getByRole('menuitemradio', { name: 'Side by side' })).toBeVisible()
+    await expect(task(page, 'App overview')).toBeVisible()
+    await systemButton(page).tap()
+    await expect(menu).toBeVisible()
     await expect(action).toBeHidden()
+    await systemItem(page, 'Command bar').tap()
+    await expect(menu).toBeHidden()
+    await expect(page.getByRole('option', { name: 'Side by side', exact: true })).toBeVisible()
   })
 })
 

@@ -1,7 +1,8 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { LauncherItem } from '../../src/ui/shell/launcher'
+import { PowerAction } from '@waffle-os/runtime'
 import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
+import { openSystemMenu, systemButton, systemItem, task, taskbar, topBar } from './desktop-controls'
 import {
   appPill,
   card,
@@ -24,7 +25,7 @@ import {
 import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { confirmBar, halted, test } from './workspace'
+import { confirmBar, current, halted, test } from './workspace'
 
 test.use(PHONE)
 test.use(SLOW_TAPS)
@@ -41,17 +42,26 @@ async function launchShm(page: Page): Promise<void> {
     .toEqual(SHM_RED)
 }
 
-test('a phone shows one app under a status bar, with the handle and touch keys below it', async ({
+async function expectActiveTerminal(page: Page, id: string, title: string) {
+  await expect(task(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
+  await expect(windowFrame(page, id)).toContainClass('is-focused')
+  await expect(card(page, id)).toHaveAttribute('aria-label', title)
+}
+
+test('a phone shows one app between the status bar, handle, touch keys and taskbar', async ({
   page,
 }) => {
   await openDesktop(page)
   const frame = windowFrame(page, FIRST_TERMINAL)
   await expect(appPill(page)).toBeVisible()
-  await expect(appPill(page)).toContainText('Terminal 1')
-  await expect(appPill(page).locator('.wos-top-app-count')).toHaveText('1')
-  const bar = (await page.locator('.wos-top-bar').boundingBox())!
+  await expectActiveTerminal(page, FIRST_TERMINAL, 'Terminal 1')
+  await expect(taskbar(page).locator('[data-running="true"]')).toHaveCount(1)
+  const bar = (await topBar(page).boundingBox())!
+  const tasks = (await taskbar(page).boundingBox())!
   expect(bar.height).toBeGreaterThanOrEqual(44)
-  await expect(page.locator('.wos-top-bar [data-action="layout"]').first()).toBeHidden()
+  await expect(
+    topBar(page).getByRole('button', { name: /layout|tiling|scrolling|floating/i }),
+  ).toHaveCount(0)
   await expect(handle(page)).toBeVisible()
   await expect(keys(page)).toBeVisible()
 
@@ -62,14 +72,20 @@ test('a phone shows one app under a status bar, with the handle and touch keys b
   expectNear(app.y, bar.y + bar.height)
   expectNear(bottom.y, app.y + app.height)
   expectNear(bottom.y + bottom.height, row.y)
-  for (const target of [appPill(page), page.locator('.wos-top-launcher')]) {
-    const box = (await target.boundingBox())!
-    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  expectNear(row.y + row.height, tasks.y)
+  expectNear(tasks.y + tasks.height, PHONE.viewport.height)
+  for (const target of [appPill(page), systemButton(page), task(page, 'Terminal')]) {
+    const size = await target.evaluate((button) => {
+      const { width, height } = button.getBoundingClientRect()
+      return Math.min(width, height)
+    })
+    expect(size).toBeGreaterThanOrEqual(44)
   }
 
-  // The pill is drawn in the middle of its target, level with the buttons beside it.
-  const pill = await centre(appPill(page).locator('.wos-top-app-face'))
-  expectNear(pill.y, (await centre(page.locator('.wos-top-launcher'))).y)
+  // The overview icon is centred in its target, level with the apps beside it.
+  const overview = await centre(appPill(page).locator('svg'))
+  expectNear(overview.y, (await centre(appPill(page))).y)
+  expectNear(overview.y, (await centre(task(page, 'Terminal'))).y)
 
   // The keys type into the app in front.
   await command(page, 'echo PHONE_KEYS_OK', 'PHONE_KEYS_OK')
@@ -86,7 +102,8 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   await launchShm(page)
   // A Wayland app has no terminal to type into: the keys step aside for it.
   await expect(keys(page)).toBeHidden()
-  await expect(appPill(page).locator('.wos-top-app-count')).toHaveText('2')
+  await expect(taskbar(page).locator('[data-running="true"]')).toHaveCount(2)
+  await expect(task(page, 'Wayland · waffle-wat-shm')).toHaveAttribute('aria-current', 'true')
 
   // Swiping right goes to the app on the left; the Wayland client lives on behind it.
   await swipeHandle(page, 240, 0)
@@ -122,7 +139,7 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   // Terminal 1 runs the Wayland client in the foreground: its input takes the keyboard back.
   await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu-input')).toBeFocused()
 
-  // The app pill opens the overview too; flicking the Wayland card up closes its client.
+  // The taskbar opens the overview too; flicking the Wayland card up closes its client.
   await appPill(page).tap()
   await expect(glass(page)).toBeVisible()
   const wayland = glass(page).locator('[data-card-id]:not([data-card-id^="terminal-"])')
@@ -139,7 +156,8 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   await expect.poll(async () => (await snapshot(page)).windowIds.length).toBe(2)
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
-  await expect(appPill(page)).toContainText('Terminal 2')
+  await expectActiveTerminal(page, 'terminal-2', 'Terminal 2')
+  await expect(task(page, 'Terminal')).toHaveAccessibleDescription('2 windows')
   await command(page, 'echo PHONE_NEW_TERM_OK', 'PHONE_NEW_TERM_OK')
 })
 
@@ -150,11 +168,11 @@ test('the app stays fitted above the keyboard and ignores pinch zoom', async ({ 
   const frame = windowFrame(page, FIRST_TERMINAL)
   const full = (await frame.boundingBox())!
   await resize(500, 0, 1)
+  const tasks = (await taskbar(page).boundingBox())!
+  expectNear(tasks.y + tasks.height, 500)
   await expect
-    .poll(
-      async () => (await keys(page).boundingBox())!.y + (await keys(page).boundingBox())!.height,
-    )
-    .toBe(500)
+    .poll(() => keys(page).evaluate((row) => row.getBoundingClientRect().bottom))
+    .toBe(tasks.y)
   // The keys move with the page; the window follows in the window manager's next frame.
   await expect.poll(async () => (await frame.boundingBox())!.height).toBeLessThan(full.height)
   const fitted = (await frame.boundingBox())!
@@ -172,12 +190,11 @@ test('the app stays fitted above the keyboard and ignores pinch zoom', async ({ 
 
 test('Alt+Shift+O and Escape open and close the overview from a keyboard', async ({ page }) => {
   await openDesktop(page)
-  // The overview comes forward over an open launcher, which closes first.
-  await page.locator('.wos-top-launcher').click()
-  await expect(page.locator('.wos-launcher')).toBeVisible()
+  // The overview takes the keyboard from the system menu.
+  const menu = await openSystemMenu(page)
   await page.keyboard.press('Alt+Shift+O')
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
-  await expect(page.locator('.wos-launcher')).toBeHidden()
+  await expect(menu).toBeHidden()
   await expect(card(page, FIRST_TERMINAL)).toBeFocused()
   await page.keyboard.press('Escape')
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
@@ -192,7 +209,8 @@ test('Alt+Shift+O and Escape open and close the overview from a keyboard', async
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
   await expect(glass(page)).toBeHidden()
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
-  await expect(appPill(page)).toContainText('Terminal 2')
+  await expectActiveTerminal(page, 'terminal-2', 'Terminal 2')
+  await expect(task(page, 'Terminal')).toHaveAccessibleDescription('2 windows')
 })
 
 test('moving focus to a card off the screen brings it to the middle, with its window', async ({
@@ -233,23 +251,45 @@ test('moving focus to a card off the screen brings it to the middle, with its wi
   await expectInPlace(card(page, front))
 })
 
-test('the app pill leaves the status bar with the last app', async ({ page }) => {
-  await openDesktop(page)
-  await expect(appPill(page)).toBeVisible()
-  await submit(page, 'exit')
-  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
-  await expect(appPill(page)).toBeHidden()
-})
-
-test('the overview belongs to a live shell: powering off closes it, and it stays shut', async ({
+test('closing the last app clears the active task and leaves an empty overview', async ({
   page,
 }) => {
   await openDesktop(page)
+  const terminal = task(page, 'Terminal')
+  await expect(terminal).toHaveAttribute('aria-current', 'true')
+  await expect(terminal).toHaveAttribute('data-running', 'true')
+  await submit(page, 'exit')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await expect(handle(page)).toBeHidden()
+  await expect(terminal).toBeVisible()
+  await expect(taskbar(page).locator('[aria-current="true"], [data-running="true"]')).toHaveCount(0)
+  await appPill(page).tap()
+  await expect(glass(page)).toBeVisible()
+  await expect(glass(page).locator('[data-card-id]')).toHaveCount(0)
+  await expect(glass(page).getByRole('button', { name: 'New terminal' })).toBeEnabled()
+})
+
+test('the phone system menu leaves the overview and powers off the desktop', async ({ page }) => {
+  await openDesktop(page)
+  await appPill(page).tap()
+  await expect(glass(page)).toBeVisible()
+  await systemButton(page).tap()
+  await expect(glass(page)).toBeHidden()
+  await systemItem(page, 'Power off').tap()
+  await halted(page)
+  await expect(confirmBar(page, 'halted')).toBeFocused()
+})
+
+test('powering off with the overview open closes it and leaves it shut', async ({ page }) => {
+  await openDesktop(page)
+  const session = await current(page)
   await page.keyboard.press('Alt+Shift+O')
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
-  await page.locator('.wos-top-launcher').click()
-  await page.locator(`.wos-launcher-item[data-item="${LauncherItem.PowerOff}"]`).click()
+  await expect(glass(page)).toBeVisible()
+  // Opening the system menu already closes the cards. Ask init to stop with them still open.
+  await session.evaluate((s, action) => s.requestPowerAction(action), PowerAction.PowerOff)
   await halted(page)
+  await expect(glass(page)).toBeHidden()
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
   await page.keyboard.press('Alt+Shift+O')
   expect((await snapshot(page)).overviewOpen).toBe(false)

@@ -84,6 +84,7 @@ export interface Fixture extends Pick<
   | 'console'
   | 'openExtraTerminal'
   | 'firstShell'
+  | 'requestPowerAction'
   | 'resetHome'
   | 'close'
   | 'state'

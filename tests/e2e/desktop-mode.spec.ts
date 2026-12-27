@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { LayoutMode, ShellMode, WindowKind, type LayoutModeValue } from '../../src/wm'
-import { LauncherItem } from '../../src/ui/shell/launcher'
+import { LayoutMode, ShellMode, WindowKind } from '../../src/wm'
 import { command, installBinary, shellPid, start, submit } from './console'
 import {
   FIRST_TERMINAL,
@@ -10,6 +9,17 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import {
+  chooseLayout,
+  desktopNotice,
+  openLayoutChoice,
+  openSystemMenu,
+  systemButton,
+  systemItem,
+  task,
+  taskbar,
+  topBar,
+} from './desktop-controls'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import {
   confirmBar,
@@ -34,27 +44,14 @@ async function box(locator: Locator) {
   return rect
 }
 
-function launcherItem(page: Page, item: string) {
-  return page.locator(`.wos-launcher-item[data-item="${item}"]`)
-}
+const exitFullscreen = (page: Page) =>
+  topBar(page).getByRole('button', { name: 'Exit full screen', exact: true })
 
-/** The `data-item` of the focused launcher item. */
-function focusedItem(page: Page): Promise<string | undefined> {
-  return page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.item)
-}
-
-/** A control's tooltip names its shortcut: in symbols on macOS, spelled out elsewhere. */
-async function expectShortcutTitle(
-  locator: Locator,
-  text: string,
-  shortcut: { readonly spelled: string; readonly symbols: string },
-) {
-  const titles = [`${text} (${shortcut.spelled})`, `${text} (${shortcut.symbols})`]
-  expect(titles).toContain(await locator.getAttribute('title'))
-}
-
-function layoutButton(page: Page, layout: LayoutModeValue) {
-  return page.locator(`.wos-top-layout[data-layout="${layout}"]`)
+/** The title menu shows the same shortcut it announces, in symbols on macOS. */
+async function expectShortcut(menu: Locator, name: string, shortcut: RegExp) {
+  const item = menu.getByRole('menuitem', { name, exact: true })
+  await expect(item).toHaveAccessibleDescription(shortcut)
+  await expect(item.getByText(shortcut)).toBeVisible()
 }
 
 /** Whether `locator` covers the stage, to within a pixel. */
@@ -105,20 +102,14 @@ async function expectSoleBanner(page: Page, id: string) {
 test('Terminal 1 opens in a real window that toggles full screen', async ({ page }) => {
   const desktop = await openDesktop(page)
   const frame = windowFrame(page, FIRST_TERMINAL)
-  await expect(frame.locator('.wos-win-title')).toHaveText('Terminal 1')
-  await expect(page.locator('.wos-top-title')).toHaveText('Terminal 1')
-  await expectShortcutTitle(page.locator('.wos-top-new-term'), 'New terminal', {
-    spelled: 'Alt+Shift+Enter',
-    symbols: '⌥ ⇧ ↵',
-  })
-  await expectShortcutTitle(frame.locator('.wos-win-max'), 'Maximize', {
-    spelled: 'Alt+Shift+M',
-    symbols: '⌥ ⇧ M',
-  })
-  await expectShortcutTitle(frame.locator('.wos-win-fullscreen'), 'Full screen', {
-    spelled: 'Alt+Shift+F',
-    symbols: '⌥ ⇧ F',
-  })
+  const title = frame.locator('.wos-win-bar').getByText('Terminal 1', { exact: true })
+  await expect(title).toBeVisible()
+  await expect(task(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
+  await title.click({ button: 'right' })
+  const menu = page.getByRole('menu', { name: 'Terminal', exact: true })
+  await expectShortcut(menu, 'New terminal', /^(Alt\+Shift\+Enter|⌥ ⇧ ↵)$/)
+  await expectShortcut(menu, 'Maximize', /^(Alt\+Shift\+M|⌥ ⇧ M)$/)
+  await expectShortcut(menu, 'Full screen', /^(Alt\+Shift\+F|⌥ ⇧ F)$/)
   expect(await snapshot(desktop)).toMatchObject({
     shell: ShellMode.Desktop,
     windowIds: [FIRST_TERMINAL],
@@ -129,19 +120,23 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   expect(windowed.width).toBeLessThan(stage.width)
   expect(windowed.height).toBeLessThan(stage.height)
 
-  await frame.locator('.wos-win-fullscreen').click()
-  const exit = page.locator('.wos-top-exit-fullscreen')
+  await menu.getByRole('menuitem', { name: 'Full screen', exact: true }).click()
+  await expect(menu).toBeHidden()
+  const exit = exitFullscreen(page)
   await expect(exit).toBeVisible()
   await expect(frame).toHaveClass(/is-borderless/)
   await expect
     .poll(async () => Math.abs((await box(frame)).width - stage.width))
     .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
+  const input = frame.locator('.ghostty-webgpu-input')
+  await expect(input).toBeFocused()
   await command(page, 'echo full', 'full')
 
   await exit.click()
   await expect(exit).toBeHidden()
   await expect(frame).not.toHaveClass(/is-borderless/)
   await expect.poll(async () => (await box(frame)).width).toBe(windowed.width)
+  await expect(input).toBeFocused()
   await command(page, 'echo windowed', 'windowed')
 })
 
@@ -152,12 +147,16 @@ test('full screen and maximize hold in every layout and follow layout changes', 
   await openTerminalWindow(page, desktop)
   await focusWindow(page, desktop, FIRST_TERMINAL)
   const frame = windowFrame(page, FIRST_TERMINAL)
-  const exit = page.locator('.wos-top-exit-fullscreen')
+  const exit = exitFullscreen(page)
 
-  await frame.locator('.wos-win-fullscreen').click()
+  await page.keyboard.press('Alt+Shift+F')
+  await expect(exit).toBeVisible()
   for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling, LayoutMode.Floating]) {
-    await layoutButton(page, layout).click()
-    await expect(layoutButton(page, layout)).toHaveAttribute('aria-pressed', 'true')
+    await chooseLayout(page, layout)
+    const { dialog, option } = await openLayoutChoice(page, layout)
+    await expect(option).toHaveAccessibleDescription('Current')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
     await expect(exit).toBeVisible()
     await expect(frame).toHaveClass(/is-borderless/)
     await expect.poll(() => fillsStage(page, frame)).toBe(true)
@@ -165,7 +164,7 @@ test('full screen and maximize hold in every layout and follow layout changes', 
   }
 
   // Leaving full screen in Tiling puts the window back in its tile.
-  await layoutButton(page, LayoutMode.Tiling).click()
+  await chooseLayout(page, LayoutMode.Tiling)
   await exit.click()
   await expect(exit).toBeHidden()
   await expect(frame).not.toHaveClass(/is-borderless/)
@@ -173,16 +172,19 @@ test('full screen and maximize hold in every layout and follow layout changes', 
   await command(page, 'echo tiled', 'tiled')
 
   // Maximize works in Tiling and Scrolling too, and its control says so.
-  const max = frame.locator('.wos-win-max')
+  const max = frame.getByRole('button', { name: 'Maximize', exact: true })
+  const restore = frame.getByRole('button', { name: 'Restore', exact: true })
   for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
-    await layoutButton(page, layout).click()
+    await chooseLayout(page, layout)
     await max.click()
-    await expect(max).toHaveAttribute('aria-pressed', 'true')
+    await expect(restore).toBeVisible()
+    await expect(frame).toContainClass('is-maximized')
     await expect(frame).not.toHaveClass(/is-borderless/)
     await expect.poll(() => fillsStage(page, frame)).toBe(true)
     expect(await topmostAtCentre(page, FIRST_TERMINAL)).toBe(FIRST_TERMINAL)
-    await max.click()
-    await expect(max).toHaveAttribute('aria-pressed', 'false')
+    await restore.click()
+    await expect(max).toBeVisible()
+    await expect(frame).not.toContainClass('is-maximized')
     await expect.poll(() => fillsStage(page, frame)).toBe(false)
   }
   await command(page, 'echo restored', 'restored')
@@ -228,12 +230,12 @@ test('a full screen window pins the Scrolling strip under it', async ({ page }) 
   const scrollLeft = () => strip.evaluate((el) => el.scrollLeft)
 
   // Switching to Scrolling centres the focused last column, so the strip scrolls.
-  await layoutButton(page, LayoutMode.Scrolling).click()
+  await chooseLayout(page, LayoutMode.Scrolling)
   await expect(strip).toHaveCSS('overflow-x', 'auto')
   await expect.poll(scrollLeft).toBeGreaterThan(0)
   await expect.poll(() => onStage(page, frame)).toBe(true)
 
-  await frame.locator('.wos-win-fullscreen').click()
+  await page.keyboard.press('Alt+Shift+F')
   await expect(frame).toHaveClass(/is-borderless/)
   await expect(strip).toHaveCSS('overflow-x', 'hidden')
   await expect.poll(() => fillsStage(page, frame)).toBe(true)
@@ -241,9 +243,9 @@ test('a full screen window pins the Scrolling strip under it', async ({ page }) 
 
   // Across layout switches the full screen window stays put: the strip moves, it never slides.
   await recordSlides(page)
-  await layoutButton(page, LayoutMode.Tiling).click()
+  await chooseLayout(page, LayoutMode.Tiling)
   await expect.poll(scrollLeft).toBe(0)
-  await layoutButton(page, LayoutMode.Scrolling).click()
+  await chooseLayout(page, LayoutMode.Scrolling)
   await expect(strip).toHaveCSS('overflow-x', 'hidden')
   await expect.poll(scrollLeft).toBeGreaterThan(0)
   await expect.poll(() => fillsStage(page, frame)).toBe(true)
@@ -251,7 +253,7 @@ test('a full screen window pins the Scrolling strip under it', async ({ page }) 
 
   // Leaving full screen returns the window to its column, still on screen, and typing goes on
   // at once.
-  await page.locator('.wos-top-exit-fullscreen').click()
+  await exitFullscreen(page).click()
   await expect(frame).not.toHaveClass(/is-borderless/)
   await expect(strip).toHaveCSS('overflow-x', 'auto')
   await command(page, 'echo unpinned', 'unpinned')
@@ -275,51 +277,52 @@ test('clicking any window raises it above the rest', async ({ page }) => {
 
 test('closing the last window leaves the desktop up', async ({ page }) => {
   const desktop = await openDesktop(page)
-  const hint = page.locator('.wos-desktop-hint')
-  await expect(hint).toBeHidden()
+  const notice = desktopNotice(page)
+  await expect(notice).toBeHidden()
   await submit(page, 'exit')
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
-  await expect(hint).toBeVisible()
-  await expect(page.locator('.wos-top-bar')).toBeVisible()
+  await expect(notice).toBeVisible()
+  await expect(systemButton(page)).toBeVisible()
+  await expect(taskbar(page)).toBeVisible()
   await expect(page.getByRole('status')).toHaveText('Shell ended')
-  await expect(hint.locator('p')).toHaveText('Shell ended')
+  await expect(notice).toHaveText('Shell ended')
   expect(await snapshot(desktop)).toMatchObject({ windowIds: [], consoleInFront: false })
 
-  await hint.getByRole('button', { name: 'New terminal' }).click()
+  await task(page, 'Terminal').click()
   const terminal = page.locator(`.wos-win[data-window-kind="${WindowKind.Terminal}"]`)
   await expect(terminal).toHaveCount(1)
-  await expect(hint).toBeHidden()
+  await expect(notice).toBeHidden()
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
   await command(page, 'echo again', 'again')
 })
 
-test('the launcher steps through items by key; chords close it first', async ({ page }) => {
+test('the system menu steps through items by key and closes before a new terminal opens', async ({
+  page,
+}) => {
   const desktop = await openDesktop(page)
-  const launcher = page.locator('.wos-launcher')
-
-  await page.locator('.wos-top-launcher').click()
-  await expect(launcher).toBeVisible()
-  await expect.poll(() => focusedItem(page)).toBe(LauncherItem.NewTerminal)
+  const menu = await openSystemMenu(page)
+  const first = systemItem(page, 'Command bar')
+  const last = systemItem(page, 'Power off')
+  await expect(first).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  expect(await focusedItem(page)).toBe(LauncherItem.Layout)
+  await expect(systemItem(page, 'New terminal')).toBeFocused()
   await page.keyboard.press('End')
-  expect(await focusedItem(page)).toBe(LauncherItem.PowerOff)
+  await expect(last).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  expect(await focusedItem(page)).toBe(LauncherItem.NewTerminal)
+  await expect(first).toBeFocused()
   await page.keyboard.press('ArrowUp')
-  expect(await focusedItem(page)).toBe(LauncherItem.PowerOff)
+  await expect(last).toBeFocused()
   await page.keyboard.press('Home')
-  expect(await focusedItem(page)).toBe(LauncherItem.NewTerminal)
-  await expect(launcher).toBeVisible()
+  await expect(first).toBeFocused()
+  await expect(menu).toBeVisible()
 
   await page.keyboard.press('Escape')
-  await expect(launcher).toBeHidden()
+  await expect(menu).toBeHidden()
   await command(page, 'echo first', 'first')
 
-  await page.locator('.wos-top-launcher').click()
-  await expect(launcher).toBeVisible()
+  await openSystemMenu(page)
   await page.keyboard.press('Alt+Shift+Enter')
-  await expect(launcher).toBeHidden()
+  await expect(menu).toBeHidden()
   await expect.poll(async () => (await snapshot(desktop)).windowIds.length).toBe(2)
   const second = (await snapshot(desktop)).windowIds[1]!
   await expect.poll(async () => (await snapshot(desktop)).focusedId).toBe(second)
@@ -327,13 +330,12 @@ test('the launcher steps through items by key; chords close it first', async ({ 
   await command(page, 'echo second', 'second')
 })
 
-test("power off from the launcher halts into one banner beside the system's text", async ({
+test("power off from the system menu halts into one banner beside the system's text", async ({
   page,
 }) => {
   await openDesktop(page)
-  await page.locator('.wos-top-launcher').click()
-  await expect(page.locator('.wos-launcher')).toBeVisible()
-  await launcherItem(page, LauncherItem.PowerOff).click()
+  await openSystemMenu(page)
+  await systemItem(page, 'Power off').click()
   await halted(page)
   await expect(page.locator('.wos-win')).toHaveCount(0)
   await expectSoleBanner(page, 'halted')
@@ -344,7 +346,7 @@ test("power off from the launcher halts into one banner beside the system's text
   await ready(page)
 })
 
-test("reboot from the launcher shows the system's text on the stage, then reopens Terminal 1", async ({
+test("reboot from the system menu shows the system's text on the stage, then reopens Terminal 1", async ({
   page,
 }) => {
   const desktop = await openDesktop(page)
@@ -356,8 +358,8 @@ test("reboot from the launcher shows the system's text on the stage, then reopen
     observer.observe(el, { attributes: true, attributeFilter: ['hidden'] })
     return seen
   })
-  await page.locator('.wos-top-launcher').click()
-  await launcherItem(page, LauncherItem.Reboot).click()
+  await openSystemMenu(page)
+  await systemItem(page, 'Reboot').click()
   await expect
     .poll(() => hidden.evaluate((seen) => seen.filter((h, i) => h !== seen[i - 1])), {
       timeout: 60_000,
@@ -388,12 +390,17 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   await command(other, 'echo copy=$$', `copy=${shell}`)
   await expect.poll(() => screen(page)).toContain(`copy=${shell}\n~ $`)
 
-  const toolbar = other.getByRole('toolbar', { name: 'Desktop' })
-  await expect(toolbar.getByRole('button', { name: '+ Term' })).toBeDisabled()
-  await toolbar.getByRole('button', { name: 'Waffle OS' }).click()
+  // A shared terminal remains selectable, but no desktop control can launch a local one.
+  const terminal = task(other, 'Terminal')
+  await expect(terminal).toHaveAttribute('aria-current', 'true')
+  await terminal.click({ modifiers: ['Shift'] })
+  await expect(frames).toHaveCount(1)
+  const menu = await openSystemMenu(other)
+  await expect(systemItem(other, 'Command bar')).toBeFocused()
   for (const name of ['New terminal', 'Reboot', 'Power off'])
-    await expect(other.getByRole('menuitem', { name, exact: true })).toBeDisabled()
+    await expect(systemItem(other, name)).toHaveCount(0)
   await other.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
   await other.keyboard.press('Alt+Shift+Enter')
   expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
   await frames.getByRole('button', { name: 'Close window' }).click()
@@ -401,8 +408,8 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   await command(page, 'echo survivor=$$', `survivor=${shell}`)
   const next = await openTerminalWindow(page, leader)
   await expect(frames).toHaveCount(1)
-  await expect(frames.locator('.wos-win-title')).toHaveText(
-    await windowFrame(page, next).locator('.wos-win-title').innerText(),
+  await expect(frames.locator('.window-title')).toHaveText(
+    await windowFrame(page, next).locator('.window-title').innerText(),
   )
   await mirrorReady(other)
   await command(other, 'echo copied', 'copied')
@@ -426,6 +433,8 @@ test('Console mode presents a GUI app full screen and returns to the console', a
     .poll(async () => Math.abs((await box(win)).width - stage.width))
     .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
   await expect(page.locator('.wos-top-bar')).toHaveCount(0)
+  await expect(topBar(page)).toHaveCount(0)
+  await expect(taskbar(page)).toHaveCount(0)
 
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)

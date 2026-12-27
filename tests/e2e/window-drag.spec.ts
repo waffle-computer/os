@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
 import { LayoutConst, LayoutMode, type WindowRect } from '../../src/wm'
 import { rendered, screen } from './console'
 import {
@@ -293,7 +294,7 @@ test('Alt+Shift drags a window from inside its app, which sees no press', async 
   const client = await openClient(page)
   const own = {
     width: RESIZABLE_CLIENT_SIZE.width,
-    height: RESIZABLE_CLIENT_SIZE.height + LayoutConst.TitleBarHeightPx,
+    height: RESIZABLE_CLIENT_SIZE.height + TITLE_HEIGHT,
   }
   await expectRect(page, client, own)
   const start = await rectOf(page, client)
@@ -319,7 +320,7 @@ test('Alt+Shift drags a window from inside its app, which sees no press', async 
   // A press sizes this client to where the pointer is: the one above never got there.
   const area = (await windowFrame(page, client).locator('.wos-win-body').boundingBox())!
   await page.mouse.click(area.x + 240, area.y + 180)
-  const picked = { width: 240, height: 180 + LayoutConst.TitleBarHeightPx }
+  const picked = { width: 240, height: 180 + TITLE_HEIGHT }
   await expectRect(page, client, { x: moved.x, y: moved.y, ...picked })
 
   await setLayout(page, desktop, LayoutMode.Scrolling)
@@ -435,8 +436,8 @@ for (const first of ['left', 'right'] as const) {
   })
 }
 
-async function switchDuringDrag(page: Page) {
-  const client = await openClient(page)
+async function switchDuringDrag(page: Page, titleHeight: number) {
+  const client = await openClient(page, titleHeight)
   const keys = page.locator('[data-wos-touch]')
   await expect(keys).toBeHidden()
   const start = await rectOf(page, client)
@@ -452,7 +453,7 @@ async function switchDuringDrag(page: Page) {
   await page.mouse.move(from.x - 120, page.viewportSize()!.height - 1)
   await page.mouse.up()
   await expectNoDrag(page)
-  const top = Math.round(row.y) - LayoutConst.TitleBarHeightPx
+  const top = Math.round(row.y) - titleHeight
   await expectRect(page, client, { ...start, x: start.x - 120, y: top })
   expect((await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
 
@@ -483,7 +484,7 @@ test.describe('with custom mouse keys', () => {
     await page.addStyleTag({ content: '[data-wos-touch] { padding-top: 0.5px }' })
     const row = page.getByRole('group', { name: 'Shortcuts' })
     expect((await row.boundingBox())!.height).toBe(52.5)
-    await switchDuringDrag(page)
+    await switchDuringDrag(page, LayoutConst.TitleBarHeightPx)
   })
 })
 
@@ -492,7 +493,7 @@ test.describe('on a tablet', () => {
 
   test('a mouse drop survives the shortcut row appearing and disappearing', async ({ page }) => {
     await openDesktop(page)
-    await switchDuringDrag(page)
+    await switchDuringDrag(page, TITLE_HEIGHT)
   })
 
   test('a hold on a title bar picks its window up', async ({ page }) => {
@@ -504,7 +505,7 @@ test.describe('on a tablet', () => {
     // Playwright's touchscreen only taps, so the finger's events are made in the page.
     const touch = (type: string, at: { x: number; y: number }) =>
       windowFrame(page, second)
-        .locator('.wos-win-title')
+        .locator('.wos-win-bar')
         .dispatchEvent(type, {
           pointerId: 41,
           pointerType: 'touch',

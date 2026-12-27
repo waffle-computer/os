@@ -8,6 +8,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import { closeButton } from './desktop-controls'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { freeMemories } from './memories'
@@ -15,7 +16,7 @@ import { navigate } from './navigation'
 import { current, ready, screen, test } from './workspace'
 
 async function closeWindow(page: Page, id: string) {
-  await windowFrame(page, id).locator('.wos-win-close').click()
+  await closeButton(windowFrame(page, id)).click()
   await expect(windowFrame(page, id)).toHaveCount(0)
 }
 

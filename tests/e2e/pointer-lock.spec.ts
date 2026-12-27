@@ -6,6 +6,7 @@ import {
   POINTER_LOCK_TITLE,
   PointerLockMarker,
 } from './pointer-lock-guest'
+import { waylandWindow } from './wayland-window'
 import { test } from './workspace'
 
 const CANVAS = '.wayland-window .wayland-canvas'
@@ -54,8 +55,8 @@ test.beforeEach(async ({ page, browserName }) => {
 async function launchGuest(page: Page) {
   await installBinary(page, GUEST_PATH, await buildPointerLockGuestWasm())
   await submit(page, './wl-lock')
-  const win = page.locator('.wayland-window').first()
-  await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
+  const win = waylandWindow(page, POINTER_LOCK_TITLE)
+  await expect(win).toBeVisible()
   // The window maps before the guest asks for the lock; click only once the lock exists.
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Ready)
   // Measure the surface once its opening transform has finished.

@@ -6,6 +6,7 @@ import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, rendered } from './console'
 import { openDesktop } from './desktop'
+import { openSystemMenu } from './desktop-controls'
 import { softType } from './early'
 import { setVisibility, Visibility } from './visibility'
 import {
@@ -139,17 +140,15 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
   })
 }
 
-test('closing the follower launcher returns the keyboard to the selected terminal', async ({
+test('closing the follower system menu returns the keyboard to the selected terminal', async ({
   page,
 }) => {
   await openDesktop(page)
   const other = await follower(page, shellUrl('/', ShellMode.Desktop))
   await mirrorReady(other)
-  const launcher = other.getByRole('button', { name: 'Waffle OS' })
-  await launcher.click()
-  await expect(other.getByRole('menu')).toBeVisible()
+  const menu = await openSystemMenu(other)
   await other.keyboard.press('Escape')
-  await expect(other.getByRole('menu')).toBeHidden()
+  await expect(menu).toBeHidden()
   await mirrorReady(other)
   expect(await other.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA')
   await command(other, 'echo returned', 'returned')

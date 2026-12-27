@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { LayoutConst } from '../../src/wm'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
 import { closeWaylandWindow, command, installBinary, sampleCanvasPixel, submit } from './console'
 import { openDesktop } from './desktop'
 import {
@@ -22,6 +22,7 @@ import {
 } from './subsurface-guests'
 import { clickWindow, runGuest, shownSurfaces } from './shown-surfaces'
 import { closeBeforeLatchAnswer } from './worker-messages'
+import { waylandWindow } from './wayland-window'
 import { test } from './workspace'
 
 interface Point {
@@ -64,7 +65,7 @@ function windowArea(page: Page) {
       width,
       height: height - titleBar,
     }
-  }, LayoutConst.TitleBarHeightPx)
+  }, TITLE_HEIGHT)
 }
 
 test('a window without a geometry of its own is as large as what it shows', async ({ page }) => {
@@ -222,7 +223,7 @@ for (const [when, timing] of UNMAP_CASES) {
     await openDesktop(page)
     await installBinary(page, '/home/user/wl-sub', await buildSubsurfaceUnmapGuestWasm(timing))
     await submit(page, './wl-sub')
-    await expect(page.locator('.wayland-window .wayland-title')).toHaveText('waffle-wat-subsurface')
+    await expect(waylandWindow(page, 'waffle-wat-subsurface')).toBeVisible()
 
     await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0'] })
 

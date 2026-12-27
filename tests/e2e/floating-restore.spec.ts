@@ -1,29 +1,27 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { LayoutConst, LayoutMode, type LayoutModeValue } from '../../src/wm'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
+import { LayoutMode } from '../../src/wm'
 import { closeWaylandWindow, installBinary, submit } from './console'
 import { FIRST_TERMINAL, focusWindow, openDesktop } from './desktop'
+import { chooseLayout } from './desktop-controls'
 import {
   buildWaylandResizableGuestWasm,
   RESIZABLE_CLIENT_SIZE,
   RESIZABLE_CLIENT_TITLE,
 } from './wayland-resizable'
+import { waylandWindow } from './wayland-window'
 import { test } from './workspace'
 
 const CLIENT = '/home/user/wl-resizable'
 const OWN_FRAME = {
   width: RESIZABLE_CLIENT_SIZE.width,
-  height: RESIZABLE_CLIENT_SIZE.height + LayoutConst.TitleBarHeightPx,
-}
-
-async function setLayout(page: Page, layout: LayoutModeValue) {
-  await page.locator(`.wos-top-layout[data-layout="${layout}"]`).click()
+  height: RESIZABLE_CLIENT_SIZE.height + TITLE_HEIGHT,
 }
 
 async function launch(page: Page): Promise<Locator> {
   await submit(page, CLIENT)
-  const win = page.locator('.wayland-window')
+  const win = waylandWindow(page, RESIZABLE_CLIENT_TITLE)
   await expect(win).toBeVisible()
-  await expect(win.locator('.wayland-title')).toHaveText(RESIZABLE_CLIENT_TITLE)
   return win
 }
 
@@ -46,7 +44,7 @@ async function expectClientFills(win: Locator) {
         height: Math.round(frame.height - canvas.height),
       }
     })
-    .toEqual({ larger: true, width: 0, height: LayoutConst.TitleBarHeightPx })
+    .toEqual({ larger: true, width: 0, height: TITLE_HEIGHT })
 }
 
 test('a Wayland window returns to Floating at its own size and place', async ({ page }) => {
@@ -57,13 +55,13 @@ test('a Wayland window returns to Floating at its own size and place', async ({ 
   const own = await settledBox(win)
 
   for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
-    await setLayout(page, layout)
+    await chooseLayout(page, layout)
     await expectClientFills(win)
-    await setLayout(page, LayoutMode.Floating)
+    await chooseLayout(page, LayoutMode.Floating)
     await expect.poll(() => settledBox(win)).toEqual(own)
   }
 
-  const title = win.locator('.wayland-title')
+  const title = win.locator('.wos-win-bar')
   await title.dblclick()
   await expectClientFills(win)
   await title.dblclick()
@@ -71,11 +69,11 @@ test('a Wayland window returns to Floating at its own size and place', async ({ 
   await closeWaylandWindow(page)
 
   // A window that opens in a tile has its own size when it first floats.
-  await setLayout(page, LayoutMode.Tiling)
+  await chooseLayout(page, LayoutMode.Tiling)
   await focusWindow(page, desktop, FIRST_TERMINAL)
   const tiled = await launch(page)
   await expectClientFills(tiled)
-  await setLayout(page, LayoutMode.Floating)
+  await chooseLayout(page, LayoutMode.Floating)
   await expect.poll(() => settledBox(tiled)).toMatchObject(OWN_FRAME)
   await closeWaylandWindow(page)
 })

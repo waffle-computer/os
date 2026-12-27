@@ -6,7 +6,8 @@ import {
   type WorkerOutMessage,
 } from '../../src/compositor/worker-protocol'
 import type { ToplevelConfigureSpec } from '../../src/compositor/xdg'
-import { LayoutConst, type WindowRect } from '../../src/wm'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
+import type { WindowRect } from '../../src/wm'
 import { sampleCanvasPixel } from './console'
 import { MARK } from './marked-shm'
 import type { ShadowMargins } from './wayland-resizable'
@@ -114,7 +115,7 @@ export async function expectEdges(
   decorated: boolean,
   {
     frameHeight,
-    titleBarHeightPx = LayoutConst.TitleBarHeightPx,
+    titleBarHeightPx = TITLE_HEIGHT,
   }: { frameHeight?: number; titleBarHeightPx?: number } = {},
 ) {
   const read = () => page.evaluate(geometry, m)

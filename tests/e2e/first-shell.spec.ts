@@ -1,7 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { HaltReason, Phase } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { LauncherItem } from '../../src/ui/shell/launcher'
 import { ShellMode } from '../../src/wm'
 import { command, runShellCapture, submit } from './console'
 import {
@@ -11,6 +10,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import { desktopNotice, openSystemMenu, systemItem, task } from './desktop-controls'
 import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
@@ -37,7 +37,6 @@ const LOST_INIT = 'Init has lost its connection to the page. Reboot to open new 
 test.describe.configure({ timeout: 180_000 })
 
 const status = (page: Page) => page.getByRole('status')
-const hint = (page: Page) => page.locator('.wos-desktop-hint')
 const log = (page: Page) => page.locator('.wos-system-log')
 const terminals = (page: Page) => page.locator('.wos-win')
 const close = (page: Page, id: string) =>
@@ -138,23 +137,22 @@ async function expectStarting(page: Page) {
   expect(await waiting()).toBe('waiting')
 }
 
-async function launch(page: Page, item: string) {
-  await page.locator('.wos-top-launcher').click()
-  await page.locator(`.wos-launcher-item[data-item="${item}"]`).click()
-}
-
 /** Terminal 1 has the welcome text, one prompt and the only shell of the boot. */
 async function expectOneShell(page: Page) {
   await expect.poll(() => screen(page)).toContain(WELCOME)
   expect((await screen(page)).match(PROMPT)).toHaveLength(1)
   expect(await loginShells(page)).toHaveLength(1)
   await expect(terminals(page)).toHaveCount(1)
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
+  await expect(task(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
 }
 
 /** The last shell is gone, with its window, and the system runs on. */
 async function expectNoShell(page: Page) {
   await expect(terminals(page)).toHaveCount(0)
-  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
+  await expect(desktopNotice(page)).toBeVisible()
+  await expect(desktopNotice(page)).toHaveText(SHELL_ENDED)
+  await expect(task(page, 'Terminal')).toBeEnabled()
   await expect.poll(() => loginShells(page)).toEqual([])
   expect(await phase(page)).toBe(Phase.Ready)
 }
@@ -169,7 +167,7 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
   await submit(page, 'exit')
   await expectNoShell(page)
 
-  await hint(page).getByRole('button', { name: 'New terminal' }).click()
+  await task(page, 'Terminal').click()
   await ready(page)
   expect(await loginShells(page)).toHaveLength(1)
   await command(page, 'echo next', 'next')
@@ -383,11 +381,12 @@ test.describe('init gave up on the page', () => {
       await expectNoShell(page)
       // Init and the kernel run on. Only a reboot brings a shell back.
       expect((await sessionState(page)).bootId).toBe(bootId)
-      await hint(page).getByRole('button', { name: 'New terminal' }).click()
+      await task(page, 'Terminal').click()
       await expect(confirmBar(page, NOTICE)).toContainText(LOST_INIT)
       await expect(terminals(page)).toHaveCount(0)
 
-      await launch(page, LauncherItem.Reboot)
+      await openSystemMenu(page)
+      await systemItem(page, 'Reboot').click()
       await waitForReboot(page, bootId)
       await ready(page)
       await expectOneShell(page)

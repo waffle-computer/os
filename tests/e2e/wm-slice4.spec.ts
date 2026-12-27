@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { LayoutMode } from '../../src/wm'
 import {
   command,
   installBinary,
@@ -8,13 +9,11 @@ import {
   submit,
 } from './console'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { openDesktop, type loadDesktopModule } from './desktop'
+import { FIRST_TERMINAL, openDesktop, windowFrame, type loadDesktopModule } from './desktop'
+import { chooseLayout, closeButton, topBar } from './desktop-controls'
+import { waylandWindow } from './wayland-window'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { current, halted, test } from './workspace'
-
-const COPY_READY = '.wos-top-bar [data-action="confirm-clipboard"]'
-const layoutButton = (layout: string) =>
-  `.wos-top-bar [data-action="layout"][data-layout="${layout}"]`
 
 test('live WM swaps during active IME & resize preserve focus, pixels, cursor hotspot, scrollback, popups and clipboard', async ({
   page,
@@ -30,9 +29,8 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   await installBinary(page, '/home/user/wl-interactive', guestBytes)
   await submit(page, './wl-interactive')
 
-  const win = page.locator('.wayland-window').first()
+  const win = waylandWindow(page, 'waffle-interactive')
   await expect(win).toBeVisible()
-  await expect(win.locator('.wayland-title')).toHaveText('waffle-interactive')
 
   // Verify real XKB v1 keymap FD was delivered over SCM_RIGHTS to the guest.
   await expect.poll(() => screen(page)).toContain('KEYMAP_OK')
@@ -135,7 +133,9 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
     }),
   )
   expect(deniedResult).toMatchObject({ ok: false, denied: true, text: 'GUEST_CLIP_PAYLOAD' })
-  await expect(page.locator(COPY_READY)).toBeVisible()
+  const copy = topBar(page).getByRole('button', { name: 'Copy to clipboard', exact: true })
+  await expect(copy).toBeVisible()
+  await expect(copy).toBeEnabled()
 
   const okResult = await desktopApi.evaluate(async (d) => {
     let captured = ''
@@ -146,7 +146,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   })
   expect(okResult.res).toMatchObject({ ok: true, text: 'GUEST_CLIP_PAYLOAD' })
   expect(okResult.captured).toBe('GUEST_CLIP_PAYLOAD')
-  await expect(page.locator(COPY_READY)).toBeHidden()
+  await expect(copy).toBeHidden()
 
   // Regression P1-B: unmapped soft-keyboard / emoji / dictation text commits once via IME.
   await page.evaluate(() => {
@@ -219,7 +219,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   await expect.poll(() => screen(page)).toContain('PASTE_RX:PASTED_VIA_CTRL_V')
 
   // Close Wayland window and assert terminal scrollback and grid remain intact.
-  await win.locator('.wayland-close').click()
+  await closeButton(win).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   const afterClose = await screen(page)
@@ -263,20 +263,22 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   expect(procCheck.stdout).toMatch(/^Pid:\s+\d+$/m)
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
-  // Clicking the title bar of an already-focused terminal (even right after a top bar press)
+  // Clicking the title bar of an already-focused terminal after a command bar selection
   // and switching via another terminal's title bar must keep keyboard input live. Focus raises
   // a floating window over its cascade, so the titles are switched while tiled side by side.
-  await page.locator(layoutButton('tiling')).click()
-  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  const firstTitle = windowFrame(page, FIRST_TERMINAL).locator('.wos-win-bar')
+  const secondTitle = windowFrame(page, 'terminal-2').locator('.wos-win-bar')
+  await chooseLayout(page, LayoutMode.Tiling)
+  await secondTitle.click()
   await command(page, 'echo TITLEBAR_AFTER_TOOLBAR', 'TITLEBAR_AFTER_TOOLBAR')
-  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await secondTitle.click()
   await command(page, 'echo TITLEBAR_SAME_FOCUS', 'TITLEBAR_SAME_FOCUS')
-  await page.locator('.wos-win[data-window-id="terminal-1"] .wos-win-title').click()
+  await firstTitle.click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-1')
   await command(page, 'echo TITLEBAR_SWITCH_FOCUS', 'TITLEBAR_SWITCH_FOCUS')
-  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await secondTitle.click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-2')
@@ -309,11 +311,11 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     .toBe('terminal-1')
   await submit(page, 'echo TOUCH_SWITCH_OK')
   await expect.poll(() => screen(page)).toMatch(/TOUCH_SWITCH_OK\n~ \$$/)
-  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await secondTitle.click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-2')
-  await page.locator(layoutButton('floating')).click()
+  await chooseLayout(page, LayoutMode.Floating)
   expect(await desktopApi.evaluate((d) => d.desktopSnapshot().focusedId)).toBe('terminal-2')
 
   // Regression P1-1: focus Terminal 1 via Alt+Shift+H, exit it while Terminal 2 is alive, then run
@@ -369,7 +371,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
       ),
     )
     .toBe(true)
-  await page.locator(`.wos-win[data-window-id="${noisyId}"] .wos-win-close`).click()
+  await closeButton(windowFrame(page, noisyId!)).click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
     .toEqual(['terminal-2'])
@@ -400,7 +402,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     Object.defineProperty(ev, 'clipboardData', { value: data })
     document.activeElement?.dispatchEvent(ev)
   })
-  await page.locator('.wayland-window .wayland-close').click()
+  await closeButton(page.locator('.wayland-window')).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   const afterWlClose = await screen(page)

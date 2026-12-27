@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
+import { closeButton } from './desktop-controls'
 import { current, open, screen } from './workspace'
 
 export { screen }
@@ -13,7 +14,7 @@ export async function start(page: Page) {
 
 /** Closes the first Wayland window from its titlebar and waits for the shell prompt. */
 export async function closeWaylandWindow(page: Page): Promise<void> {
-  await page.locator('.wayland-window .wayland-close').first().click()
+  await closeButton(page.locator('.wayland-window').first()).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }

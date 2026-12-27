@@ -2,10 +2,10 @@ import { expect, type Page } from '@playwright/test'
 import { Phase, Wait } from '../../src/session/state'
 import { INPUT_QUEUE_FULL } from '../../src/session/terminal-io'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { LauncherItem } from '../../src/ui/shell/launcher'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { command, paste, shellPid, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
+import { closeButton, desktopNotice, openSystemMenu, systemItem, task } from './desktop-controls'
 import {
   aroundOpens,
   BOOT_PACKAGE,
@@ -276,17 +276,24 @@ test.describe('during cold boot', () => {
     await typeWithoutBreak(page, (letter) => page.keyboard.press(letter))
   })
 
-  test('the launcher keeps the keyboard when Terminal 1 opens under it', async ({ page }) => {
+  test('the system menu keeps the keyboard when Terminal 1 opens under it', async ({ page }) => {
     const boot = await openBooting(page, ShellMode.Desktop)
     await page.keyboard.type('echo under')
-    const launcher = page.getByRole('menu')
-    await page.locator('[data-action="launcher"]').click()
-    await expect(launcher).toBeVisible()
+    // The desktop mounts at boot, before the first port hands typing to the terminal.
+    const terminals = await queueTerminals(page)
     boot.release()
-    await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
-    await expect(launcher).toBeVisible()
+    await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
+    await expect(status(page)).toHaveText(STARTING)
+    const menu = await openSystemMenu(page)
+    await expect(systemItem(page, 'Command bar')).toBeFocused()
+    await terminals.open(0)
+    // The menu makes the rest of the desktop inert, including the shell's status.
+    await expect(page.locator('#boot-progress')).toContainText('Ready', { timeout: 60_000 })
+    await expect(menu).toBeVisible()
+    await expect(systemItem(page, 'Command bar')).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(launcher).toBeHidden()
+    await expect(menu).toBeHidden()
+    await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu-input')).toBeFocused()
     await enter(page, ` >>${LOG}`)
     await expect.poll(() => logged(page)).toEqual(['under'])
   })
@@ -299,7 +306,8 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
     await bootWithStartupFile(page, mode, [WAIT_FOR_GATE])
     if (mode === ShellMode.Desktop) {
       await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
-      await expect(page.locator('.wos-top-title')).toHaveText(STARTING)
+      await expect(desktopNotice(page)).toBeVisible()
+      await expect(desktopNotice(page)).toHaveText(STARTING)
     }
     await enter(page, `echo held >>${LOG}`)
     await expect(status(page)).toHaveText(STARTING)
@@ -371,17 +379,18 @@ test('with no terminal left the page says so, until a new terminal has one', asy
   await enter(page, `echo lost >>${LOG}`)
   await openGate(page)
   await expect(status(page)).toHaveText(SHELL_ENDED)
-  await expect(page.locator('.wos-desktop-hint p')).toHaveText(SHELL_ENDED)
+  await expect(desktopNotice(page)).toBeVisible()
+  await expect(desktopNotice(page)).toHaveText(SHELL_ENDED)
 
   await writeFile(page, STARTUP_FILE, '')
-  await page.getByRole('button', { name: 'New terminal', exact: true }).click()
+  await task(page, 'Terminal').click()
   await enter(page, `echo fresh >>${LOG}`)
   await ready(page)
   await expect.poll(() => logged(page)).toEqual(['fresh'])
 })
 
 const closeWindow = async (page: Page, id: string) => {
-  await windowFrame(page, id).locator('.wos-win-close').click()
+  await closeButton(windowFrame(page, id)).click()
   await expect(windowFrame(page, id)).toHaveCount(0)
 }
 
@@ -396,6 +405,16 @@ test('closing Terminal 1, the only one, takes "Ready" away until another is read
   await ready(page)
 })
 
+async function expectSecondTerminal(page: Page) {
+  const second = windowFrame(page, SECOND_TERMINAL)
+  await expect(desktopNotice(page)).toBeHidden()
+  await expect(second).toContainClass('is-focused')
+  await expect(
+    second.locator('.wos-win-bar').getByText('Terminal 2', { exact: true }),
+  ).toBeVisible()
+  await expect(task(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
+}
+
 test('closing a ready Terminal 1 shows how far the second one is', async ({ page }) => {
   await navigate(page, shellUrl('/', ShellMode.Desktop))
   await ready(page)
@@ -405,10 +424,11 @@ test('closing a ready Terminal 1 shows how far the second one is', async ({ page
   await expect(status(page)).toHaveText(STARTING)
   await closeWindow(page, FIRST_TERMINAL)
   await expect(status(page)).toHaveText(STARTING)
-  await expect(page.locator('.wos-top-title')).toHaveText(STARTING)
+  await expect(desktopNotice(page)).toBeVisible()
+  await expect(desktopNotice(page)).toHaveText(STARTING)
   await openGate(page)
   await ready(page)
-  await expect(page.locator('.wos-top-title')).toHaveText('Terminal 2')
+  await expectSecondTerminal(page)
 
   // With another one ready in front, closing it changes nothing.
   await page.keyboard.press('Alt+Shift+Enter')
@@ -503,13 +523,14 @@ test.describe('during cold Terminal 1 startup', () => {
     const terminals = await closeWhileStarting(page)
     await terminals.open(0)
     await expect.poll(terminals.closed).toBe(1)
-    const hint = page.locator('.wos-desktop-hint')
-    await expect(hint.locator('p')).toHaveText(SHELL_ENDED)
+    await expect(desktopNotice(page)).toBeVisible()
+    await expect(desktopNotice(page)).toHaveText(SHELL_ENDED)
 
     await page.keyboard.press('Alt+Shift+Enter')
     await terminals.refuse(1)
     await expect(confirmBar(page, NOTICE)).toContainText('Terminal 2 could not open.')
-    await expect(hint).toBeVisible()
+    await expect(desktopNotice(page)).toBeVisible()
+    await expect(desktopNotice(page)).toHaveText(SHELL_ENDED)
     await expect(page.locator('#console')).toBeHidden()
 
     await page.keyboard.press('Alt+Shift+Enter')
@@ -544,7 +565,7 @@ test('closing the terminal in front while another opens leaves the typing to the
   expect(await terminalIds(page)).toEqual([SECOND_TERMINAL])
   await expect.poll(() => logged(page)).toEqual(['MISSING'])
   // Terminal 2 is the one on screen, and the command ran at its prompt.
-  await expect(page.locator('.wos-top-title')).toHaveText('Terminal 2')
+  await expectSecondTerminal(page)
   await expectTyped(page, [`echo MISSING >>${LOG}`])
 })
 
@@ -553,11 +574,11 @@ test('a terminal still opening at a reboot takes nothing into the next boot', as
   const { bootId } = await sessionState(page)
   await closeWindow(page, FIRST_TERMINAL)
   const terminals = await queueTerminals(page)
-  await page.getByRole('button', { name: 'New terminal', exact: true }).click()
+  await task(page, 'Terminal').click()
   await expect.poll(terminals.asked).toBe(1)
   await enter(page, `echo STALE >>${LOG}`)
-  await page.locator('.wos-top-launcher').click()
-  await page.locator(`.wos-launcher-item[data-item="${LauncherItem.Reboot}"]`).click()
+  await openSystemMenu(page)
+  await systemItem(page, 'Reboot').click()
 
   await waitForReboot(page, bootId)
   // The next boot's Terminal 1 asks, then the old request comes through.
@@ -571,7 +592,7 @@ test('a terminal still opening at a reboot takes nothing into the next boot', as
   await expect(status(page)).toContainText('Ready')
 })
 
-test('an Escape typed while a terminal opens does not close the launcher opened after it', async ({
+test('an Escape typed while a terminal opens does not close the system menu opened after it', async ({
   page,
 }) => {
   await openDesktop(page)
@@ -580,12 +601,11 @@ test('an Escape typed while a terminal opens does not close the launcher opened 
   await page.keyboard.press('Alt+Shift+Enter')
   await expect.poll(terminals.asked).toBe(1)
   await page.keyboard.press('Escape')
-  const launcher = page.getByRole('menu')
-  await page.locator('.wos-top-launcher').click()
-  await expect(launcher).toBeVisible()
+  const menu = await openSystemMenu(page)
   await terminals.open(0)
-  await expect(status(page)).toContainText('Ready')
-  await expect(launcher).toBeVisible()
+  await expect(page.locator('#boot-progress')).toContainText('Ready')
+  await expect(menu).toBeVisible()
+  await expect(systemItem(page, 'Command bar')).toBeFocused()
 })
 
 test('several lines inserted as one edit before there is a terminal go in once', async ({

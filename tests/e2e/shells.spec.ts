@@ -10,6 +10,7 @@ import {
   submit,
 } from './console'
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
+import { closeButton } from './desktop-controls'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -193,7 +194,7 @@ async function verifyWaylandWindowFromShell(
       )
       .toBe(true)
   }
-  await page.locator('.wayland-window .wayland-close').first().click()
+  await closeButton(page.locator('.wayland-window').first()).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await waitForPrompt(page, Prompt.Login)
 }
