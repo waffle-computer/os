@@ -15,8 +15,7 @@ import { App, matchesApp, Panel, pinned, type AppName } from './contracts'
 import { desktopNumber, layoutTitles } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
-import waffle from './waffle.png'
-
+import { WaffleMark } from './mark'
 import { appIcons } from './icons'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
@@ -53,7 +52,7 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
     <header class='desktop-strip desktop-top'>
       <div class='bar-group flex min-w-0 items-center'>
         <button class='brand' aria-label='Waffle OS menu' onClick={() => d.show(Panel.System)}>
-          <img src={waffle} alt='' class='waffle-mark' />
+          <WaffleMark size={20} />
         </button>
         <button
           aria-label='All workspaces'

@@ -343,6 +343,11 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
     await expect(frame).toContainText('FIRMWARE POST')
+    const inlineSvg = /data:image\/svg\+xml[;,]/
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', inlineSvg)
+    await expect(frame.locator('.boot-title')).toHaveCSS('background-image', inlineSvg, {
+      pseudo: 'before',
+    })
     await page.keyboard.press('F2')
     await expect(frame).toContainText('Loading firmware menu')
   } finally {

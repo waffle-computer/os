@@ -1,5 +1,5 @@
 import type { Theme } from '../src/desktop/preferences'
-import waffle from '../src/desktop/waffle.png'
+import snapshot from './terminal-snapshot.png'
 
 const Sgr = {
   Reset: '\x1b[0m',
@@ -79,10 +79,10 @@ function block(upper: string, lower: string) {
   return color(Sgr.Foreground + upper + background, '▀')
 }
 
-/** One half-block per pair of source pixels keeps the original icon in scrollback. */
+/** The preview transcript keeps its own bitmap, one half-block per pair of pixels. */
 export async function loadMark() {
   const image = new Image()
-  image.src = waffle
+  image.src = snapshot
   await image.decode()
   const { naturalWidth: width, naturalHeight: height } = image
   const canvas = document.createElement('canvas')

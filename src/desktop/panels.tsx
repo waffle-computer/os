@@ -19,7 +19,7 @@ import { Overview } from './overview'
 import { ContextMenu } from './context-menu'
 import { now, today } from './clock'
 import type { Desktop } from './shell'
-import waffle from './waffle.png'
+import { WaffleMark } from './mark'
 
 const hourCycle = 12
 function Lock({ desktop: d }: { desktop: Desktop }) {
@@ -72,7 +72,10 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
         when={unlock()}
         fallback={
           <button class='lock-clock' onClick={advance}>
-            <span>{today(date(), true)}</span>
+            <span>
+              <WaffleMark size={24} />
+              {today(date(), true)}
+            </span>
             <span class='lock-digits'>
               <span>{digits(hours())}</span>
               {digits(date().getMinutes())}
@@ -89,7 +92,7 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
             Back
           </button>
           <div class='unlock-box'>
-            <img src={waffle} alt='' class='waffle-mark' />
+            <WaffleMark size={60} />
             <h2>Waffle OS</h2>
             <button onClick={() => d.dismiss()}>
               Unlock <ArrowRight size={16} />

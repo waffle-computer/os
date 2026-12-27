@@ -9,7 +9,7 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#11131a" />
     <title>Waffle OS · Desktop preview</title>
-    <link rel="icon" href="../src/desktop/waffle.png" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="./waffle.svg?inline" />
     <style>
       @import '../src/tokens.css';
 
@@ -28,9 +28,6 @@
         color: var(--theme-text-muted);
         font: 14px/1.5 var(--font-family-mono);
         text-align: center;
-      }
-      #startup img {
-        image-rendering: pixelated;
       }
       #startup h1 {
         margin: 0.5rem 0 0;
@@ -55,7 +52,7 @@
   </head>
   <body>
     <section id="startup" aria-labelledby="startup-title">
-      <img src="../src/desktop/waffle.png" width="60" height="50" alt="" />
+      <img src="./waffle.svg?inline" width="56" height="56" alt="" />
       <h1 id="startup-title">Waffle OS</h1>
       <div id="startup-error" role="alert" hidden>
         The desktop preview couldn't start.

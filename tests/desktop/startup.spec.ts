@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 async function hold(page: Page, pattern: string) {
   const gate = Promise.withResolvers<void>()
@@ -12,6 +12,24 @@ async function hold(page: Page, pattern: string) {
 }
 
 const terminal = (page: Page) => page.getByRole('textbox', { name: 'Terminal input' })
+const BLACK = 0
+const WHITE = 255
+
+async function checkMark(image: Locator, ink: typeof BLACK | typeof WHITE) {
+  const icon = image.page().locator('link[rel="icon"]')
+  await expect(icon).toHaveAttribute('href', /^data:image\/svg\+xml[;,]/)
+  await expect(image).toHaveAttribute('src', (await icon.getAttribute('href'))!)
+  await expect(image).toHaveAttribute('alt', '')
+  await expect(image).toBeVisible()
+  const pixels = await image.evaluate(async (img: HTMLImageElement) => {
+    await img.decode()
+    const context = document.createElement('canvas').getContext('2d')!
+    context.drawImage(img, 0, 0, 20, 20)
+    const pixel = (row: number) => Array.from(context.getImageData(10, row, 1, 1).data)
+    return { center: pixel(10), gap: pixel(6) }
+  })
+  expect(pixels).toEqual({ center: [ink, ink, ink, 255], gap: [0, 0, 0, 0] })
+}
 
 async function checkFirstPaint({ page }: { page: Page }) {
   const viewport = page.viewportSize()!
@@ -27,7 +45,7 @@ async function checkFirstPaint({ page }: { page: Page }) {
     await expect(status).toBeVisible()
     await expect(screen).toHaveCSS('background-color', 'rgb(17, 19, 26)')
     expect(await screen.boundingBox()).toEqual({ x: 0, y: 0, ...viewport })
-    await expect(screen.locator('img')).toHaveJSProperty('naturalWidth', 12)
+    await checkMark(screen.locator('img'), WHITE)
 
     scripts.release()
     await styles.requested
@@ -47,6 +65,26 @@ async function checkFirstPaint({ page }: { page: Page }) {
 }
 
 test('desktop paints before scripts and styles', checkFirstPaint)
+
+test('the menu, command bar and lock follow the desktop color scheme', async ({ page }) => {
+  await page.goto('/')
+  await expect(terminal(page)).toBeVisible()
+  const menu = page.getByRole('button', { name: 'Waffle OS menu' })
+  await checkMark(menu.locator('.waffle-mark'), WHITE)
+  await page.getByRole('button', { name: 'Command bar' }).click()
+  await checkMark(page.locator('.command-footer .waffle-mark'), WHITE)
+  await page.getByRole('combobox', { name: 'Search commands' }).fill('Catppuccin Latte')
+  await page.getByRole('option', { name: 'Catppuccin Latte' }).click()
+  await expect(menu).toHaveCSS('color-scheme', 'light')
+  await checkMark(menu.locator('.waffle-mark'), BLACK)
+  await page.getByRole('button', { name: 'Lock screen' }).click()
+  await checkMark(page.locator('.lock-clock .waffle-mark'), BLACK)
+  await page.locator('.lock-clock').click()
+  await checkMark(page.locator('.unlock-box .waffle-mark'), BLACK)
+  await page.getByRole('button', { name: 'Unlock' }).click()
+  await expect(terminal(page)).toBeFocused()
+})
+
 test.describe('phone', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
   test('phone paints before scripts and styles', checkFirstPaint)

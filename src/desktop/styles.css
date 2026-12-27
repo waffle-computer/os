@@ -86,11 +86,6 @@
     white-space: nowrap;
     color: var(--sub);
   }
-  & .waffle-mark {
-    image-rendering: pixelated;
-    width: 24px;
-    height: auto;
-  }
   & :where(button):not(:disabled):active {
     scale: 0.98;
   }
@@ -226,8 +221,6 @@
     stroke-width: 1.8;
   }
   & .brand {
-    font-weight: 620;
-    color: var(--fg);
     margin-right: 2px;
   }
   & .bar-group:last-child,

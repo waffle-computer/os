@@ -1,4 +1,3 @@
-import waffle from '../waffle.png'
 import {
   createEffect,
   createMemo,
@@ -10,6 +9,7 @@ import {
 } from 'solid-js'
 import { Search, X } from '@lucide/solid'
 import type { HostedKeys } from '../../wm'
+import { WaffleMark } from '../mark'
 import { commandIcon } from './icons'
 import { CommandGroup, commandSearch, type Command } from './list'
 import { bindNavigation } from './navigation'
@@ -166,7 +166,7 @@ export function CommandPanel(props: CommandPanelProps) {
         </For>
       </div>
       <div class='command-footer' aria-hidden='true'>
-        <img class='waffle-mark' src={waffle} alt='' />
+        <WaffleMark size={18} />
         Waffle OS
         <Show when={props.shortcut}>
           <kbd>{props.shortcut}</kbd>
