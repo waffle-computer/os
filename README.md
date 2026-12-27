@@ -2,6 +2,8 @@
 
 Waffle OS opens a persistent browser workspace on the [Waffle kernel](https://github.com/waffle-computer/kernel).
 
+This source requires a runtime with host interface 11 and a matching schema 6 program catalog. Check the runtime and program pins before building. Earlier releases cannot run this image.
+
 ```sh
 bun install --frozen-lockfile
 bun run dev
@@ -11,7 +13,7 @@ Open the local URL in its own tab. Remote hosts need HTTPS and cross-origin isol
 
 If the browser cannot open storage, your files may still be there. Close the site's tabs and restart the browser before trying again.
 
-**Workspace upgrades are one-way.** Once Waffle OS saves the workspace with runtime 0.0.207, older versions cannot open it. If you see an unsupported format error, open the latest Waffle OS on the same site in the same browser profile. Keep your site data.
+**The new kernel starts with a fresh home.** It opens a separate workspace called `waffle-os-home`. Files saved by the previous kernel stay in this browser profile. Waffle OS leaves them in the old workspace and does not import them. Use the earlier build on the same origin to access those files. Clearing site data removes both workspaces.
 
 The first boot installs commands in the background. Try `ls` or `python3 -c 'print(42)'`. A command waits for its files. Ctrl+C cancels the wait. Later boots reuse installed files from OPFS.
 

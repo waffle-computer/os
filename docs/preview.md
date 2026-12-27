@@ -14,7 +14,7 @@ The page holds a failure back for up to three seconds while it checks the file. 
 
 If the page's own first script does not arrive, nothing else can start. The page checks that script in the same way and offers **Retry**, which loads the page again, unless the check proves an update. Pressing **Retry** ends the check.
 
-The first program that forks makes the runtime download `wafflify.wasm`. Init forks to start the first shell, so this happens during startup. The runtime asks again once after a dropped connection or a 5xx answer. If the file still does not load, it tells the page why. The page then asks the user to check the connection and try again, or to reload if the site refused the file or sent something else. Console mode halts with **Retry**. Desktop shows the message in the bar until a shell starts.
+A kernel script failure can arrive as a `RuntimeFileError` with the URL that failed. The page checks that URL against the active build before offering **Reload**. Packed programs can carry their own fork code. Bash downloads additional fork code from the program release when it needs it. Those requests carry the file digest and do not identify a change to the site.
 
 The stock shell loads its Wayland listener before the workspace is ready. It reuses that listener while programs run. The browser tests add two cold imports to a separate test build to exercise the live **Save and reload** action. This covers the save contract without treating an opaque Worker error as evidence of an update.
 
