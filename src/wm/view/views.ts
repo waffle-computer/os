@@ -15,6 +15,7 @@ import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
+import type { CatalogueEntry } from '../sensors/catalogue'
 import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import {
@@ -78,7 +79,7 @@ export interface WmViewsOptions extends OutputDragOptions {
 interface DocumentSensors {
   readonly signal: AbortSignal
   readonly pointer: PointerSensor
-  readonly keys: HostedKeys
+  readonly router: KeyboardRouter
 }
 
 function windowTimers(doc: Document): SensorTimers {
@@ -121,7 +122,14 @@ export class WmViews {
   /** How layers above the window manager bind keys on `doc`, once an output is attached there. */
   keys(doc: Document): HostedKeys | undefined {
     const sensors = this.#documents.get(doc)
-    return sensors?.signal.aborted ? undefined : sensors?.keys
+    return sensors?.signal.aborted ? undefined : sensors?.router.keys
+  }
+
+  /** Dispatch after dismissing the launcher. A window command needs its original focused client. */
+  executeCommand(doc: Document, command: CatalogueEntry['id'], target: string | null): boolean {
+    const sensors = this.#documents.get(doc)
+    if (!sensors || sensors.signal.aborted || !this.#options.engine.canRunImmediately) return false
+    return sensors.router.commands.execute(command, target)
   }
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
@@ -512,7 +520,7 @@ export class WmViews {
       },
       signal,
     )
-    const sensors = { pointer, keys: router.keys, signal }
+    const sensors = { pointer, router, signal }
     this.#documents.set(doc, sensors)
     signal.addEventListener(
       'abort',

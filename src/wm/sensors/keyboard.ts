@@ -1,31 +1,15 @@
-import type { BrowserDispatcher, ChordOutcome, CommandHandler } from '@shaulavo/hotkeys'
-import {
-  LayoutMode,
-  WindowKind,
-  WindowStateKey,
-  type LayoutModeValue,
-  type WindowStateKeyValue,
-} from '../contract'
-import { WmCommandKind, type WmCommand } from '../engine/commands'
+import type { BrowserDispatcher, ChordOutcome } from '@shaulavo/hotkeys'
+import { WindowKind, type LayoutModeValue } from '../contract'
+import { WmCommandKind } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
 import { MAIN_OUTPUT, ShellMode, type ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { LayerElements } from './layers'
 import type { SensorEngine } from './pointer'
-import {
-  ARRANGE_ENTRIES,
-  WmShortcut,
-  type ArrangeActionValue,
-  type ArrangeEntry,
-  type WmShortcutValue,
-} from './catalogue'
+import { WindowCommands, type WindowCommandOptions } from './window-commands'
 import { SHELL_KEY_CONTEXT, ShortcutScopes, type Keymap } from './shortcuts'
 
-export const LAYOUT_CYCLE: readonly LayoutModeValue[] = [
-  LayoutMode.Floating,
-  LayoutMode.Scrolling,
-  LayoutMode.Tiling,
-]
+export { LAYOUT_CYCLE } from './window-commands'
 
 const KeyboardDomEvent = {
   KeyDown: 'keydown',
@@ -66,10 +50,8 @@ export interface CancellableDrag {
   cancel(): boolean
 }
 
-export interface KeyboardRouterOptions {
+export interface KeyboardRouterOptions extends WindowCommandOptions {
   readonly engine: RouterEngine
-  readonly output: string
-  readonly local: (id: string) => boolean
   /** The front, visible, registered local client owning `field`, when outputs share focus. */
   readonly frontClient: (field: Element) => string | null
   readonly roots: readonly HTMLElement[]
@@ -80,17 +62,7 @@ export interface KeyboardRouterOptions {
   readonly client: () => KeyboardClient | null
   /** The shared keymap; the router owns this document's dispatcher for it. */
   readonly keymap: Keymap
-  readonly onNewTerminal: () => void
-  /** Opens or closes the phone overview; `false` leaves the key to the page. */
-  readonly onToggleOverview: () => boolean
-  /** The window that shortcuts move and size. */
-  readonly arrangeTarget: () => string | null
 }
-
-type WmHandlers = Readonly<
-  Record<WmShortcutValue, CommandHandler<KeyboardEvent>> &
-    Partial<Record<ArrangeActionValue, CommandHandler<KeyboardEvent>>>
->
 
 function isComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === IME_KEY_CODE || event.key === IME_PROCESS_KEY
@@ -99,18 +71,6 @@ function isComposing(event: KeyboardEvent): boolean {
 function consume(event: Event): void {
   event.preventDefault()
   event.stopPropagation()
-}
-
-/**
- * A chord acts once per press. The dispatcher swallows the auto-repeat of a press it claimed; a
- * repeat it never saw pressed passes on to whoever has focus.
- */
-function once(run: () => void): CommandHandler<KeyboardEvent> {
-  return (event) => {
-    if (event.input?.repeat) return false
-    run()
-    return true
-  }
 }
 
 /**
@@ -124,6 +84,7 @@ function once(run: () => void): CommandHandler<KeyboardEvent> {
 export class KeyboardRouter implements EventListenerObject {
   /** What layers above the window manager bind keys through on this document. */
   readonly keys: ShortcutScopes
+  readonly commands: WindowCommands
   readonly #doc: Document
   readonly #options: KeyboardRouterOptions
   readonly #dispatcher: BrowserDispatcher
@@ -134,9 +95,10 @@ export class KeyboardRouter implements EventListenerObject {
     this.#options = options
     const { engine, keymap } = options
     const dispatcher = keymap.dispatcher(doc, signal)
+    this.commands = new WindowCommands(options)
     const root = dispatcher.createNode({
       readContext: () => SHELL_KEY_CONTEXT[engine.shell],
-      commands: this.#handlers(),
+      commands: this.commands.handlers(),
     })
     dispatcher.attachElement(root, doc.documentElement)
     this.#dispatcher = dispatcher
@@ -281,57 +243,5 @@ export class KeyboardRouter implements EventListenerObject {
     const focused = id === null ? undefined : engine.get(id)
     if (focused?.kind !== WindowKind.Wayland) return null
     return this.#options.client()
-  }
-
-  #handlers(): WmHandlers {
-    const { onNewTerminal, onToggleOverview, output } = this.#options
-    const main = output === MAIN_OUTPUT
-    const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
-    const arrange = ARRANGE_ENTRIES.map((entry) => [entry.id, run(() => this.#arrange(entry))])
-    return {
-      ...Object.fromEntries(arrange),
-      [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
-      [WmShortcut.ToggleOverview]: (event) => main && !event.input?.repeat && onToggleOverview(),
-      [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
-      [WmShortcut.FocusPrev]: run(() => this.#adjacent(-1)),
-      [WmShortcut.FocusNext]: run(() => this.#adjacent(1)),
-      [WmShortcut.CycleLayout]: run(() => this.#nextLayout()),
-      [WmShortcut.ToggleMaximize]: run(() => this.#toggle(WindowStateKey.Maximized)),
-      [WmShortcut.ToggleFullscreen]: run(() => this.#toggle(WindowStateKey.Fullscreen)),
-    }
-  }
-
-  #run(command: WmCommand | null): void {
-    if (command) this.#options.engine.run([command])
-  }
-
-  #arrange(entry: ArrangeEntry): WmCommand | null {
-    const target = this.#options.arrangeTarget()
-    return target !== null && this.#options.local(target) ? entry.command(target) : null
-  }
-
-  #adjacent(delta: -1 | 1): WmCommand | null {
-    const { engine, output } = this.#options
-    if (engine.shell === ShellMode.Console && output !== MAIN_OUTPUT) return null
-    if (engine.shell !== ShellMode.Console && this.#localFocus() === null) return null
-    return { kind: WmCommandKind.FocusAdjacent, delta }
-  }
-
-  #closeFocused(): WmCommand | null {
-    const focused = this.#localFocus()
-    return focused === null ? null : { kind: WmCommandKind.Close, id: focused }
-  }
-
-  #toggle(state: WindowStateKeyValue): WmCommand | null {
-    const focused = this.#localFocus()
-    if (focused === null) return null
-    return { kind: WmCommandKind.ToggleState, id: focused, state }
-  }
-
-  #nextLayout(): WmCommand {
-    const { engine, output } = this.#options
-    const current = engine.layoutOf(output) ?? LayoutMode.Floating
-    const next = LAYOUT_CYCLE[(LAYOUT_CYCLE.indexOf(current) + 1) % LAYOUT_CYCLE.length]!
-    return { kind: WmCommandKind.SetLayout, output, layout: next }
   }
 }
