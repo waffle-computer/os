@@ -2,6 +2,7 @@ import { LayoutMode, type LayoutModeValue, type ViewportMetrics } from '../contr
 import { WmCommandKind, type WorkspaceCommand } from './commands'
 import { FloatingLayoutState } from './layout-floating'
 import { TilingSplitTree } from './layout-tiling'
+import type { WmSnapshotOutput } from './snapshot'
 
 export const DEFAULT_WORKSPACE = 'default'
 export const WORKSPACE_LIMIT = 64
@@ -145,7 +146,8 @@ export class OutputState {
     if (command.kind === WmCommandKind.CreateWorkspace) {
       if (!id || id.length > KEY_LENGTH_LIMIT || space || this.workspaces.length >= WORKSPACE_LIMIT)
         return false
-      this.selected = this.create(id)
+      this.selected = this.#newWorkspace(id)
+      this.workspaces = this.workspaces.concat(this.selected)
       return true
     }
     if (!space) return false
@@ -156,10 +158,19 @@ export class OutputState {
     return true
   }
 
-  create(id: string): WorkspaceState {
-    const space = new WorkspaceState(id, new FloatingLayoutState(this.floating.titleBarHeightPx))
-    this.workspaces = this.workspaces.concat(space)
-    return space
+  restoreWorkspaces(saved: WmSnapshotOutput, moveClients: (ids: readonly string[]) => void): void {
+    const spaces = saved.workspaces.map(({ id }) => this.workspace(id) ?? this.#newWorkspace(id))
+    this.layout = saved.layout
+    this.selected = spaces.find((space) => space.id === saved.activeWorkspaceId)!
+    // Relocation needs both the new selection and the old workspace each client came from.
+    for (const old of this.workspaces) {
+      if (!spaces.includes(old)) moveClients(old.windowIds)
+    }
+    this.workspaces = spaces
+  }
+
+  #newWorkspace(id: string): WorkspaceState {
+    return new WorkspaceState(id, new FloatingLayoutState(this.floating.titleBarHeightPx))
   }
 
   #remove(space: WorkspaceState): boolean {

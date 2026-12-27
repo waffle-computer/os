@@ -89,6 +89,18 @@ describe('Workspace membership and focus', () => {
     expect(Array.from(engine.frame.get().windows.keys())).toEqual(ids)
   })
 
+  test('switching between empty workspaces changes selection and reuses membership', () => {
+    const h = createEngine()
+    h.engine.run([create('two')])
+    const before = output(h)
+    h.engine.run([select(DEFAULT_WORKSPACE)])
+    const after = output(h)
+    expect(before.activeWorkspaceId).toBe('two')
+    expect(after.activeWorkspaceId).toBe(DEFAULT_WORKSPACE)
+    expect(after.workspaces).toBe(before.workspaces)
+    expect(after.liveWindowIds).toBe(before.liveWindowIds)
+  })
+
   test('an adjacent step in the same batch starts at the selected front', () => {
     const h = createEngine()
     h.engine.run([
@@ -418,6 +430,21 @@ describe('Workspace session restore', () => {
     expect(h.engine.frame.get().windows.get('late')?.visible).toBe(false)
     h.engine.run([select(DEFAULT_WORKSPACE)])
     expect(h.engine.focusedId).toBe('late')
+  })
+
+  test('a snapshot without windows moves only clients whose workspace disappeared', () => {
+    const source = createEngine({ layout: LayoutMode.Scrolling })
+    source.engine.run([create('kept'), create('chosen'), remove(DEFAULT_WORKSPACE)])
+    const h = createEngine()
+    h.engine.run([addTerminal('moved'), create('kept'), addTerminal('stays')])
+    h.engine.run([{ kind: Cmd.Restore, snapshot: source.engine.serialize() }])
+    expect(output(h).layout).toBe(LayoutMode.Scrolling)
+    expect(output(h).activeWorkspaceId).toBe('chosen')
+    expect(output(h).workspaces).toEqual([
+      { id: 'kept', windowIds: ['stays'] },
+      { id: 'chosen', windowIds: ['moved'] },
+    ])
+    expect(h.engine.focusedId).toBe('moved')
   })
 
   test('restores a session that removed the default desktop without losing unrelated clients', () => {

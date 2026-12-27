@@ -150,6 +150,7 @@ function sameScroll(a: OutputView, b: OutputView): boolean {
 }
 
 function sameOutputView(a: OutputView, b: OutputView): boolean {
+  if (a.workspaces !== b.workspaces || a.activeWorkspaceId !== b.activeWorkspaceId) return false
   return (
     a.layout === b.layout &&
     a.formFactor === b.formFactor &&
@@ -157,8 +158,6 @@ function sameOutputView(a: OutputView, b: OutputView): boolean {
     a.presentation === b.presentation &&
     sameOptionalRect(a.appRect, b.appRect) &&
     a.activeId === b.activeId &&
-    a.activeWorkspaceId === b.activeWorkspaceId &&
-    a.workspaces === b.workspaces &&
     sameScroll(a, b) &&
     sameIds(a.windowIds, b.windowIds) &&
     sameIds(a.recentIds, b.recentIds)

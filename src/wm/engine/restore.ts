@@ -75,19 +75,13 @@ export class SessionRestore {
   }
 
   #installOutput(output: OutputState, saved: WmSnapshotOutput): void {
-    output.layout = saved.layout
-    const spaces = saved.workspaces.map(({ id, tiling }) => {
-      const space = output.workspace(id) ?? output.create(id)
-      if (tiling && this.pending) this.#tiling.set(space, tiling)
-      return space
+    output.restoreWorkspaces(saved, (ids) => {
+      for (const win of this.#state.windowsOf(ids)) this.#state.relocate(win, output)
     })
-    output.selected = output.workspace(saved.activeWorkspaceId)!
-    // Keep unsaved clients alive if a previous workspace no longer exists.
-    for (const old of output.workspaces) {
-      if (spaces.includes(old)) continue
-      for (const win of this.#state.windowsOf(old.windowIds)) this.#state.relocate(win, output)
+    if (!this.pending) return
+    for (const { id, tiling } of saved.workspaces) {
+      if (tiling) this.#tiling.set(output.workspace(id)!, tiling)
     }
-    output.workspaces = spaces
   }
 
   discard(): void {
