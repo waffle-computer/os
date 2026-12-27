@@ -16,6 +16,7 @@ on:
       - scripts/preview-build.ts
       - scripts/preview-contract.ts
       - scripts/preview-server.ts
+      - src/clipboard.ts
       - src/desktop/**
       - src/session/**
       - src/terminal/**
