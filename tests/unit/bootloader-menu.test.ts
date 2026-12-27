@@ -157,6 +157,16 @@ test('a press holds POST before the click, then chooses exactly one real target'
   handle.dispose()
 })
 
+test('the POST button keeps the browser from moving focus to the retired button', () => {
+  const { doc, rows, handle } = mountFixture({ interrupt() {} })
+  const trigger = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  const press = new FakeEvent('pointerdown')
+  trigger.dispatchEvent(press)
+  expect(press.defaultPrevented).toBe(true)
+  expect(doc.activeElement).toBe(rows[0]!)
+  handle.dispose()
+})
+
 test('moving the selection or opening diagnostics retires automatic startup', () => {
   for (const key of [BootKey.ArrowDown, BootKey.Three]) {
     let stops = 0

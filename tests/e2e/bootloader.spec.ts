@@ -314,7 +314,7 @@ async function expectPhaseAInterrupt(
     await expect(page.locator('#bootloader .boot-frame')).toBeVisible()
     await trigger(page)
     // Menu opens immediately without waiting for the held desktop chunk.
-    await expect(desktopButton(page)).toBeVisible()
+    await expect(desktopButton(page)).toBeFocused()
     await expect(consoleButton(page)).toBeVisible()
   } finally {
     held.release()

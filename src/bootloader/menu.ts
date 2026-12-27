@@ -324,8 +324,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     pauseButton?.remove()
   }
 
-  function choose(): void {
+  function choose(event: Event): void {
     if (!interrupt || signal.aborted) return
+    // A pointer's default focus transfer would blur the row after its trigger disappears.
+    event.preventDefault()
     pause()
     syncSelection(true)
   }
@@ -551,11 +553,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       return
     }
     if (booting || isModified(event)) return
-    if (interrupt && event.key === BootKey.Interrupt && !event.shiftKey) {
-      event.preventDefault()
-      choose()
-      return
-    }
+    if (interrupt && event.key === BootKey.Interrupt && !event.shiftKey) return choose(event)
     if (event.target === pauseButton) return
     if (view === BootView.Diagnostics) {
       if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
