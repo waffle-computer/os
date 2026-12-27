@@ -257,3 +257,24 @@ test.describe('touch', () => {
     await expect(task(page, 'Settings')).toHaveAttribute('aria-current', 'true')
   })
 })
+
+test('context actions stay open on release, fit the viewport and release focus on Escape', async ({
+  page,
+}) => {
+  const term = task(page, 'Terminal')
+  await term.click({ button: 'right' })
+  const actions = page.getByRole('menu', { name: 'Terminal' })
+  await expect(actions).toBeVisible()
+  await expect(page.getByRole('combobox')).toHaveCount(0)
+  const bounds = await rect(actions)
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize()!.height)
+  await page.keyboard.press('ArrowDown')
+  await expect(actions.getByRole('menuitem', { name: 'New terminal' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.wos-win')).toHaveCount(2)
+  await page.mouse.click(10, 150, { button: 'right' })
+  await expect(page.getByRole('menu', { name: 'Desktop' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(page.locator('.wos-win.is-focused [data-terminal-input]')).toBeFocused()
+})

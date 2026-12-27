@@ -15,6 +15,7 @@ import type { Desktop } from './shell'
 import waffle from './waffle.png'
 
 import { appIcons } from './icons'
+import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
 const diagrams = {
@@ -121,6 +122,7 @@ function Task({ desktop: d, app }: { desktop: Desktop; app: AppName }) {
       aria-label={app}
       class='task'
       data-app={app}
+      onContextMenu={(e) => openContext(d, e, app)}
       data-running={running().length > 0 ? 'true' : undefined}
       aria-current={active() ? 'true' : undefined}
       onClick={(e) => d.clients.task(app, e.shiftKey && app === App.Terminal)}

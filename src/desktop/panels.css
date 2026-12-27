@@ -295,3 +295,34 @@
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
+
+.desktop-menu.context-menu {
+  width: max-content;
+  min-width: min(220px, 100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  & h3 {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+  }
+  & img {
+    width: 22px;
+    height: 22px;
+  }
+  & button span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  & small {
+    margin-left: auto;
+    white-space: nowrap;
+    color: var(--subtle);
+  }
+  & button:focus-visible {
+    outline: none;
+    background: var(--hi);
+  }
+}

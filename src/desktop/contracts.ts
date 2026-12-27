@@ -14,6 +14,7 @@ export type AppName = (typeof App)[keyof typeof App]
 export const pinned = Object.values(App)
 
 export const Panel = {
+  Context: 'context-menu',
   System: 'system-menu',
   Layout: 'layout-menu',
   Workspaces: 'workspaces',

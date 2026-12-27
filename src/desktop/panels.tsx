@@ -14,6 +14,7 @@ import { layouts, layoutTitles } from './actions'
 import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { Overview } from './overview'
+import { ContextMenu } from './context-menu'
 import { now, today } from './bars'
 import type { Desktop } from './shell'
 import waffle from './waffle.png'
@@ -173,6 +174,9 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
 export function Panels({ desktop: d }: { desktop: Desktop }) {
   return (
     <Switch>
+      <Match when={d.panel() === Panel.Context && d.context} keyed>
+        {(context) => <ContextMenu desktop={d} context={context} />}
+      </Match>
       <Match when={d.panel() === Panel.Commands}>
         <CommandPanel
           keys={d.wm.keys}

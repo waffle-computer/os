@@ -2,6 +2,7 @@ import { render } from '@solidjs/web'
 import { App, Panel, type DesktopServices } from './contracts'
 import { TopBar, Taskbar } from './bars'
 import { Panels } from './panels'
+import { openContext } from './context-menu'
 import { Desktop } from './shell'
 import '../wm/wm.css'
 import '../wm/defaults.css'
@@ -42,6 +43,13 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
   root.append(surface, layer)
   try {
     const d = new Desktop(surface, stage, layer, services, signal)
+    stage.addEventListener(
+      'contextmenu',
+      (e) => {
+        if (e.target === stage) openContext(d, e)
+      },
+      { signal },
+    )
     const controls = render(() => <Controls desktop={d} />, bars)
     signal.addEventListener('abort', controls, { once: true })
     const panels = render(() => <Panels desktop={d} />, layer)

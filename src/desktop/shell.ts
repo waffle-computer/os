@@ -9,10 +9,12 @@ import { fileItems, menuItems } from './menu-items'
 import type { Preferences } from './preferences'
 import type { Command } from './commands/list'
 import { SettingsPage } from './settings'
+import type { Context } from './context-menu'
 
 const NOTICE_MS = 3200
 const desktopPanels = Object.values(Panel)
 export class Desktop {
+  context?: Context
   readonly services: DesktopServices
   readonly wm: Windows
   readonly spaces: Workspaces
@@ -170,6 +172,7 @@ export class Desktop {
       })
   }
   #restore() {
+    this.context = undefined
     this.#request++
     this.#layer.hidden = true
     this.#surface.inert = false
