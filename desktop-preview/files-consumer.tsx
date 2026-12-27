@@ -37,6 +37,9 @@ async function mountFiles() {
   await first.create('notes', Kind.File)
   const second = await FilesModel.create({
     ...(await desktopFiles(fs, '/second')),
+    watch() {
+      throw new Error('Watch unavailable')
+    },
     create: undefined,
     rename: undefined,
     removeFolder: undefined,
@@ -54,7 +57,7 @@ async function mountFiles() {
   setup.defer(unmount)
   const lifetime = setup.move()
   return {
-    add: (name: string) => fs.mkdirp('/first/' + name),
+    add: (path: string) => fs.mkdirp((current() === first ? '/first/' : '/second/') + path),
     replace() {
       setCurrent(second)
     },
