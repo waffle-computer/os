@@ -6,12 +6,72 @@
       name="viewport"
       content="width=device-width, initial-scale=1, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#13141c" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#11131a" />
     <title>Waffle OS · Desktop preview</title>
     <link rel="icon" href="../src/desktop/waffle.png" />
+    <style>
+      @import '../src/tokens.css';
+
+      html {
+        background: var(--theme-background);
+      }
+      #startup {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 0.75rem;
+        padding: 1rem;
+        background: var(--theme-background);
+        color: var(--theme-text-muted);
+        font: 14px/1.5 var(--font-family-mono);
+        text-align: center;
+      }
+      #startup img {
+        image-rendering: pixelated;
+      }
+      #startup h1 {
+        margin: 0.5rem 0 0;
+        color: var(--theme-text);
+        font: 600 16px/1.25 var(--font-family-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      #startup-error:not([hidden]) + [role='status'] {
+        display: none;
+      }
+      #startup a {
+        display: block;
+        width: fit-content;
+        margin: 0.75rem auto 0;
+        padding: 0 2ch;
+        line-height: 44px;
+        color: var(--theme-focused-foreground);
+        text-underline-offset: 0.25em;
+      }
+    </style>
   </head>
   <body>
+    <section id="startup" aria-labelledby="startup-title">
+      <img src="../src/desktop/waffle.png" width="60" height="50" alt="" />
+      <h1 id="startup-title">Waffle OS</h1>
+      <div id="startup-error" role="alert" hidden>
+        The desktop preview couldn't start.
+        <a href="">Retry</a>
+      </div>
+      <div role="status">Loading desktop preview…</div>
+    </section>
     <div id="desktop"></div>
-    <script type="module" src="./main.ts"></script>
+    <script type="module" src="./startup.ts"></script>
+    <script>
+      // The entry can't report a failure to download itself.
+      for (const entry of document.querySelectorAll('script[type="module"][src]')) {
+        entry.onerror = () => {
+          document.getElementById('startup-error').hidden = false
+        }
+      }
+    </script>
   </body>
 </html>

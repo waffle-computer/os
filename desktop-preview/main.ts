@@ -31,7 +31,7 @@ const host: DesktopServices['attach'] = (stage, events, lifetime, titleHeight) =
   )
 
 const root = document.querySelector<HTMLElement>('#desktop')!
-async function preview() {
+export async function preview() {
   const filesystem = await createPreviewFiles()
   const settings = new Settings()
   try {
@@ -54,7 +54,3 @@ async function preview() {
     throw error
   }
 }
-void preview().catch((error: unknown) => {
-  root.textContent = error instanceof Error ? error.message : 'The desktop could not start.'
-  console.error(error)
-})
