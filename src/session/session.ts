@@ -42,6 +42,7 @@ import {
 } from './guest-shutdown'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
+import { DesktopRoots } from './home/open'
 import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
@@ -145,6 +146,7 @@ export class Session {
   private attempt = new Attempt()
   private booted?: BootedSystem
   private readonly services = new GuestServices()
+  private readonly desktopRoots = new DesktopRoots()
   private waiting = new AbortController()
   private transition?: Promise<void>
   private closing?: Promise<void>
@@ -1325,6 +1327,24 @@ export class Session {
     })
   }
 
+  /** Lend only the local boot's confined Home, for at most one presentation. */
+  openDesktopFiles(lifetime: AbortSignal) {
+    const { runtime, attempt } = this
+    if (
+      !runtime ||
+      this.closing ||
+      this.state.phase !== Phase.Ready ||
+      attempt.requestedPower ||
+      !attempt.current(this.platform.runtimeAvailability()) ||
+      runtime.filesystem.ownershipLost
+    )
+      return Promise.reject(new Error('Session unavailable.'))
+    return this.desktopRoots.open(
+      runtime.filesystem,
+      AbortSignal.any([this.waiting.signal, lifetime]),
+    )
+  }
+
   openWayland(): Promise<WaylandRuntimePort> {
     if (this.services.waylandPending) return this.services.waylandPending
     const runtime = this.runtime
@@ -1405,7 +1425,8 @@ export class Session {
     await provision
     await this.services.waitSlot()
     await this.saves.drain()
-    const failures = (strict ? [hook, stop] : [hook])
+    const [files] = await Promise.allSettled([this.desktopRoots.drain()])
+    const failures = (strict ? [hook, stop, files] : [hook, files])
       .filter((step) => step.status === 'rejected')
       .map((step): unknown => step.reason)
     if (failures.length > 0)

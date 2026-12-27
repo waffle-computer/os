@@ -70,12 +70,28 @@ export function fileError(error: unknown) {
   }
 }
 
+// A close rejects new work but lets admitted mutations settle before the session saves.
+function mutations(signal: AbortSignal) {
+  const writing = new Set<Promise<void>>()
+  function mutation<Args extends unknown[]>(work: (...args: Args) => Promise<void>) {
+    return (...args: Args) => {
+      if (signal.aborted) return Promise.reject(signal.reason)
+      const pending = work(...args)
+      writing.add(pending)
+      return pending.finally(() => writing.delete(pending))
+    }
+  }
+  return { mutation, drain: () => Promise.allSettled(writing) }
+}
+
 export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: string) {
   const root = await fs.root(home, ROOT_OPTIONS)
   const lifetime = new AbortController()
   const { signal } = lifetime
+  const { mutation, drain } = mutations(signal)
 
   async function list(path: string) {
+    signal.throwIfAborted()
     const entries: FileEntry[] = []
     for await (const page of root.readdir(path === HOME_PATH ? '.' : relative(path))) {
       for (const { name: bytes, kind, ino } of page) {
@@ -88,6 +104,7 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
   }
 
   async function kind(path: string) {
+    signal.throwIfAborted()
     if (path === HOME_PATH) return Kind.Directory
     const stat = await root.stat(relative(path), { follow: false })
     if (stat.kind === Kind.File || stat.kind === Kind.Directory) return stat.kind
@@ -95,6 +112,7 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
   }
 
   async function read(path: string) {
+    signal.throwIfAborted()
     const { bytes } = await root.readFile(relative(path), { maxBytes: PREVIEW_BYTES })
     try {
       if (!bytes.includes(0)) return decode(bytes)
@@ -120,12 +138,14 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
     const parent = entry.path.slice(0, entry.path.lastIndexOf('/'))
     const to = relative(child(parent, name))
     await checkEntry(root, from, entry)
+    signal.throwIfAborted()
     if (from !== to) await root.rename(from, to, { noReplace: true })
   }
 
   async function remove(entry: FileEntry) {
     const path = relative(entry.path)
     const file = await checkEntry(root, path, entry)
+    signal.throwIfAborted()
     if (file.kind === Kind.Directory) {
       await root.unlink(path, { recursive: true })
       return
@@ -141,10 +161,20 @@ export async function desktopFiles(fs: Pick<RuntimeFilesystem, 'root'>, home: st
 
   async function dispose() {
     lifetime.abort()
+    await drain()
     await root.close()
   }
 
-  return { list, kind, read, create, rename, remove, watch, dispose }
+  return {
+    list,
+    kind,
+    read,
+    create: mutation(create),
+    rename: mutation(rename),
+    remove: mutation(remove),
+    watch,
+    dispose,
+  }
 }
 
 async function checkEntry(root: RootedFilesystem, path: string, entry: FileEntry) {
