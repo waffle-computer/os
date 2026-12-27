@@ -1,15 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
   <defs>
-    <linearGradient id="rim" x2="0" y2="1">
-      <stop stop-color="#c5d3ee"/><stop offset="1" stop-color="#66748f"/>
+    <linearGradient id="shell" x1=".2" x2=".4" y2="1">
+      <stop stop-color="#fffef3"/>
+      <stop offset=".6" stop-color="#e9e6d7"/>
+      <stop offset="1" stop-color="#aaaba2"/>
     </linearGradient>
-    <linearGradient id="panel" x2=".4" y2="1">
-      <stop stop-color="#3e4c66"/><stop offset="1" stop-color="#10141e"/>
+    <linearGradient id="base" x2="0" y2="1">
+      <stop stop-color="#f6f7ea"/>
+      <stop offset=".55" stop-color="#dfddd1"/>
+      <stop offset="1" stop-color="#b3b1a7"/>
+    </linearGradient>
+    <radialGradient id="screen" cx=".45" cy=".73" r=".8">
+      <stop stop-color="#1a5244"/>
+      <stop offset=".68" stop-color="#092b2b"/>
+      <stop offset="1" stop-color="#061220"/>
+    </radialGradient>
+    <linearGradient id="prompt" x2="0" y2="1">
+      <stop stop-color="#dbffed"/>
+      <stop offset="1" stop-color="#43ffae"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="5" width="46" height="38" rx="8" fill="url(#rim)"/>
-  <rect x="3" y="7" width="42" height="34" rx="6" fill="url(#panel)"/>
-  <path d="M5 12q0-3 4-3h30q4 0 4 3z" fill="#fff" opacity=".09"/>
-  <path d="m12 16 8 8-8 8" fill="none" stroke="#90ffcb" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M24 32h11" stroke="#f3f7ff" stroke-width="4" stroke-linecap="round"/>
+  <path fill="#60656b" d="M2 40h44v1q0 4-5 4H7q-5 0-5-4Z"/>
+  <rect x="3" y="3" width="42" height="37" rx="7" fill="url(#shell)" stroke="#878888"/>
+  <rect x="5.5" y="5.5" width="37" height="30" rx="5.5" fill="#92948e"/>
+  <rect x="6" y="7" width="36" height="28" rx="5.5" fill="url(#screen)"/>
+  <path fill="#e5fff3" opacity=".09" d="M7 13q0-5 5-5h12l-5.2 26H12q-5 0-5-5Z"/>
+  <path fill="url(#prompt)" d="M14 12.5h5.2l7.4 8.5-11 8.5h-5.1l.8-4 7.4-5-5.2-6ZM25 25h11l-.9 4.5h-11Z"/>
+  <path fill="url(#base)" stroke="#8a8b88" d="M3.5 36.5h41l2 3.8q.5 2.2-2 2.2h-41q-2.5 0-2-2.2Z"/>
+  <path fill="#626563" d="M8.5 38H11l-.6 3H8Zm4.5 0h2.5l-.6 3h-2.5Zm4.5 0H20l-.6 3h-2.5Z"/>
+  <rect x="34" y="38" width="6" height="3" rx="1.5" fill="#ff6824"/>
 </svg>

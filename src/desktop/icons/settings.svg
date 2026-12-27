@@ -1,19 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
   <defs>
-    <linearGradient id="metal" x1=".15" x2=".5" y2="1">
-      <stop stop-color="#fff"/><stop offset=".46" stop-color="#becbdd"/><stop offset="1" stop-color="#8898b2"/>
+    <linearGradient id="alloy" x1=".16" x2=".8" y2="1">
+      <stop stop-color="#d5e1ee"/>
+      <stop offset=".24" stop-color="#a8bdd2"/>
+      <stop offset=".48" stop-color="#93a6ba"/>
+      <stop offset=".7" stop-color="#dde9f4"/>
+      <stop offset="1" stop-color="#8594a6"/>
     </linearGradient>
-    <linearGradient id="bevel" x2=".2" y2="1">
-      <stop stop-color="#75819d"/><stop offset="1" stop-color="#fff"/>
+    <linearGradient id="socket" x2="0" y2="1">
+      <stop stop-color="#58657a"/>
+      <stop offset="1" stop-color="#fff"/>
     </linearGradient>
-    <path id="wheel" d="M20 2h8l1 5 4 2 5-3 5 5-3 5 2 4 5 1v7l-5 1-2 4 3 5-5 5-5-3-4 2-1 5h-8l-1-5-4-2-5 3-5-5 3-5-2-4-5-1v-7l5-1 2-4-3-5 5-5 5 3 4-2Z"/>
+    <linearGradient id="dial" x1=".24" x2=".67" y2="1">
+      <stop stop-color="#708295"/>
+      <stop offset=".42" stop-color="#394658"/>
+      <stop offset="1" stop-color="#172136"/>
+    </linearGradient>
+    <path id="gear" stroke-linejoin="round" d="M21 3h6l1.5 5 3.5 1.5 4.6-2.6 4.5 4.5-2.6 4.6 1.5 3.5 5 1.5v6l-5 1.5-1.5 3.5 2.6 4.6-4.5 4.5-4.6-2.6-3.5 1.5-1.5 5h-6l-1.5-5-3.5-1.5-4.6 2.6-4.5-4.5 2.6-4.6L8 28.5 3 27v-6l5-1.5L9.5 16l-2.6-4.6 4.5-4.5L16 9.5 19.5 8Z"/>
   </defs>
-  <g transform="translate(1 0) scale(.96)">
-    <use href="#wheel" y="1.5" fill="#51617e"/>
-    <use href="#wheel" fill="url(#metal)" stroke="#fff" stroke-opacity=".5" stroke-width="1.25" stroke-linejoin="round"/>
-    <circle cx="24" cy="24" r="13" fill="url(#bevel)"/>
-    <circle cx="24" cy="24" r="10" fill="url(#metal)"/>
-    <circle cx="24" cy="24" r="8" fill="#3c4d6b"/>
-    <circle cx="24" cy="25" r="6" fill="#212c45"/>
-  </g>
+  <use href="#gear" y="1" fill="#4c5c71" stroke="#4c5c71" stroke-width="3"/>
+  <use href="#gear" y="-.5" fill="#8798ab" stroke="#8798ab" stroke-width="3.5"/>
+  <use href="#gear" y="-.5" fill="url(#alloy)" stroke="url(#alloy)" stroke-width="2.3"/>
+  <circle cx="24" cy="23" r="14" fill="#111a27" stroke="url(#socket)" stroke-width="2"/>
+  <circle cx="24" cy="23" r="11.5" fill="none" stroke="#ff802d" stroke-width="3" stroke-dasharray="36.13 37" transform="rotate(135 24 23)"/>
+  <circle cx="24" cy="22" r="8.8" fill="url(#dial)" stroke="#607183"/>
+  <path d="m24.8 21.2 4.9-4.9" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
 </svg>
