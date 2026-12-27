@@ -2,7 +2,7 @@ import { rejects } from 'node:assert/strict'
 import { afterEach, expect, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { decode, encode, names, rooted, stat } from '../../src/session/disk'
-import { initializeHome } from '../../src/session/home'
+import { initializeHome } from '../../src/session/home/initialize'
 import { homeDisk, initialEntries } from './home-disk'
 
 const initial = { path: '.config/btop/btop.conf', text: 'theme_background = False\n' }

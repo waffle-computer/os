@@ -4,7 +4,7 @@ import {
   fileError,
   HOME_PATH,
   Kind,
-} from '../../session/desktop-files'
+} from '../../session/home/files'
 import { homeTree, Sort, View, visible } from './list'
 
 interface Preview {

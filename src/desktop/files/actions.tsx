@@ -1,6 +1,6 @@
 import { Show, onSettled } from 'solid-js'
 import { FilePlus2, FolderPlus, Pencil, Trash2 } from '@lucide/solid'
-import { type FileEntry, Kind } from '../../session/desktop-files'
+import { type FileEntry, Kind } from '../../session/home/files'
 import type { FilesModel } from './model'
 
 export const Action = {

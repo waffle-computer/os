@@ -1,6 +1,6 @@
 import { Braces, Ellipsis, FileCode2, FileText, Folder, X } from '@lucide/solid'
 import { createSignal, For, onSettled, Show } from 'solid-js'
-import { type FileEntry, Kind } from '../../session/desktop-files'
+import { type FileEntry, Kind } from '../../session/home/files'
 import { Action, Actions, type Begin, type Edit, EditForm } from './actions'
 import { fileType } from './list'
 import type { FilesModel } from './model'

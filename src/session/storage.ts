@@ -1,7 +1,7 @@
 import { Kind, rooted, stat, sync } from './disk'
 import { pin, validateOfflineWorkspace } from './ownership'
 import type { HomeDefault, Manifest } from './catalog'
-import { HOME_ENTRY, HOME_PARENT, initializeHome } from './home'
+import { HOME_ENTRY, HOME_PARENT, initializeHome } from './home/initialize'
 import {
   Errno,
   OwnerLossReason,

@@ -4,8 +4,8 @@ import {
   type RuntimeFilesystem,
   type VfsPathStat,
 } from '@waffle-os/runtime'
-import { CONTROL, type HomeDefault, Mode } from './catalog'
-import { conflict, encode, errno, Kind, rooted, stat, sync } from './disk'
+import { CONTROL, type HomeDefault, Mode } from '../catalog'
+import { conflict, encode, errno, Kind, rooted, stat, sync } from '../disk'
 
 export const HOME_PARENT = 'home'
 const USER = 'user'

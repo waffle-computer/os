@@ -12,7 +12,7 @@ import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
 import { ARRANGE_ENTRIES } from '../wm'
-import { Kind } from '../session/desktop-files'
+import { Kind } from '../session/home/files'
 
 function workspaces(d: Desktop, target: string | null) {
   const { spaces } = d

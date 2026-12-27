@@ -1,6 +1,6 @@
 import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os/runtime'
-import { Mode } from './catalog'
-import { decode, DURABLE, encode, errno, Kind, ROOT_OPTIONS } from './disk'
+import { Mode } from '../catalog'
+import { decode, DURABLE, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
 
 export { Kind }
 export const HOME_PATH = '~'

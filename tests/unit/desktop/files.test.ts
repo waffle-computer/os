@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { Errno } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { errno, stat } from '../../../src/session/disk'
-import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/desktop-files'
+import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/home/files'
 import { Sort, View } from '../../../src/desktop/files/list'
 import { type FilesState, FilesModel } from '../../../src/desktop/files/model'
 

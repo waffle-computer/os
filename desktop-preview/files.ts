@@ -1,7 +1,7 @@
 import { createRuntime } from '@waffle-os/runtime'
 import { FilesModel } from '../src/desktop/files/model'
-import { desktopFiles, HOME_PATH } from '../src/session/desktop-files'
-import { HOME_ENTRY } from '../src/session/home'
+import { desktopFiles, HOME_PATH } from '../src/session/home/files'
+import { HOME_ENTRY } from '../src/session/home/initialize'
 
 const HOME = '/' + HOME_ENTRY
 const PROJECT = 'Projects/waffle-os'

@@ -1,4 +1,4 @@
-import { type DesktopFiles, type FileEntry, HOME_PATH, Kind } from '../../session/desktop-files'
+import { type DesktopFiles, type FileEntry, HOME_PATH, Kind } from '../../session/home/files'
 
 export const View = { Grid: 'grid', List: 'list' } as const
 export type View = (typeof View)[keyof typeof View]

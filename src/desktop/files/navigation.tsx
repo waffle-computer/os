@@ -16,7 +16,7 @@ import {
   X,
 } from '@lucide/solid'
 import { createMemo, For, onSettled, Show } from 'solid-js'
-import { HOME_PATH } from '../../session/desktop-files'
+import { HOME_PATH } from '../../session/home/files'
 import { Sort, View } from './list'
 import type { FilesModel, FilesState } from './model'
 
