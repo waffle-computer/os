@@ -442,6 +442,13 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   expect(state.phase).toBe(Phase.Failed)
   expect(state.message).toBeTruthy()
   await expect(failure).toContainText(state.message!)
+  const retry = failure.getByRole('button', { name: 'Retry' })
+  const original = await retry.elementHandle()
+  await retry.click()
+  await page.waitForFunction((button) => !button.isConnected, original)
+  await expect(retry).toBeVisible()
+  await expect(failure).toContainText(state.message!)
+  expect((await sessionState(page)).phase).toBe(Phase.Failed)
 })
 
 async function triggerPanic(page: Page): Promise<void> {
@@ -453,6 +460,7 @@ async function triggerPanic(page: Page): Promise<void> {
   await expect(panic).toBeVisible()
   await expect(panic).toContainText('Kernel panic: could not open tty1')
   await expect(panic).toContainText('Press Enter to retry.')
+  await expect(panic.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await page.unroute(emulator)
 }
 
@@ -603,6 +611,22 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
 
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a tap near the edge of a POST row still opens that target', async ({ page }) => {
+    const held = await holdAsset(page, '**' + PRESENTATION)
+    try {
+      await navigate(page, '/', { waitUntil: 'commit' })
+      await held.requested
+      const diagnostics = diagnosticsButton(page)
+      await expect(diagnostics).toBeVisible()
+      const bounds = (await diagnostics.boundingBox())!
+      await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + 2)
+      await expect(copyReportButton(page)).toBeEnabled()
+      await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    } finally {
+      held.release()
+    }
+  })
 
   test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 44px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
     page,

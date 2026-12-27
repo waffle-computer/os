@@ -226,7 +226,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   const caption = doc.createElement('p')
   caption.className = 'boot-caption'
-  const instructions = 'Your choice becomes the default on this device.'
+  const instructions = 'Select a default boot target.'
   caption.textContent = instructions
 
   const status = doc.createElement('div')
@@ -315,8 +315,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function pause(): void {
     if (!interrupt || signal.aborted) return
-    interrupt()
+    const stop = interrupt
     interrupt = undefined
+    stop()
+    if (signal.aborted) return
     root.dataset[BootDataset.State] = BootState.Menu
     caption.textContent = instructions
     pauseButton?.remove()

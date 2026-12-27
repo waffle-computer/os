@@ -154,13 +154,20 @@
   color: var(--theme-text-muted);
 }
 
-@media (any-pointer: coarse) {
+/* Keep the targets still between a press that stops automatic boot and its click. */
+#bootloader[data-boot-state='post'] .boot-bottombar > :not([data-boot-trigger]) {
+  display: none;
+}
+
+@media (any-pointer: coarse), (max-width: 520px) {
   #bootloader .boot-hints {
     display: none;
   }
 
   #bootloader .boot-touch-hint {
-    display: block;
+    display: flex;
+    align-items: center;
+    min-height: 45px;
   }
 }
 

@@ -16,7 +16,7 @@ import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
 import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from './ui/shell/mode'
 import { requiredLoad } from './update/load'
-import { offerReload } from './update/panic'
+import { offerReload, RETRY } from './update/panic'
 import { ShellMode, type ShellModeValue } from './wm/contract'
 
 type BootloaderModule = typeof import('./bootloader/bootloader')
@@ -156,6 +156,10 @@ function showPanic(
   const retry = () => {
     controller.abort()
     hidePanic(panic)
+    if (bootloader && title === StartupError.Firmware) {
+      void openMenu(bootloader, panic)
+      return
+    }
     void autoBoot(bootloader, panic)
   }
   // A retry or the boot menu takes the panic down, and the check of its file goes with it.
@@ -167,8 +171,13 @@ function showPanic(
   })
   panic.hidden = false
   panic.setAttribute('role', 'alert')
+  const retryButton = document.createElement('button')
+  retryButton.type = 'button'
+  retryButton.className = 'wos-btn is-primary'
+  retryButton.textContent = RETRY
+  retryButton.addEventListener('click', retry, { signal })
+  panic.replaceChildren(`${message}\n\n`, retryButton)
   if (!bootloader) {
-    panic.textContent = message
     bindPanicKeys(panic, retry, undefined, signal)
     return
   }
@@ -181,7 +190,7 @@ function showPanic(
     void openMenu(bootloader, panic)
   }
   menuButton.addEventListener('click', openBootMenu, { signal })
-  panic.replaceChildren(`${message}\n\n`, menuButton)
+  panic.append(' ', menuButton)
   bindPanicKeys(panic, retry, openBootMenu, signal)
 }
 
@@ -289,22 +298,29 @@ async function openMenu(
   } else {
     cancelEarlyDownloads()
   }
-  let mod: BootloaderModule
   try {
-    mod = await requiredLoad(
+    const mod = await requiredLoad(
       PageLoad.Bootloader,
       () => import('./bootloader/bootloader'),
       automatic?.firmware,
     )
+    if (automatic?.firmware.aborted) return
+    mountSelector(mod, bootloader, panic, automatic)
   } catch (cause) {
     if (automatic?.firmware.aborted) return
     if (automatic) interrupt(automatic)
     await handleStartupFailure(bootloader, panic, cause, StartupError.Firmware)
-    return
   } finally {
     inline.abort()
   }
-  if (automatic?.firmware.aborted) return
+}
+
+function mountSelector(
+  mod: BootloaderModule,
+  bootloader: HTMLElement,
+  panic: HTMLElement | null,
+  automatic?: AutomaticBoot,
+): void {
   const defaultMode = automatic?.mode ?? peekShellMode(location.search, () => localStorage)
   const handle: BootMenuHandle = mod.mountBootloader({
     root: bootloader,
@@ -349,10 +365,12 @@ async function autoBoot(bootloader: HTMLElement | null, panic: HTMLElement | nul
   const target = new AbortController()
   const firmware = new AbortController()
   const mode = peekShellMode(location.search, () => localStorage)
+  // Start the required imports first so their preload checks own any shared stylesheets.
+  const prepared = loadTarget(mode, target.signal)
   if (bootloader) void openMenu(bootloader, panic, { mode, target, firmware: firmware.signal })
   let start: StartTarget
   try {
-    start = await loadTarget(mode, target.signal)
+    start = await prepared
   } catch (cause) {
     if (target.signal.aborted) return
     firmware.abort()
