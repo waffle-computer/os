@@ -1,5 +1,45 @@
 import { expect, test } from '@playwright/test'
 
+test.describe('phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('app overview replaces the open launcher and leaves the lock alone', async ({ page }) => {
+    await page.goto('/')
+    const menu = page.getByRole('button', { name: 'Waffle OS menu' })
+    const cards = page.getByRole('group', { name: 'Open windows' })
+    const front = cards.getByRole('button', { name: 'Terminal', exact: true })
+    const commands = page.getByRole('button', { name: 'Command bar', exact: true })
+    await menu.tap()
+    await expect(page.locator('.system-menu')).toBeVisible()
+    await page.keyboard.press('Alt+Shift+KeyO')
+    await expect(page.locator('.system-menu')).toHaveCount(0)
+    await expect(front).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(cards).toBeHidden()
+
+    await commands.tap()
+    const search = page.getByRole('combobox', { name: 'Search commands' })
+    await expect(search).toBeFocused()
+    await page.keyboard.press('Alt+Shift+KeyO')
+    await expect(search).toHaveCount(0)
+    await expect(front).toBeFocused()
+    await front.tap()
+    await expect(cards).toBeHidden()
+
+    await menu.tap()
+    await page.locator('.system-menu').getByText('Lock screen').tap()
+    const lock = page.getByRole('dialog', { name: 'Locked' })
+    await expect(lock).toBeFocused()
+    await page.keyboard.press('Alt+Shift+KeyO')
+    await expect(lock).toBeFocused()
+    await expect(cards).toBeHidden()
+    await page.locator('.lock-clock').tap()
+    await page.getByRole('button', { name: 'Unlock' }).tap()
+    await expect(menu).toBeVisible()
+    await expect(cards).toBeHidden()
+  })
+})
+
 test('workspace controls keep focus when another desktop is added or removed', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'All workspaces' }).click()

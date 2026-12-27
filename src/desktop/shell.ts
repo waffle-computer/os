@@ -123,9 +123,14 @@ export class Desktop {
     return desktopPanels.find((id) => this.spaces.frame().layers.some((layer) => layer.id === id))
   }
   overview() {
-    if (this.spaces.phone()) return this.wm.toggleOverview()
-    this.toggle(Panel.Workspaces)
-    return true
+    if (this.signal.aborted || this.activePanel() === Panel.Lock) return false
+    if (!this.spaces.phone()) {
+      this.toggle(Panel.Workspaces)
+      return true
+    }
+    // Release the inert stage before the picker tries to focus its front card.
+    this.dismiss(false)
+    return !this.signal.aborted && !this.activePanel() && this.wm.toggleOverview()
   }
   toggle(name: SimplePanel) {
     if (this.activePanel() === name) {
