@@ -112,6 +112,19 @@ test('rooted Files and command search see the same create, rename and delete', a
   await expect(page.getByRole('option', { name: 'brunch.txt' })).toHaveCount(0)
 })
 
+async function loseCaptureBeforeRelease(page: Page) {
+  // Blink can signal capture loss on the last motion before the real pointerup.
+  await page.evaluate(() => {
+    window.addEventListener(
+      'pointerup',
+      (up) => {
+        up.target!.dispatchEvent(new PointerEvent('lostpointercapture', up))
+      },
+      { capture: true, once: true },
+    )
+  })
+}
+
 test('free drops keep their position when mouse capture ends before release', async ({ page }) => {
   await task(page, 'Settings').click()
   await task(page, 'Files').click()
@@ -131,16 +144,7 @@ test('free drops keep their position when mouse capture ends before release', as
     await page.mouse.down()
     await page.mouse.move(x + dx, y + dy, { steps: 6 })
     await expect(editor).toHaveClass(/is-held/)
-    // Blink can signal capture loss on the last motion before the real pointerup.
-    await page.evaluate(() => {
-      window.addEventListener(
-        'pointerup',
-        (up) => {
-          up.target!.dispatchEvent(new PointerEvent('lostpointercapture', up))
-        },
-        { capture: true, once: true },
-      )
-    })
+    await loseCaptureBeforeRelease(page)
     await page.mouse.up()
     await expect(editor).not.toHaveClass(/is-held/)
     await expect.poll(() => rect(editor)).toEqual({ ...before, x: before.x + dx, y: before.y + dy })
@@ -162,6 +166,7 @@ test('dragging snaps, and moving in overview preserves the same terminal input',
     .poll(async () => (await rect(page.locator('.wos-win'))).width)
     .toBe(page.viewportSize()!.width / 2)
   await button(page, 'All workspaces').click()
+  await loseCaptureBeforeRelease(page)
   await page.locator('.space-clients button').dragTo(button(page, 'Open Desktop 2'))
   await expect(page.locator('.space').nth(1)).toContainText('Terminal')
   await button(page, 'Open Desktop 2').click()

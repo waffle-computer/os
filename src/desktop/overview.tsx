@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js'
+import { For, Show, onCleanup } from 'solid-js'
 import { GripVertical, Plus, X, AppWindow } from '@lucide/solid'
 import { desktopNumber } from './actions'
 import type { Desktop } from './shell'
@@ -7,12 +7,12 @@ import type { WindowView } from '../wm'
 const DRAG_DISTANCE = 6
 const PERCENT = 100
 type Destination = (id: string, index: number) => void
-function drag(press: PointerEvent, drop: Destination) {
+function drag(press: PointerEvent, owner: AbortSignal, drop: Destination) {
   if (!press.isPrimary || press.button !== 0) return
   const node = press.currentTarget as HTMLElement
   const doc = node.ownerDocument
   const lifetime = new AbortController()
-  const { signal } = lifetime
+  const signal = AbortSignal.any([owner, lifetime.signal])
   const [x, y] = [press.clientX, press.clientY]
   node.setPointerCapture(press.pointerId)
   let destination: HTMLElement | null = null
@@ -29,6 +29,12 @@ function drag(press: PointerEvent, drop: Destination) {
     delete node.dataset.held
     lifetime.abort()
   }
+  const targetAt = (e: PointerEvent) =>
+    doc
+      .elementsFromPoint(e.clientX, e.clientY)
+      .find(
+        (n): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute('data-workspace'),
+      ) ?? null
   node.addEventListener(
     'pointermove',
     (e) => {
@@ -39,28 +45,35 @@ function drag(press: PointerEvent, drop: Destination) {
       moved = true
       node.dataset.held = 'true'
       node.style.translate = dx + 'px ' + dy + 'px'
-      const at = doc
-        .elementsFromPoint(e.clientX, e.clientY)
-        .find((n) => n.hasAttribute('data-workspace'))
-      mark((at as HTMLElement) ?? null)
+      mark(targetAt(e))
     },
     { signal },
   )
-  node.addEventListener(
+  const finish = (target: HTMLElement | null) => {
+    if (signal.aborted) return
+    cancel()
+    if (!moved || !node.isConnected) return
+    const stop = (event: MouseEvent) => event.stopImmediatePropagation()
+    node.addEventListener('click', stop, { capture: true, once: true })
+    setTimeout(() => node.removeEventListener('click', stop, true))
+    if (target?.dataset.workspace) drop(target.dataset.workspace, Number(target.dataset.index))
+  }
+  // The last mouse move can lose capture before release over a different card.
+  doc.addEventListener(
     'pointerup',
     (e) => {
-      if (e.pointerId !== press.pointerId) return
-      const target = destination
-      cancel()
-      if (!moved) return
-      const stop = (event: MouseEvent) => event.stopImmediatePropagation()
-      node.addEventListener('click', stop, { capture: true, once: true })
-      setTimeout(() => node.removeEventListener('click', stop, true))
-      if (target?.dataset.workspace) drop(target.dataset.workspace, Number(target.dataset.index))
+      if (e.pointerId === press.pointerId) finish(targetAt(e))
+    },
+    { signal, capture: true },
+  )
+  node.addEventListener(
+    'lostpointercapture',
+    (e) => {
+      if (e.pointerType !== 'mouse' || e.buttons) return cancel()
+      requestAnimationFrame(() => requestAnimationFrame(() => finish(destination)))
     },
     { signal },
   )
-  node.addEventListener('lostpointercapture', cancel, { signal })
   node.addEventListener('pointercancel', cancel, { signal })
   doc.defaultView?.addEventListener('blur', cancel, { signal })
 }
@@ -78,6 +91,8 @@ function thumbnail(w: WindowView, width: number, height: number) {
 }
 
 export function Overview({ desktop: d }: { desktop: Desktop }) {
+  const owner = new AbortController()
+  onCleanup(() => owner.abort())
   const { spaces } = d
   const output = () => spaces.output()
   const windowById = (id: string) => spaces.frame().windows.get(id)!
@@ -113,7 +128,7 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
               <div class='space-header'>
                 <button
                   class='space-handle'
-                  onPointerDown={(e) => drag(e, (_, to) => spaces.reorder(s.id, to))}
+                  onPointerDown={(e) => drag(e, owner.signal, (_, to) => spaces.reorder(s.id, to))}
                   onClick={() => select(s.id)}
                 >
                   <GripVertical size={15} />
@@ -157,7 +172,7 @@ export function Overview({ desktop: d }: { desktop: Desktop }) {
                       class='space-handle'
                       title={windowById(id).label}
                       onClick={() => focus(id)}
-                      onPointerDown={(e) => drag(e, (to) => spaces.move(id, to))}
+                      onPointerDown={(e) => drag(e, owner.signal, (to) => spaces.move(id, to))}
                     >
                       {windowById(id).appId}
                     </button>
