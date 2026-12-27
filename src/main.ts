@@ -5,26 +5,36 @@ import {
   BootDataset,
   BootKey,
   BootState,
-  BootTrigger,
   cleanBootUrl,
-  POST_REVEAL_MS,
   type BootMenuHandle,
   type BootSessionContext,
-  type BootTriggerValue,
 } from './bootloader/contract'
 import { askForFirstFiles, cancelEarlyDownloads } from './early/downloads'
 import { FailedLoad } from './session/load'
 import { reloadPage } from './session/reload'
 import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
+import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from './ui/shell/mode'
 import { requiredLoad } from './update/load'
 import { offerReload } from './update/panic'
-import type { ShellModeValue } from './wm/core'
+import { ShellMode, type ShellModeValue } from './wm/contract'
 
 type BootloaderModule = typeof import('./bootloader/bootloader')
-type DesktopModule = typeof import('./ui/desktop')
+type StartTarget = () => Promise<void>
+
+interface AutomaticBoot {
+  readonly mode: ShellModeValue
+  readonly target: AbortController
+  readonly firmware: AbortSignal
+}
 
 const BOOT_TRIGGER_SELECTOR = '[data-boot-trigger]'
+const StartupError = {
+  Firmware: 'Could not load the boot menu',
+  Target: 'Could not load the selected interface',
+  Terminal: 'Kernel panic: could not open tty1',
+} as const
+type StartupError = (typeof StartupError)[keyof typeof StartupError]
 
 function hideBootloader(bootloader: HTMLElement | null): void {
   if (!bootloader) return
@@ -60,8 +70,8 @@ function isInsidePanicButton(panic: HTMLElement, target: EventTarget | null): bo
   return button !== null && panic.contains(button)
 }
 
-function replaceBootUrl(mode: ShellModeValue, saved: boolean, shellParam: string): void {
-  const next = cleanBootUrl(location.href, mode, saved, shellParam)
+function replaceBootUrl(mode: ShellModeValue, saved: boolean): void {
+  const next = cleanBootUrl(location.href, mode, saved, SHELL_QUERY_PARAM)
   try {
     globalThis.history?.replaceState?.(null, '', next.href)
   } catch {
@@ -69,41 +79,29 @@ function replaceBootUrl(mode: ShellModeValue, saved: boolean, shellParam: string
   }
 }
 
-function schedulePostReveal(bootloader: HTMLElement | null, signal: AbortSignal): void {
-  if (!bootloader || bootloader.hidden || bootloader.dataset[BootDataset.Visible] === '1') return
-  const elapsed = globalThis.performance?.now?.() ?? 0
-  const remaining = Math.max(0, Math.min(POST_REVEAL_MS, POST_REVEAL_MS - elapsed))
-  const timer = setTimeout(() => {
-    bootloader.dataset[BootDataset.Visible] = '1'
-  }, remaining)
-  signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+/** Imports may finish after F2. Only invoking the returned function starts the host. */
+async function loadTarget(mode: ShellModeValue, signal?: AbortSignal): Promise<StartTarget> {
+  const host = requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'), signal)
+  const controls =
+    mode === ShellMode.Desktop
+      ? requiredLoad(PageLoad.Presentation, () => import('./desktop/host'), signal)
+      : undefined
+  const [ui, desktop] = await Promise.all([host, controls])
+  const presentation = desktop?.desktopPresentation
+  return () => ui.desktop(mode, { presentation })
 }
 
-function raceDesktopOrInterrupt(
-  desktopLoad: Promise<DesktopModule>,
-  signal: AbortSignal,
-): Promise<DesktopModule | null> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      void desktopLoad.catch(() => {})
-      resolve(null)
-    }
-    if (signal.aborted) {
-      onAbort()
-      return
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    desktopLoad.then(
-      (ui) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(ui)
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort)
-        if (!signal.aborted) reject(error)
-      },
-    )
-  })
+async function startHost(
+  start: StartTarget,
+  bootloader: HTMLElement | null,
+  panic: HTMLElement | null,
+): Promise<void> {
+  hideBootloader(bootloader)
+  try {
+    await start()
+  } catch (cause) {
+    await handleStartupFailure(bootloader, panic, cause, StartupError.Terminal)
+  }
 }
 
 function abortToReload(
@@ -145,13 +143,14 @@ function bindPanicKeys(
 function showPanic(
   bootloader: HTMLElement | null,
   panic: HTMLElement | null,
+  title: StartupError,
   error: unknown,
   load?: FailedLoad,
 ): void {
   cancelEarlyDownloads()
   hideBootloader(bootloader)
   if (!panic) return
-  const message = `Kernel panic: could not open tty1\n${describe(error)}\n\nPress Enter to retry.`
+  const message = `${title}\n${describe(error)}\n\nPress Enter to retry.`
   const controller = new AbortController()
   const { signal } = controller
   const retry = () => {
@@ -167,6 +166,7 @@ function showPanic(
     abortToReload(bootloader, panic, describe(error))
   })
   panic.hidden = false
+  panic.setAttribute('role', 'alert')
   if (!bootloader) {
     panic.textContent = message
     bindPanicKeys(panic, retry, undefined, signal)
@@ -178,7 +178,7 @@ function showPanic(
   menuButton.textContent = '[F2] Boot menu'
   const openBootMenu = () => {
     controller.abort()
-    void openMenu(bootloader, panic, BootTrigger.Panic)
+    void openMenu(bootloader, panic)
   }
   menuButton.addEventListener('click', openBootMenu, { signal })
   panic.replaceChildren(`${message}\n\n`, menuButton)
@@ -189,34 +189,37 @@ async function handleStartupFailure(
   bootloader: HTMLElement | null,
   panic: HTMLElement | null,
   cause: unknown,
+  title: StartupError,
 ): Promise<void> {
   if (!(cause instanceof FailedLoad)) {
-    showPanic(bootloader, panic, cause)
+    showPanic(bootloader, panic, title, cause)
     return
   }
   if (await cause.verified) {
     abortToReload(bootloader, panic, describe(cause.error))
     return
   }
-  showPanic(bootloader, panic, cause.error, cause)
+  showPanic(bootloader, panic, title, cause.error, cause)
 }
 
-function prepareMenuLoadingFrame(bootloader: HTMLElement): void {
+function showFirmware(bootloader: HTMLElement, mode?: ShellModeValue): void {
   bootloader.hidden = false
-  bootloader.dataset[BootDataset.State] = BootState.Menu
-  bootloader.dataset[BootDataset.Visible] = '1'
+  bootloader.dataset[BootDataset.State] = mode ? BootState.Post : BootState.Menu
+  delete bootloader.dataset[BootDataset.View]
+  delete bootloader.dataset[BootDataset.Busy]
   const trigger = bootloader.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
-  if (trigger) trigger.disabled = true
-  const note = bootloader.querySelector('.boot-note')
-  if (note) {
+  if (trigger) trigger.disabled = !mode
+  let note = bootloader.querySelector<HTMLElement>('.boot-note')
+  if (!note) {
+    note = document.createElement('p')
+    note.className = 'boot-note'
+    bootloader.replaceChildren(note)
+  }
+  if (!mode) {
     note.textContent = 'Loading firmware menu...'
     return
   }
-  if (bootloader.childElementCount > 0) return
-  const message = document.createElement('p')
-  message.className = 'boot-note'
-  message.textContent = 'Loading firmware menu...'
-  bootloader.append(message)
+  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : 'Loading Console…'
 }
 
 async function bootSelectedTarget(
@@ -231,8 +234,8 @@ async function bootSelectedTarget(
     await mod.navigatePostResetBoot({
       mode,
       session: context.session,
-      rememberMode: (selected) => mod.rememberShellMode(selected, () => localStorage),
-      shellParam: mod.SHELL_QUERY_PARAM,
+      rememberMode: (selected) => rememberShellMode(selected, () => localStorage),
+      shellParam: SHELL_QUERY_PARAM,
       href: location.href,
       assign: (url) => location.assign(url),
       reload: () => location.reload(),
@@ -240,11 +243,11 @@ async function bootSelectedTarget(
     })
     return
   }
-  const saved = mod.rememberShellMode(mode, () => localStorage)
-  replaceBootUrl(mode, saved, mod.SHELL_QUERY_PARAM)
-  let ui: DesktopModule
+  const saved = rememberShellMode(mode, () => localStorage)
+  replaceBootUrl(mode, saved)
+  let start: StartTarget
   try {
-    ui = await requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'))
+    start = await loadTarget(mode)
   } catch (cause) {
     if (!(cause instanceof FailedLoad)) throw cause
     if (await cause.verified) {
@@ -256,34 +259,58 @@ async function bootSelectedTarget(
     throw cause.error
   }
   getHandle()?.dispose()
-  hideBootloader(bootloader)
-  try {
-    await ui.desktop(mode)
-  } catch (cause) {
-    await handleStartupFailure(bootloader, panic, cause)
-  }
+  await startHost(start, bootloader, panic)
 }
 
+function interrupt(automatic: AutomaticBoot): void {
+  automatic.target.abort()
+  cancelEarlyDownloads()
+}
+
+/** The same selector handles an interrupted POST, explicit setup and recovery. */
 async function openMenu(
   bootloader: HTMLElement,
   panic: HTMLElement | null,
-  trigger: BootTriggerValue,
+  automatic?: AutomaticBoot,
 ): Promise<void> {
-  cancelEarlyDownloads()
   hidePanic(panic)
-  prepareMenuLoadingFrame(bootloader)
+  showFirmware(bootloader, automatic?.mode)
+  const inline = new AbortController()
+  if (automatic) {
+    bindPhaseAInterrupt(
+      bootloader,
+      () => {
+        inline.abort()
+        interrupt(automatic)
+        showFirmware(bootloader)
+      },
+      AbortSignal.any([inline.signal, automatic.firmware]),
+    )
+  } else {
+    cancelEarlyDownloads()
+  }
   let mod: BootloaderModule
   try {
-    mod = await requiredLoad(PageLoad.Bootloader, () => import('./bootloader/bootloader'))
+    mod = await requiredLoad(
+      PageLoad.Bootloader,
+      () => import('./bootloader/bootloader'),
+      automatic?.firmware,
+    )
   } catch (cause) {
-    await handleStartupFailure(bootloader, panic, cause)
+    if (automatic?.firmware.aborted) return
+    if (automatic) interrupt(automatic)
+    await handleStartupFailure(bootloader, panic, cause, StartupError.Firmware)
     return
+  } finally {
+    inline.abort()
   }
-  const defaultMode = mod.peekShellMode(location.search, () => localStorage)
+  if (automatic?.firmware.aborted) return
+  const defaultMode = automatic?.mode ?? peekShellMode(location.search, () => localStorage)
   const handle: BootMenuHandle = mod.mountBootloader({
     root: bootloader,
     defaultMode,
-    trigger,
+    interrupt:
+      automatic && !automatic.target.signal.aborted ? () => interrupt(automatic) : undefined,
     loadSession,
     onBoot: (mode, context) =>
       bootSelectedTarget(mode, context, mod, bootloader, panic, () => handle),
@@ -292,14 +319,14 @@ async function openMenu(
       abortToReload(bootloader, panic, detail)
     },
   })
+  automatic?.firmware.addEventListener('abort', handle.dispose, { once: true })
 }
 
 function bindPhaseAInterrupt(
-  bootloader: HTMLElement | null,
+  bootloader: HTMLElement,
   onInterrupt: () => void,
   signal: AbortSignal,
 ): void {
-  if (!bootloader) return
   document.addEventListener(
     'keydown',
     (event) => {
@@ -309,49 +336,34 @@ function bindPhaseAInterrupt(
     },
     { signal },
   )
-  bootloader.addEventListener(
-    'click',
-    (event) => {
-      if (!isTriggerClick(event.target)) return
-      event.preventDefault()
-      onInterrupt()
-    },
-    { signal },
-  )
+  const press = (event: Event) => {
+    if (!isTriggerClick(event.target)) return
+    event.preventDefault()
+    onInterrupt()
+  }
+  bootloader.addEventListener('pointerdown', press, { signal })
+  bootloader.addEventListener('click', press, { signal })
 }
 
 async function autoBoot(bootloader: HTMLElement | null, panic: HTMLElement | null): Promise<void> {
-  const phaseA = new AbortController()
-  const loadAbort = new AbortController()
-  let interrupted = false
-  schedulePostReveal(bootloader, phaseA.signal)
-  bindPhaseAInterrupt(
-    bootloader,
-    () => {
-      interrupted = true
-      loadAbort.abort()
-      phaseA.abort()
-    },
-    phaseA.signal,
-  )
+  const target = new AbortController()
+  const firmware = new AbortController()
+  const mode = peekShellMode(location.search, () => localStorage)
+  if (bootloader) void openMenu(bootloader, panic, { mode, target, firmware: firmware.signal })
+  let start: StartTarget
   try {
-    const desktopLoad = requiredLoad(
-      PageLoad.Desktop,
-      () => import('./ui/desktop'),
-      loadAbort.signal,
-    )
-    const ui = await raceDesktopOrInterrupt(desktopLoad, phaseA.signal)
-    phaseA.abort()
-    if (interrupted || !ui) {
-      if (bootloader) await openMenu(bootloader, panic, BootTrigger.Interrupt)
-      return
-    }
-    hideBootloader(bootloader)
-    await ui.desktop()
+    start = await loadTarget(mode, target.signal)
   } catch (cause) {
-    phaseA.abort()
-    await handleStartupFailure(bootloader, panic, cause)
+    if (target.signal.aborted) return
+    firmware.abort()
+    await handleStartupFailure(bootloader, panic, cause, StartupError.Target)
+    return
   }
+  if (target.signal.aborted) return
+  firmware.abort()
+  if (new URLSearchParams(location.search).get(SHELL_QUERY_PARAM) === mode)
+    rememberShellMode(mode, () => localStorage)
+  await startHost(start, bootloader, panic)
 }
 
 function start(): void {
@@ -361,7 +373,7 @@ function start(): void {
   const latched = bootloader?.dataset[BootDataset.Interrupt] === '1'
   if (bootloader && (queryMenu || latched)) {
     delete bootloader.dataset[BootDataset.Interrupt]
-    void openMenu(bootloader, panic, queryMenu ? BootTrigger.Query : BootTrigger.Interrupt)
+    void openMenu(bootloader, panic)
     return
   }
   void autoBoot(bootloader, panic)

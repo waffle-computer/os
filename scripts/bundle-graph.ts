@@ -2,10 +2,13 @@ import type { Rolldown } from 'vite'
 import { SystemLoad } from '../src/session/load.ts'
 import { PageLoad, type Owner } from './update-contract.ts'
 
+export const PRESENTATION_ENTRY = '/src/desktop/host.ts'
+
 /** The modules that each load imports. */
 export const SOURCES: Record<Owner, readonly string[]> = {
   [PageLoad.Bootloader]: ['/src/bootloader/bootloader.ts'],
   [PageLoad.Desktop]: ['/src/ui/desktop.ts'],
+  [PageLoad.Presentation]: [PRESENTATION_ENTRY],
   // Which renderer opens depends on the browser, and each one can be the only one that works.
   [PageLoad.Console]: [
     '/ghostty-webgpu/dist/render/canvas/renderer.js',

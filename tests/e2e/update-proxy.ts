@@ -82,6 +82,8 @@ const HEAD = 'HEAD'
 const REQUEST_CAP_MS = 90_000
 /** Files whose names the bundler picks. Every other target is found by the name of its file. */
 export const Target = {
+  Presentation: 'desktop presentation',
+  MenuStyle: 'menu style',
   Network: 'network',
   NetworkDependency: 'network dependency',
   Emulator: 'emulator',
@@ -104,8 +106,17 @@ function asset(root: string, name: string) {
   if (name === Target.Bridge) return consoleWasm(root, 'bridge')
   if (name === Target.Network) return requiredAssets(join(root, 'a/dist'), SystemLoad.Network)[0]!
   if (name === Target.NetworkDependency) return networkDependency(join(root, 'a/dist'))
-  const ext = name === 'style' ? 'css' : 'js'
-  const stem = name === 'style' ? 'mode' : name
+  if (name === Target.Presentation)
+    return requiredAssets(join(root, 'a/dist'), PageLoad.Presentation)[0]!
+  if (name === 'style') {
+    const style = requiredAssets(join(root, 'a/dist'), PageLoad.Desktop).find((file) =>
+      file.endsWith('.css'),
+    )
+    assert(style, 'Missing terminal font stylesheet')
+    return style
+  }
+  const ext = name === Target.MenuStyle ? 'css' : 'js'
+  const stem = name === Target.MenuStyle ? 'bootloader' : name
   const files = readdirSync(join(root, 'a/dist/assets'))
   const matches = files.filter((file) =>
     new RegExp('^' + stem + '-[\\w-]{8}\\.' + ext + '$').test(file),

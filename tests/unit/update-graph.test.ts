@@ -19,9 +19,21 @@ function asset(stem: string, extension = 'js'): string {
 
 const graph = (owner: Owner) => requiredAssets('dist', owner)
 
+/** A CSS-only shared chunk has no JS facade and may take the name of either importer. */
+function stylesheet(marker: string): string {
+  const matches = files.filter(
+    (file) => file.endsWith('.css') && readFileSync('dist/assets/' + file, 'utf8').includes(marker),
+  )
+  expect(matches).toHaveLength(1)
+  return '/assets/' + matches[0]
+}
+
+const FONT = stylesheet('jetbrains-mono-latin-wght-normal-')
+const PRESENTATION = stylesheet('.waffle-desktop')
 const STYLESHEETS = new Map([
-  [asset('bootloader'), asset('bootloader', 'css')],
-  [asset('mode'), asset('mode', 'css')],
+  [asset('bootloader'), [stylesheet('.boot-diag-table'), FONT]],
+  [asset('desktop'), [FONT]],
+  [asset('host'), [PRESENTATION]],
 ])
 
 /** Every renderer has the same name, and which one opens depends on the browser. */
@@ -38,8 +50,7 @@ function collectGraph(roots: readonly string[], seen: Set<string>) {
     if (seen.has(path)) continue
     seen.add(path)
     expected.add(path)
-    const css = STYLESHEETS.get(path)
-    if (css) expected.add(css)
+    for (const css of STYLESHEETS.get(path) ?? []) expected.add(css)
     if (!path.endsWith('.js')) continue
     const code = readFileSync('dist' + path, 'utf8')
     pending.push(...staticImports(path, code))
@@ -59,6 +70,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   const named = (...stems: readonly string[]) => stems.map((stem) => asset(stem))
   const chains = [
     [[PageLoad.Bootloader, named('bootloader')]],
+    [[PageLoad.Presentation, named('host')]],
     [
       [PageLoad.Desktop, named('desktop')],
       [PageLoad.Console, RENDERERS.concat(EMULATOR)],
@@ -87,7 +99,6 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
 })
 
 test('index.html preloads only the Latin font and emits zero static modulepreload links', () => {
-  const modeStyle = asset('mode', 'css')
   const latinFonts = files.filter((file) =>
     /^jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/.test(file),
   )
@@ -95,19 +106,27 @@ test('index.html preloads only the Latin font and emits zero static modulepreloa
   const latinFont = '/assets/' + latinFonts[0]
 
   expect(html).not.toContain('rel="modulepreload"')
-  expect(html).not.toContain(`href="${modeStyle}"`)
+  expect(html).not.toContain(`href="${FONT}"`)
+  expect(html).not.toContain(`href="${PRESENTATION}"`)
   expect(html).toContain(
     `<link rel="preload" as="font" type="font/woff2" crossorigin href="${latinFont}">`,
   )
 })
 
-test('entry index and shared mode chunks stay decoupled from runtime storage and WmEngine', () => {
+test('firmware and Console stay independent of the Solid desktop', () => {
   const indexCode = readFileSync('dist' + asset('index'), 'utf8')
-  const modeCode = readFileSync('dist' + asset('mode'), 'utf8')
   expect(indexCode).not.toContain('CorruptDisk')
   expect(indexCode).not.toContain('OPFS storage')
-  expect(staticImports(asset('mode'), modeCode)).toEqual([])
-  expect(modeCode).not.toContain('overview')
+  expect(staticImports(asset('index'), indexCode)).toEqual([])
+  const needed = graph(PageLoad.Presentation)
+  expect(needed).toContain(PRESENTATION)
+  expect(needed).toContain(asset('host'))
+  for (const owner of [PageLoad.Desktop, PageLoad.Console, PageLoad.Session, PageLoad.Bootloader]) {
+    expect(graph(owner)).not.toContain(asset('host'))
+    expect(graph(owner)).not.toContain(PRESENTATION)
+  }
+  const firmware = graph(PageLoad.Bootloader).filter((path) => path.endsWith('.js'))
+  for (const path of firmware) expect(readFileSync('dist' + path, 'utf8')).not.toContain('overview')
 })
 
 function staticImports(path: string, code: string) {

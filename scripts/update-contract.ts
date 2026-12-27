@@ -3,6 +3,7 @@ import type { SystemLoad } from '../src/session/load.ts'
 export const PageLoad = {
   Bootloader: 'bootloader',
   Desktop: 'desktop',
+  Presentation: 'presentation',
   Console: 'console',
   Session: 'session',
 } as const

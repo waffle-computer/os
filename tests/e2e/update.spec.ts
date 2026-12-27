@@ -399,8 +399,11 @@ test('the console opens from Wasm files that the server gives no Wasm type', asy
 })
 
 test('a stalled session import cannot hide a console failure', async ({ page }) => {
+  test.setTimeout(HANG_CAP)
   await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
-  await cross(page, site)
+  await navigate(page, site.origin + '/?boot=menu')
+  const consoleButton = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+  await Promise.all([consoleButton.click(), site.switch()])
   await expect(page.getByText(CHECKING_UPDATE).first()).toBeVisible()
   const panic = page.locator('#panic')
   await expect(panic).toContainText('Kernel panic')
@@ -413,9 +416,9 @@ test('a stalled session import cannot hide a console failure', async ({ page }) 
   await expect(panic).toContainText('Kernel panic')
   await expect(button(page)).toHaveCount(0)
 
-  // The controls work. The boot menu's own file is gone too, and that load offers the update.
+  // The loaded selector can reopen without another request.
   await page.keyboard.press('F2')
-  await expect(button(page)).toBeVisible()
+  await expect(consoleButton).toBeVisible()
   const checked = site.requests.filter((r) => r.method === 'HEAD').map((r) => r.path)
   expect(checked).not.toContain(site.target)
   expect(site.documents).toBe(1)
@@ -448,7 +451,7 @@ test('an entry without a connection offers Retry', async ({ page }) => {
 
 for (const [name, scenario] of [
   ['bootloader', Scenario.Expire],
-  ['mode', Scenario.Isolated],
+  [Target.MenuStyle, Scenario.Isolated],
 ] as const) {
   test(`an expired ${name} offers one explicit reload and hides the firmware overlay`, async ({
     page,
@@ -479,6 +482,18 @@ for (const [name, scenario] of [
     expect(site.documents).toBe(2)
   })
 }
+
+test('an expired presentation offers Reload before a desktop session can start', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, Target.Presentation, Scenario.Isolated)
+  await cross(page, site, '/?shell=desktop')
+  await expect(button(page)).toBeVisible()
+  await expect(page.locator('#bootloader')).toBeHidden()
+  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+  expectProof(site, Scenario.Isolated)
+  expect(site.documents).toBe(1)
+})
 
 test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
   page,

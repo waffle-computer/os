@@ -29,17 +29,28 @@
       #bootloader[hidden] {
         display: none;
       }
+      #boot-progress[data-booting] {
+        position: absolute;
+        z-index: 3;
+        inset: 50% auto auto 50%;
+        translate: -50% -50%;
+        box-sizing: border-box;
+        width: fit-content;
+        max-width: calc(100% - 4ch);
+        height: auto;
+        padding: calc(var(--theme-row) * 0.5) 1ch;
+        clip-path: none;
+        background: var(--theme-background);
+        color: var(--theme-text);
+        border-left: 2px solid var(--theme-focused-foreground);
+        font: var(--font-size) / var(--theme-line-height-base) var(--font-family-mono);
+        overflow-wrap: anywhere;
+        pointer-events: none;
+      }
       #panic:not([hidden]) {
         position: fixed;
         inset: 0;
         z-index: 400;
-      }
-      #bootloader[data-boot-state='post']:not([data-boot-visible]) .boot-frame {
-        visibility: hidden;
-      }
-      #bootloader[data-boot-state='menu'] .boot-frame,
-      #bootloader[data-boot-visible] .boot-frame {
-        visibility: visible;
       }
       #bootloader .boot-frame {
         display: flex;
@@ -81,13 +92,23 @@
           max(2ch, env(safe-area-inset-left));
       }
       #bootloader .boot-kicker {
-        margin: 0 0 calc(var(--theme-row) * 0.5);
-        color: var(--theme-text-muted);
+        margin: 0 0 var(--theme-row);
+        color: var(--theme-focused-foreground);
         letter-spacing: 0.06em;
       }
       #bootloader .boot-note {
         margin: 0;
         color: var(--theme-text);
+      }
+      #bootloader .boot-post,
+      #bootloader[data-boot-view='root'] .boot-main {
+        display: flex;
+        flex-direction: column;
+      }
+      #bootloader .boot-panel,
+      #bootloader[data-boot-view='root'] .boot-main-inner {
+        width: min(100%, 66ch);
+        margin: auto;
       }
       #bootloader .boot-bottombar {
         flex: 0 0 auto;
@@ -176,6 +197,11 @@
           padding-right: max(1ch, env(safe-area-inset-right));
         }
       }
+      @media (max-width: 320px) {
+        #bootloader .boot-meta {
+          display: none;
+        }
+      }
       @media (any-pointer: coarse), (max-width: 520px) {
         #bootloader button.wos-tui-ab {
           min-height: 44px;
@@ -204,7 +230,7 @@
         </div>
       </div>
       <div id="keys" class="touch-keys" role="group" aria-label="Terminal keys"></div>
-      <div class="sr-only" role="status" aria-live="polite"></div>
+      <div id="boot-progress" class="sr-only" role="status" aria-live="polite"></div>
     </main>
     <section id="bootloader" data-boot-state="post" aria-label="Waffle OS firmware">
       <div class="boot-frame">
@@ -212,9 +238,11 @@
           <span class="boot-title">WAFFLE OS FIRMWARE</span>
           <span class="boot-meta">WASM32-WASI</span>
         </div>
-        <div class="boot-main">
-          <p class="boot-kicker">FIRMWARE POST</p>
-          <p class="boot-note">Booting default target...</p>
+        <div class="boot-main boot-post">
+          <div class="boot-panel">
+            <p class="boot-kicker">FIRMWARE POST</p>
+            <p class="boot-note" aria-live="polite">Loading Waffle OS…</p>
+          </div>
         </div>
         <div class="boot-bottombar">
           <button type="button" class="wos-tui-ab" data-boot-trigger>
@@ -229,18 +257,9 @@
         const el = document.getElementById('bootloader')
         if (!el) return
         const note = el.querySelector('.boot-note')
-        if (new URLSearchParams(location.search).get('boot') === 'menu') {
-          el.dataset.bootState = 'menu'
-          el.dataset.bootVisible = '1'
-          if (note) note.textContent = 'Loading firmware menu...'
-          return
-        }
-        const timer = setTimeout(() => {
-          el.dataset.bootVisible = '1'
-        }, 120)
         const cleanup = () => {
-          clearTimeout(timer)
           document.removeEventListener('keydown', onKey)
+          el.removeEventListener('pointerdown', onClick)
           el.removeEventListener('click', onClick)
           window.removeEventListener('waffle:main', cleanup)
           window.removeEventListener('waffle:boot-abort', cleanup)
@@ -248,7 +267,7 @@
         const interrupt = () => {
           el.dataset.bootInterrupt = '1'
           el.dataset.bootState = 'menu'
-          el.dataset.bootVisible = '1'
+          el.querySelector('[data-boot-trigger]').disabled = true
           if (note) note.textContent = 'Loading firmware menu...'
           cleanup()
         }
@@ -263,7 +282,12 @@
           e.preventDefault()
           interrupt()
         }
+        if (new URLSearchParams(location.search).get('boot') === 'menu') {
+          interrupt()
+          return
+        }
         document.addEventListener('keydown', onKey)
+        el.addEventListener('pointerdown', onClick)
         el.addEventListener('click', onClick)
         window.addEventListener('waffle:main', cleanup, { once: true })
         window.addEventListener('waffle:boot-abort', cleanup, { once: true })

@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test'
 import {
   BootDataset,
   BootKey,
+  BootState,
   BootTarget,
-  BootTrigger,
   BootView,
   DiagnosticsAction,
   ProbeGroup,
@@ -25,7 +25,7 @@ import {
   pressKey,
   TEST_FIRMWARE,
 } from './fixtures/bootloader'
-import { FakeDocument } from './wm/fake-dom'
+import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 function sampleReport(detail = 'accessible'): DiagnosticsReport {
   return {
@@ -49,6 +49,7 @@ function sampleReport(detail = 'accessible'): DiagnosticsReport {
 function mountFixture(
   options: {
     defaultMode?: ShellModeValue
+    interrupt?: () => void
     onBoot?: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
     runDiagnostics?: (firmware: FirmwareInfo, signal?: AbortSignal) => Promise<DiagnosticsReport>
     clipboard?: ClipboardLike | null
@@ -61,7 +62,7 @@ function mountFixture(
     root: root as unknown as HTMLElement,
     defaultMode: options.defaultMode ?? ShellMode.Desktop,
     firmware: TEST_FIRMWARE,
-    trigger: BootTrigger.Query,
+    interrupt: options.interrupt,
     onBoot: options.onBoot ?? (async () => {}),
     runDiagnostics: options.runDiagnostics ?? (async () => sampleReport()),
     clipboard: options.clipboard,
@@ -114,6 +115,70 @@ test('renders Desktop, Console, Diagnostics, and Reset targets with injected fir
   expect(root.findFirst((el) => el.attributes.get('role') === 'status')).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'group')).not.toBeNull()
   handle.dispose()
+})
+
+test('POST offers the actual default and F2 pauses without activating any target', () => {
+  let stops = 0
+  const { doc, root, rows, handle } = mountFixture({
+    defaultMode: ShellMode.Console,
+    interrupt: () => stops++,
+  })
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Post)
+  expect(allText(root)).toContain('Starting /dev/console...')
+  expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
+  expect(pressKey(doc, BootKey.Interrupt, { shiftKey: true }).defaultPrevented).toBe(false)
+  expect(pressKey(doc, BootKey.Interrupt, { isComposing: true }).defaultPrevented).toBe(false)
+  expect(stops).toBe(0)
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(true)
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  expect(doc.activeElement).toBe(rows[1]!)
+  expect(collectButtons(root)).toHaveLength(4)
+  expect(allText(root)).not.toContain('Starting /dev/console...')
+  pressKey(doc, BootKey.Interrupt)
+  expect(stops).toBe(1)
+  expect(root.dataset[BootDataset.Busy]).toBeUndefined()
+  handle.dispose()
+})
+
+test('a press holds POST before the click, then chooses exactly one real target', () => {
+  const actions: string[] = []
+  const { root, rows, handle } = mountFixture({
+    interrupt: () => actions.push('paused'),
+    onBoot: async (mode) => {
+      actions.push(mode)
+    },
+  })
+  rows[1]!.dispatchEvent(new FakeEvent('pointerdown'))
+  expect(actions).toEqual(['paused'])
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  rows[1]!.click()
+  rows[0]!.click()
+  expect(actions).toEqual(['paused', ShellMode.Console])
+  handle.dispose()
+})
+
+test('moving the selection or opening diagnostics retires automatic startup', () => {
+  for (const key of [BootKey.ArrowDown, BootKey.Three]) {
+    let stops = 0
+    const { doc, root, rows, handle } = mountFixture({ interrupt: () => stops++ })
+    pressKey(doc, key)
+    expect(stops).toBe(1)
+    expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+    if (key === BootKey.Three) expect(root.dataset[BootDataset.View]).toBe(BootView.Diagnostics)
+    else expect(doc.activeElement).toBe(rows[1]!)
+    handle.dispose()
+  }
+})
+
+test('handing off the automatic target leaves no firmware actions behind', () => {
+  let stops = 0
+  const { doc, rows, handle } = mountFixture({ interrupt: () => stops++ })
+  const pause = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  handle.dispose()
+  pause.click()
+  rows[1]!.click()
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(false)
+  expect(stops).toBe(0)
 })
 
 test('keyboard navigation moves focus and roving tabIndex while ignoring modified chords', () => {

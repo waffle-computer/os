@@ -14,7 +14,7 @@ export async function shellOptions(
     async (route) => {
       const response = await route.fetch()
       const source = await response.text()
-      const call = '.desktop()'
+      const call = /\.desktop\([\w$]+,\{presentation:[^{}]+\}\)/
       expect(source.split(call)).toHaveLength(2)
       const start = `.desktop("${mode}", ${options})`
       await route.fulfill({ response, body: setup + '\n' + source.replace(call, start) })

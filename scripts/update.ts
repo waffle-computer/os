@@ -23,6 +23,7 @@ const FETCHED: Partial<Record<Owner, readonly string[]>> = {
  */
 const LOAD_CHAINS: readonly (readonly Owner[])[] = [
   [PageLoad.Bootloader],
+  [PageLoad.Presentation],
   [PageLoad.Desktop, PageLoad.Console],
   [PageLoad.Session, SystemLoad.Network, SystemLoad.Boot],
 ]

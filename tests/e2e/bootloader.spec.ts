@@ -1,8 +1,12 @@
 import { expect, type Page } from '@playwright/test'
 import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { Phase } from '../../src/session/state'
+import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
+import { requiredAssets } from '../required-assets'
 import { command, runShellCapture } from './console'
-import { holdAsset } from './held-asset'
+import { FIRST_TERMINAL, windowFrame } from './desktop'
+import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
   closeSession,
@@ -10,6 +14,7 @@ import {
   halted,
   open,
   ready,
+  sessionState,
   SESSION_MODULE,
   test,
   WorkspaceProfile,
@@ -20,6 +25,7 @@ test.use({ workspaceProfile: WorkspaceProfile.Cold })
 const HANG_CAP = 180_000
 const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
 const TERMINAL_WASM = /\/assets\/ghostty-vt-.*\.wasm$/
+const PRESENTATION = requiredAssets('dist', PageLoad.Presentation)[0]!
 
 function desktopButton(page: Page) {
   return page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })
@@ -79,19 +85,20 @@ function trackAssetPaths(page: Page): Set<string> {
 
 async function desktopOrSessionOnlyGraph(page: Page): Promise<string[]> {
   return page.evaluate(
-    ({ prefix, bootloader, desktop, session }) => {
+    ({ prefix, bootloader, desktop, presentation, session }) => {
       const read = (owner: string) =>
         (
           document.querySelector<HTMLMetaElement>(`meta[name="${prefix}${owner}"]`)?.content ?? ''
         ).split(' ')
       const allowed = new Set(read(bootloader).filter(Boolean))
-      const combined = read(desktop).concat(read(session))
+      const combined = read(desktop).concat(read(presentation), read(session))
       return Array.from(new Set(combined.filter((path) => path && !allowed.has(path))))
     },
     {
       prefix: META_PREFIX,
       bootloader: PageLoad.Bootloader,
       desktop: PageLoad.Desktop,
+      presentation: PageLoad.Presentation,
       session: PageLoad.Session,
     },
   )
@@ -107,7 +114,7 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toBeVisible()
   await expect(bootloader).toHaveAttribute('data-boot-state', 'menu')
-  await expect(bootloader).toHaveAttribute('data-boot-visible', '1')
+  await expect(bootloader.locator('.boot-frame')).toBeVisible()
   await expect(bootloader).toContainText('WAFFLE OS FIRMWARE')
   await expect(bootloader).toContainText('ABI ')
 
@@ -327,24 +334,114 @@ test('Phase A [F2] Boot menu button interrupts auto-boot while desktop chunk is 
   await expectPhaseAInterrupt(page, (active) => active.locator('[data-boot-trigger]').click())
 })
 
-test('POST frame still reveals after 120 ms under prefers-reduced-motion: reduce', async ({
+test('POST and its interrupt work before the entry module arrives', async ({ page }) => {
+  const entry = await holdAsset(page, '**/assets/index-*.js')
+  const lazyRequests = trackLazyRequests(page)
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await entry.requested
+    const frame = page.locator('#bootloader .boot-frame')
+    await expect(frame).toBeVisible()
+    await expect(frame).toContainText('FIRMWARE POST')
+    await page.keyboard.press('F2')
+    await expect(frame).toContainText('Loading firmware menu')
+  } finally {
+    entry.release()
+  }
+  await expect(desktopButton(page)).toBeFocused()
+  expect(lazyRequests).toEqual([])
+})
+
+test('the POST selection survives a late Desktop import without starting the OS', async ({
+  page,
+}) => {
+  const held = await holdAsset(page, '**' + PRESENTATION)
+  const boot = page.locator('#bootloader')
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await held.requested
+    await expect(desktopButton(page)).toHaveAttribute('data-selected', 'true')
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    await expect(boot).toContainText('Starting Desktop')
+    await page.keyboard.press('ArrowDown')
+    await expect(consoleButton(page)).toBeFocused()
+    await expect(boot).toHaveAttribute('data-boot-state', 'menu')
+    const response = page.waitForResponse('**' + PRESENTATION)
+    held.release()
+    await (await response).finished()
+    await diagnosticsButton(page).click()
+    await expect(copyReportButton(page)).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(diagnosticsButton(page)).toBeFocused()
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
+    expect(await page.evaluate(async () => (await navigator.locks.query()).held)).toEqual([])
+  } finally {
+    held.release()
+  }
+})
+
+test('automatic Console shows POST under reduced motion and never fetches the desktop presentation', async ({
   page,
 }) => {
   test.setTimeout(HANG_CAP)
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  const requests = trackAssetPaths(page)
   const held = await holdAsset(page, '**/assets/desktop-*.js')
   try {
     await navigate(page, '/?shell=console', { waitUntil: 'commit' })
     await held.requested
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
-    const visibility = await frame.evaluate((el) => getComputedStyle(el).visibility)
-    expect(visibility).toBe('visible')
+    await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
+    await expect(frame).toContainText('Starting /dev/console')
   } finally {
     held.release()
   }
   await ready(page)
   await expect(page.locator('#bootloader')).toBeHidden()
+  expect(requests.has(PRESENTATION)).toBe(false)
+})
+
+test('default boot shows real terminal startup and runs a command in the first Desktop shell', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  const wasm = await holdAsset(page, '**/ghostty-vt-*.wasm')
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await waitForAsset(page, wasm)
+    const progress = page.locator('#boot-progress[data-booting]')
+    await expect(progress).toBeVisible()
+    await expect(progress).toHaveText('Opening terminal…')
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
+    await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  } finally {
+    wasm.release()
+  }
+  await ready(page)
+  await expect(page.locator('main.waffle-desktop')).toBeVisible()
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+  await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a blocked workspace offers host recovery without presenting a sample desktop', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }))
+  await navigate(page, '/')
+  const failure = confirmBar(page, RecoveryBanner.Error)
+  await expect(failure.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect(page.locator('#bootloader')).toBeHidden()
+  await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
+  await expect(page.locator('main.waffle-desktop, .wos-win')).toHaveCount(0)
+  const state = await sessionState(page)
+  expect(state.phase).toBe(Phase.Failed)
+  expect(state.message).toBeTruthy()
+  await expect(failure).toContainText(state.message!)
 })
 
 async function triggerPanic(page: Page): Promise<void> {

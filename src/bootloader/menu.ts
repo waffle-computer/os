@@ -182,7 +182,7 @@ function buildBottomBar(doc: Document): HTMLElement {
   }
   const touchHint = doc.createElement('p')
   touchHint.className = 'boot-touch-hint'
-  touchHint.textContent = 'Tap a target above to boot.'
+  touchHint.textContent = 'Tap a target to select it.'
   bar.append(touchHint)
   return bar
 }
@@ -226,7 +226,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   const caption = doc.createElement('p')
   caption.className = 'boot-caption'
-  caption.textContent = 'Default mode is saved in local site storage.'
+  const instructions = 'Your choice becomes the default on this device.'
+  caption.textContent = instructions
 
   const status = doc.createElement('div')
   status.className = 'boot-status'
@@ -242,7 +243,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   const rootFrame = doc.createElement('div')
   rootFrame.className = 'boot-frame'
-  rootFrame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
+  const bottom = buildBottomBar(doc)
+  rootFrame.append(buildTopBar(doc, metaText), main, bottom)
 
   let view: BootViewValue = BootView.Root
   let diagnosticsView: DiagnosticsViewHandle | null = null
@@ -251,6 +253,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   let touchedSession: BootSession | null = null
   let effectiveDefault = defaultMode
   let selected = defaultTargetIndex(defaultMode)
+  let interrupt = options.interrupt
   let booting = false
   let loaderAbort: AbortController | null = null
   let releaseCleanup: (() => void) | null = null
@@ -302,13 +305,43 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     view = BootView.Root
     selected = focusIndex
     root.hidden = false
-    root.dataset[BootDataset.State] = BootState.Menu
+    root.dataset[BootDataset.State] = interrupt ? BootState.Post : BootState.Menu
     root.dataset[BootDataset.View] = BootView.Root
-    root.dataset[BootDataset.Visible] = '1'
     delete root.dataset[BootDataset.Busy]
     root.replaceChildren()
     root.append(rootFrame)
+    syncSelection(!interrupt)
+  }
+
+  function pause(): void {
+    if (!interrupt || signal.aborted) return
+    interrupt()
+    interrupt = undefined
+    root.dataset[BootDataset.State] = BootState.Menu
+    caption.textContent = instructions
+    pauseButton?.remove()
+  }
+
+  function choose(): void {
+    if (!interrupt || signal.aborted) return
+    pause()
     syncSelection(true)
+  }
+
+  const pauseButton =
+    interrupt &&
+    createActionButton(doc, {
+      hotkey: BootKey.Interrupt,
+      label: 'Boot menu',
+    })
+  if (pauseButton) {
+    pauseButton.dataset[BootDataset.Trigger] = ''
+    pauseButton.addEventListener('click', choose, { signal })
+    pauseButton.addEventListener('pointerdown', choose, { signal })
+    bottom.prepend(pauseButton)
+    const entry = rows[selected]!.entry
+    if (isBootTarget(entry)) caption.textContent = entry.startingText
+    list.addEventListener('pointerdown', pause, { signal })
   }
 
   function openDiagnostics(): void {
@@ -456,6 +489,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     if (booting || signal.aborted || view !== BootView.Root) return
     const target = rows[index]
     if (!target) return
+    pause()
     selected = index
     syncSelection(false)
     const { entry } = target
@@ -492,7 +526,9 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     row.item.button.addEventListener(
       'focus',
       () => {
-        if (booting || view !== BootView.Root || selected === index) return
+        if (booting || view !== BootView.Root) return
+        pause()
+        if (selected === index) return
         selected = index
         syncSelection(false)
       },
@@ -513,6 +549,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       return
     }
     if (booting || isModified(event)) return
+    if (interrupt && event.key === BootKey.Interrupt && !event.shiftKey) {
+      event.preventDefault()
+      choose()
+      return
+    }
+    if (event.target === pauseButton) return
     if (view === BootView.Diagnostics) {
       if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
       return
@@ -524,6 +566,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const action = resolveMenuKey(event.key, selected, rows.length)
     if (!action) return
     event.preventDefault()
+    pause()
     if (action.kind === MenuActionKind.Move) {
       selected = action.index
       syncSelection(true)

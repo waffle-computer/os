@@ -4,15 +4,7 @@ import type { ShellModeValue } from '../wm/core'
 
 export const BOOT_QUERY_PARAM = 'boot'
 export const BOOT_MENU_VALUE = 'menu'
-export const POST_REVEAL_MS = 120
 export const PROBE_TIMEOUT_MS = 2_000
-
-export const BootTrigger = {
-  Query: 'query',
-  Interrupt: 'interrupt',
-  Panic: 'panic',
-} as const
-export type BootTriggerValue = (typeof BootTrigger)[keyof typeof BootTrigger]
 
 export const BootState = {
   Post: 'post',
@@ -75,7 +67,7 @@ export type ProbeGroupValue = (typeof ProbeGroup)[keyof typeof ProbeGroup]
 export const BootDataset = {
   State: 'bootState',
   View: 'bootView',
-  Visible: 'bootVisible',
+  Trigger: 'bootTrigger',
   Interrupt: 'bootInterrupt',
   Selected: 'selected',
   Busy: 'bootBusy',
@@ -154,7 +146,8 @@ export interface BootMenuOptions {
   readonly root: HTMLElement
   readonly defaultMode: ShellModeValue
   readonly firmware: FirmwareInfo
-  readonly trigger: BootTriggerValue
+  /** While the default target loads, interaction takes ownership of the selection. */
+  readonly interrupt?: () => void
   readonly onBoot: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
   readonly onStaleLoad?: (detail: string) => void
   readonly loadSession?: (signal?: AbortSignal) => Promise<BootSession>

@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import {
   BootDataset,
   BootKey,
-  BootTrigger,
   BootView,
   ResetAction,
   type BootSession,
@@ -134,7 +133,6 @@ function mountMenuWithReset(
     root: root as unknown as HTMLElement,
     defaultMode: ShellMode.Desktop,
     firmware: TEST_FIRMWARE,
-    trigger: BootTrigger.Query,
     observeLoad,
     loadSession:
       options.loadSession ??
