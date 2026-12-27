@@ -6,5 +6,4 @@ import tailwind from '@tailwindcss/vite'
 export default defineConfig({
   root: 'desktop-preview',
   plugins: [waffle(), solid(), tailwind()],
-  build: { outDir: '../dist/desktop', emptyOutDir: true },
 })
