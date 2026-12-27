@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from 'bun:test'
+import { expect, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { Phase, type State } from '../../src/session/state'
 import { defaultParts } from '../../src/ui/defaults'
 import { createShellHost } from '../../src/ui/page-host'
@@ -19,6 +19,17 @@ await mock.module('../../src/terminal/terminal', () => ({
   openTerminal: openControlledFakeTerminal,
   prepareTerminal: prepareControlledFakeTerminal,
 }))
+
+test('replacing a test desktop restores the original host globals when the test ends', () => {
+  const keys = ['document', 'window', 'location', 'ResizeObserver']
+  const snapshot = () => keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key))
+  const original = snapshot()
+  const first = desktopPage()
+  const second = desktopPage()
+  expect(document).not.toBe(first.roots.main.ownerDocument)
+  expect(document).toBe(second.roots.main.ownerDocument)
+  onTestFinished(() => expect(snapshot()).toEqual(original))
+})
 
 function presentationFixture() {
   const { roots, slots } = desktopPage()

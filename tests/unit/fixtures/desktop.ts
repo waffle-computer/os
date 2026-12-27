@@ -10,6 +10,7 @@ import { SessionStart } from '../../../src/ui/session-start'
 import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
 import { ShellMode } from '../../../src/wm'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
+import { installPageGlobals } from './page-globals'
 import { encode } from './terminal-view'
 
 /** Use the page's real typing gates. Only the emulator and its renderer are absent. */
@@ -147,7 +148,7 @@ export function desktopPage() {
   }
   const location = new URL('https://example.test/')
   location.searchParams.set(SHELL_QUERY_PARAM, ShellMode.Console)
-  Object.assign(globalThis, { document: doc, window, ResizeObserver, location })
+  installPageGlobals({ document: doc, window, ResizeObserver, location })
   return {
     roots: {
       main: main as unknown as HTMLElement,

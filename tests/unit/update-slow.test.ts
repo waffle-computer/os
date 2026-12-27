@@ -5,17 +5,13 @@ import { AssetLoadError } from '../../src/terminal/asset'
 import { requiredLoad } from '../../src/update/load'
 import { CHECK_LIMIT_MS, DEADLINE_MS } from '../../src/update/verify'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
+import { installPageGlobals } from './fixtures/page-globals'
 
 const origin = 'https://os.example'
 const file = '/assets/ghostty-vt-ejKoQTsH.wasm'
-const original = {
-  document: globalThis.document,
-  window: globalThis.window,
-  location: globalThis.location,
-}
 
 beforeEach(() => {
-  Object.assign(globalThis, {
+  installPageGlobals({
     document: new EventTarget(),
     window: new EventTarget(),
     location: { origin },
@@ -26,7 +22,6 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.useRealTimers()
-  Object.assign(globalThis, original)
 })
 
 async function settle() {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { beforeEach, expect, spyOn, test } from 'bun:test'
 import { FIRST_FILES_ID, type EarlyFiles } from '../../src/early/contract'
 import {
   askForFirstFiles,
@@ -7,24 +7,13 @@ import {
   endSupportDownload,
 } from '../../src/early/downloads'
 import { fakeFetch } from './fixtures/built-page'
+import { installPageGlobals } from './fixtures/page-globals'
 
 const ORIGIN = 'https://os.example'
 const FILE = '/assets/bridge.wasm'
-const { document, localStorage, location, navigator, requestAnimationFrame, window } = globalThis
 
 beforeEach(() => {
-  Object.assign(globalThis, { location: new URL(ORIGIN) })
-})
-afterEach(() => {
-  Object.assign(globalThis, {
-    document,
-    localStorage,
-    location,
-    requestAnimationFrame,
-    window,
-    waffleEarly: undefined,
-  })
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator })
+  installPageGlobals({ location: new URL(ORIGIN), waffleEarly: undefined })
 })
 
 /** A page that has asked for `FILE` already. */
@@ -139,19 +128,16 @@ async function startPage({
     return link
   }
   const list = { textContent: JSON.stringify(FILES) }
-  Object.assign(globalThis, {
+  installPageGlobals({
     document: {
       createElement,
       getElementById: (id: string) => (id === FIRST_FILES_ID ? list : null),
       head: { append: (link: Link) => links.push(link) },
     },
     localStorage: { getItem: () => installed },
+    navigator: { platform, userAgent: '' },
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
     window: new EventTarget(),
-  })
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { platform, userAgent: '' },
   })
   const request = answerLater('').mockImplementation(
     fakeFetch(async (url) =>
