@@ -21,8 +21,6 @@ const movement: readonly KeymapEntry[] = [
 const dismissal: readonly KeymapEntry[] = [
   { keys: 'Tab', command: LauncherCommand.Dismiss, context },
   { keys: 'Shift+Tab', command: LauncherCommand.Dismiss, context },
-  // The main window manager handles Escape first. Other documents have no layer stack.
-  { keys: 'Escape', command: LauncherCommand.Dismiss, context },
 ]
 
 /** A custom launcher can also contain a search field or buttons the host hasn't bound. */
@@ -47,7 +45,7 @@ export function menuKeys(enabled: () => readonly HTMLButtonElement[]): KeyScopeO
   }
 }
 
-/** Bind a mounted menu for one opening. Its items can change as actions become available. */
+/** Bind the current menu for one opening. The layer stack decides what Escape dismisses. */
 export function bindMenuNavigation(
   keys: Pick<HostedKeys, 'scope'>,
   menu: HTMLElement,
