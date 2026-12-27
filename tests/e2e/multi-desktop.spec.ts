@@ -221,6 +221,14 @@ test('Moving a terminal keeps one running Bash before either desktop has pointer
   await expect(second.locator('script')).toHaveCount(0)
   await second.close()
   await expectTerminal(page)
+  // No WM command between recovery and the first click. The task must already own the new mount.
+  const task = page
+    .getByRole('navigation', { name: 'Taskbar' })
+    .getByRole('button', { name: 'Terminal', exact: true })
+  await task.click()
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeHidden()
+  await task.click()
+  await expectTerminal(page)
   await noSecondary(page)
   await checkInput(page, page, pid, 4)
   expect(await session.evaluate((original, live) => original === live, await current(page))).toBe(

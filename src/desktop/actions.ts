@@ -35,6 +35,7 @@ export class Workspaces {
   readonly frame: Accessor<WmFrame>
   readonly #wm: WorkspaceHost
   readonly #signal: AbortSignal
+  readonly #registrations = createSignal(undefined, { equals: false })
   #serial = 0
   constructor(
     wm: WorkspaceHost,
@@ -46,6 +47,9 @@ export class Workspaces {
     const [frame, set] = createSignal(wm.engine.frame.get())
     this.frame = frame
     wm.engine.frame.subscribe(set, signal)
+    wm.views.onMountChange((id) => {
+      if (wm.engine.get(id)?.output === outputId) this.#registrations[1](undefined)
+    }, signal)
   }
   get primary() {
     return this.outputId === MAIN_OUTPUT
@@ -101,6 +105,8 @@ export class Workspaces {
   }
   /** Keep a displayed action bound to the original registration through menu dismissal. */
   capture(id: string): WindowTarget {
+    // Refresh rendered tasks when a registration changes. Retained actions keep their original key.
+    this.#registrations[0]()
     const { engine, views } = this.#wm
     const mount = views.mountOf(id)
     const key = views.mountKey(id) ?? Symbol()

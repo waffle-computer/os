@@ -116,6 +116,7 @@ export class WmViews {
   #newTerminalAvailable = true
   readonly #terminalListeners = new Set<() => void>()
   readonly #shownListeners = new Set<(id: string) => void>()
+  readonly #mountListeners = new Set<(id: string) => void>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -158,6 +159,18 @@ export class WmViews {
     }
     this.#mounts.set(id, element)
     this.#registered.set(element, { key: Symbol() })
+    this.#mountChanged(id)
+  }
+
+  /** A recovery can exchange registrations without publishing another engine frame. */
+  onMountChange(listener: (id: string) => void, signal: AbortSignal): void {
+    signal.throwIfAborted()
+    this.#mountListeners.add(listener)
+    signal.addEventListener('abort', () => this.#mountListeners.delete(listener), { once: true })
+  }
+
+  #mountChanged(id: string) {
+    for (const notify of this.#mountListeners) notify(id)
   }
 
   /** One registration lifetime. A remapped client can reuse both its id and its element. */
@@ -288,6 +301,7 @@ export class WmViews {
         moving = undefined
         placed.promote()
         solved.commit()
+        this.#mountChanged(id)
         return true
       },
     }
@@ -328,6 +342,7 @@ export class WmViews {
     this.#mounts.delete(id)
     this.#registered.delete(element)
     for (const view of this.#views.values()) view.retireMount(id, element)
+    this.#mountChanged(id)
     return true
   }
 
