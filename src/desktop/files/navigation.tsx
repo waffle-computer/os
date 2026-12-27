@@ -1,0 +1,184 @@
+import { ToggleGroup } from '@kobalte/core/toggle-group'
+import {
+  ArrowDownWideNarrow,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Folder,
+  FolderCode,
+  FolderGit2,
+  House,
+  Image,
+  LayoutGrid,
+  List,
+  Search,
+  X,
+} from '@lucide/solid'
+import { createMemo, For, onSettled, Show } from 'solid-js'
+import { HOME_PATH } from '../../session/desktop-files'
+import { Sort, View } from './list'
+import type { FilesModel, FilesState } from './model'
+
+interface NavigationProps {
+  state: FilesState
+  model: FilesModel
+}
+
+function PlaceIcon(props: { path: string }) {
+  const size = 17
+  switch (props.path) {
+    case HOME_PATH:
+      return <House size={size} />
+    case '~/Projects':
+      return <FolderCode size={size} />
+    case '~/Documents':
+      return <FileText size={size} />
+    case '~/Downloads':
+      return <Download size={size} />
+    case '~/Pictures':
+      return <Image size={size} />
+    default:
+      return props.path.startsWith('~/Projects/') ? (
+        <FolderGit2 size={size} />
+      ) : (
+        <Folder size={size} />
+      )
+  }
+}
+
+export function Places(props: NavigationProps) {
+  return (
+    <nav class='wf-places' aria-label='Places'>
+      <small>Places</small>
+      <For each={props.state.places}>
+        {(path) => (
+          <button
+            title={path}
+            aria-current={props.state.path === path}
+            onClick={() => void props.model.open(path)}
+          >
+            <PlaceIcon path={path} />
+            <bdi>{path === HOME_PATH ? 'Home' : path.split('/').at(-1)}</bdi>
+          </button>
+        )}
+      </For>
+    </nav>
+  )
+}
+
+function Trail(props: NavigationProps) {
+  const paths = createMemo(() =>
+    props.state.path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/')),
+  )
+  return (
+    <nav class='wf-trail' aria-label='Current folder'>
+      <For each={paths()}>
+        {(path) => (
+          <>
+            <Show when={path !== HOME_PATH}>
+              <ChevronRight size={12} />
+            </Show>
+            <button
+              title={path}
+              aria-label={'Go to ' + path}
+              onClick={() => void props.model.open(path)}
+            >
+              {path === HOME_PATH ? <House size={15} /> : <bdi>{path.split('/').at(-1)}</bdi>}
+            </button>
+          </>
+        )}
+      </For>
+    </nav>
+  )
+}
+
+function focus(input: HTMLInputElement) {
+  onSettled(() => {
+    input.focus()
+  })
+}
+
+export function Toolbar(props: NavigationProps & { searching: boolean; toggle: () => void }) {
+  function changeView(value: string | null) {
+    if (value === View.List || value === View.Grid) props.model.setView(value)
+  }
+  function sort(value: string) {
+    const option = Object.values(Sort).find((item) => item === value)
+    if (option) props.model.setSort(option)
+  }
+  return (
+    <div class='wf-tools'>
+      <button
+        aria-label='Back'
+        title='Back'
+        disabled={!props.state.canBack}
+        onClick={() => void props.model.back()}
+      >
+        <ChevronLeft size={17} />
+      </button>
+      <button
+        aria-label='Forward'
+        title='Forward'
+        disabled={!props.state.canForward}
+        onClick={() => void props.model.forward()}
+      >
+        <ChevronRight size={17} />
+      </button>
+      <Show when={props.searching} fallback={<Trail model={props.model} state={props.state} />}>
+        <input
+          type='search'
+          aria-label='Filter this folder'
+          placeholder='Filter this folder'
+          ref={focus}
+          value={props.state.filter}
+          onInput={(event) => props.model.setFilter(event.currentTarget.value)}
+        />
+      </Show>
+      <Show
+        when={!props.state.preview}
+        fallback={
+          <button
+            aria-label='Close preview'
+            title='Close preview'
+            onClick={() => void props.model.closePreview()}
+          >
+            <X size={17} />
+          </button>
+        }
+      >
+        <button
+          aria-label='Search folder'
+          title='Search folder'
+          aria-pressed={props.searching}
+          onClick={props.toggle}
+        >
+          {props.searching ? <X size={17} /> : <Search size={16} />}
+        </button>
+        <label class='wf-sort' title={'Sort by ' + props.state.sort}>
+          <ArrowDownWideNarrow size={17} />
+          <select
+            aria-label='Sort by'
+            value={props.state.sort}
+            onChange={(event) => sort(event.currentTarget.value)}
+          >
+            <For each={Object.values(Sort)}>{(sort) => <option value={sort}>{sort}</option>}</For>
+          </select>
+        </label>
+        <ToggleGroup
+          aria-label='View'
+          class='wf-views'
+          value={props.state.view}
+          onChange={changeView}
+        >
+          <ToggleGroup.Item value={View.Grid} aria-label='Grid view' title='Grid view'>
+            <LayoutGrid size={16} />
+          </ToggleGroup.Item>
+          <ToggleGroup.Item value={View.List} aria-label='List view' title='List view'>
+            <List size={17} />
+          </ToggleGroup.Item>
+        </ToggleGroup>
+      </Show>
+    </div>
+  )
+}
