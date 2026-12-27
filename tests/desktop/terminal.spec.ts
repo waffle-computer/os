@@ -7,6 +7,8 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const terminalTask = (page: Page) =>
   page.getByRole('navigation', { name: 'Taskbar' }).getByRole('button', { name: 'Terminal' })
 
+test.afterEach(async ({ page }) => expect(await page.pageErrors()).toEqual([]))
+
 async function pitch(page: Page) {
   const canvas = page.locator('.fixture-terminal canvas')
   const height = await canvas.evaluate((el) => el.getBoundingClientRect().height)
@@ -47,6 +49,17 @@ test('the original mark, examples and live prompt share the terminal grid', asyn
   await expect(button(page, 'Restore')).toBeVisible()
   await expect(rows.first()).toContainText('❯ draft')
   await expect(screen(page)).not.toContainText('fastfetch')
+  await page.keyboard.insertText(' with enough words to wrap in a narrow window')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(rows.nth(1)).toContainText('window')
+  await page.keyboard.insertText('!')
+  await expect(current(page)).toContainText('window!')
+  await expect(rows.filter({ hasText: /waffle-os/ })).toHaveCount(1)
+  await page.keyboard.press('Control+c')
+  await expect(rows.first()).toHaveText('^C')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(rows.first()).toHaveText('^C')
+  await expect(current(page)).toHaveText(/waffle-os .*main ❯$/)
 })
 
 test('reflow preserves a draft and never replays a desktop action', async ({ page }) => {

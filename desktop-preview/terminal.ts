@@ -1,4 +1,4 @@
-import { readline, type ReadlineApi } from '@ghostty-webgpu/line-editor'
+import { readline, type ReadlineApi, type ReadResult } from '@ghostty-webgpu/line-editor'
 import { App, type ClientProps } from '../src/desktop/contracts'
 import { stroke } from '../src/terminal/keys'
 import type { TerminalStyles } from '../src/terminal/appearance'
@@ -10,6 +10,8 @@ const Decision = { Pass: 'pass', Claim: 'claim' } as const
 const Control = { Clear: 'KeyL', Previous: 'KeyP', Next: 'KeyN' } as const
 const Key = { Up: 'ArrowUp', Down: 'ArrowDown' } as const
 const Result = { End: 'end', Submit: 'submit' } as const
+type Entry = Exclude<ReadResult, { kind: typeof Result.End }>
+const secondaryPrompt = '> '
 
 function shortcuts(terminal: Terminal, clear: () => void) {
   terminal.connectInput((input) => {
@@ -30,14 +32,12 @@ function shortcuts(terminal: Terminal, clear: () => void) {
   })
 }
 
-async function read(editor: ReadlineApi, props: ClientProps, execute: (line: string) => void) {
+async function read(editor: ReadlineApi, props: ClientProps, append: (entry: Entry) => void) {
   for (;;) {
-    const result = await editor.read({ prompt })
+    const result = await editor.read({ prompt, secondaryPrompt })
     if (result.kind === Result.End) return props.close()
-    if (result.kind !== Result.Submit) continue
-    const line = result.text.trim()
-    if (line === Demo.Quit) return props.close()
-    execute(line)
+    if (result.kind === Result.Submit && result.text.trim() === Demo.Quit) return props.close()
+    append(result)
   }
 }
 
@@ -59,25 +59,36 @@ function presentExamples(
 ) {
   const { api: editor } = terminal.use(readline({ onError: report }))
   const actions = desktopActions(props)
-  const commands: string[] = [Demo.Information, Demo.List]
+  const entries: Entry[] = [Demo.Information, Demo.List].map((text) => ({
+    kind: Result.Submit,
+    text,
+  }))
   let columns = terminal.geometry().columns
   function clear() {
-    commands.length = 0
+    entries.length = 0
     terminal.clear()
   }
-  function record(line: string) {
-    const command = prompt + line
+  function record(entry: Entry) {
+    if (entry.kind !== Result.Submit) return '^C'
+    const line = entry.text.trim()
+    const command = prompt + entry.text.replaceAll('\n', '\n' + secondaryPrompt)
     if (!line || actions.has(line)) return command
     return command + '\n' + output(line, props, mark, columns)
   }
   function refresh() {
-    if (!commands.length) return
     terminal.clear()
-    editor.print(commands.map(record).join('\n'))
+    if (!entries.length) {
+      // With no output to print, use Readline's clear action to refit the draft alone.
+      terminal.key(stroke(Control.Clear, true))
+      return
+    }
+    editor.print(entries.map(record).join('\n'))
   }
-  function execute(line: string) {
+  function append(entry: Entry) {
+    entries.push(entry)
+    if (entry.kind !== Result.Submit) return
+    const line = entry.text.trim()
     if (line === Demo.Clear) return clear()
-    commands.push(line)
     const action = actions.get(line)
     if (action) return action()
     if (line) editor.print(output(line, props, mark, columns))
@@ -90,7 +101,7 @@ function presentExamples(
     refresh()
   })
   refresh()
-  void read(editor, props, execute).catch(report)
+  void read(editor, props, append).catch(report)
   return refresh
 }
 
