@@ -1,10 +1,10 @@
 import {
   BootDataset,
   BootKey,
+  BootView,
   DiagnosticsAction,
   ProbeStatus,
   errorText,
-  formatFirmwareMeta,
   type ClipboardLike,
   type DiagnosticProbe,
   type DiagnosticSection,
@@ -15,6 +15,7 @@ import {
 } from './contract'
 import { formatDiagnosticsReport } from './diagnostics'
 import { resolveClipboard } from '../clipboard'
+import { createBootFrame } from './frame'
 import {
   AlertTone,
   BadgeTone,
@@ -83,18 +84,6 @@ function buildProbeBadge(doc: Document, probe: DiagnosticProbe): HTMLSpanElement
   return badge
 }
 
-function buildTopBar(doc: Document, metaText: string): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-topbar'
-  const title = doc.createElement('span')
-  title.className = 'boot-title'
-  title.textContent = 'WAFFLE OS FIRMWARE // DIAGNOSTICS'
-  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
-  badge.classList.add('boot-meta-desktop')
-  bar.append(title, badge)
-  return bar
-}
-
 function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElement {
   const rows: readonly (readonly TableCellContent[])[] = section.probes.map((probe) => [
     probe.label,
@@ -156,38 +145,16 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
   }
   signal.addEventListener('abort', onParentAbort, { once: true })
 
-  const metaText = formatFirmwareMeta(firmware)
-  const mobileMeta = doc.createElement('div')
-  mobileMeta.className = 'boot-meta-mobile'
-  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
-
   const content = doc.createElement('div')
   content.className = 'boot-diag-content'
-
-  const status = doc.createElement('div')
-  status.className = 'boot-status boot-status-pinned'
-  status.setAttribute('aria-live', 'polite')
 
   const copyButton = buildActionControl(doc, DiagnosticsAction.Copy, 'C', 'COPY REPORT')
   const rerunButton = buildActionControl(doc, DiagnosticsAction.Rerun, 'R', 'RE-RUN')
   const backButton = buildActionControl(doc, DiagnosticsAction.Back, 'ESC', 'BACK')
   copyButton.disabled = true
 
-  const inner = doc.createElement('div')
-  inner.className = 'boot-main-inner'
-  inner.append(mobileMeta, content)
-
-  const main = doc.createElement('div')
-  main.className = 'boot-main'
-  main.append(inner)
-
-  const bottomBar = doc.createElement('div')
-  bottomBar.className = 'boot-bottombar'
+  const { frame, status, bottomBar } = createBootFrame(doc, firmware, BootView.Diagnostics, content)
   bottomBar.append(copyButton, rerunButton, backButton)
-
-  const frame = doc.createElement('div')
-  frame.className = 'boot-frame'
-  frame.append(buildTopBar(doc, metaText), main, status, bottomBar)
 
   function setStatus(text: string, tone: AlertToneValue = AlertTone.Ok): void {
     if (!text) {

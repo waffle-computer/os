@@ -121,6 +121,20 @@ test('renders Desktop, Console, Diagnostics, and Reset targets with injected fir
   handle.dispose()
 })
 
+test('menu feedback follows the caption and subview feedback stays above the footer', () => {
+  const { doc, root, status, handle } = mountFixture()
+  const caption = root.findFirst((el) => el.classList.contains('boot-caption'))!
+  expect(caption.nextElementSibling).toBe(status())
+  for (const key of [BootKey.Three, BootKey.Four]) {
+    pressKey(doc, key)
+    expect(status().classList.contains('boot-status-pinned')).toBe(true)
+    expect(status().nextElementSibling?.className).toBe('boot-bottombar')
+    pressKey(doc, BootKey.Escape)
+    expect(caption.nextElementSibling).toBe(status())
+  }
+  handle.dispose()
+})
+
 test('POST offers the actual default and F2 pauses without activating any target', () => {
   let stops = 0
   const { doc, root, rows, handle } = mountFixture({

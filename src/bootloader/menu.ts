@@ -8,7 +8,6 @@ import {
   BootView,
   bootFailure,
   errorText,
-  formatFirmwareMeta,
   type BootMenuHandle,
   type BootMenuOptions,
   type BootSession,
@@ -16,6 +15,7 @@ import {
 } from './contract'
 import { runDiagnostics as defaultRunDiagnostics } from './diagnostics'
 import { createDiagnosticsView, type DiagnosticsViewHandle } from './diagnostics-view'
+import { createBootFrame } from './frame'
 import { PostResetCloseError } from './reset'
 import { createResetView, type ResetViewHandle } from './reset-view'
 import {
@@ -161,21 +161,7 @@ function buildTargetRow(doc: Document, entry: TargetEntry): TargetRow {
   return { entry, item }
 }
 
-function buildTopBar(doc: Document, metaText: string): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-topbar'
-  const title = doc.createElement('span')
-  title.className = 'boot-title'
-  title.textContent = 'WAFFLE OS FIRMWARE'
-  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
-  badge.classList.add('boot-meta-desktop')
-  bar.append(title, badge)
-  return bar
-}
-
-function buildBottomBar(doc: Document): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-bottombar'
+function appendHints(doc: Document, bar: HTMLElement): void {
   for (const [hotkey, label] of HINTS) {
     const button = createActionButton(doc, { hotkey, label, interactive: false })
     button.classList.add('boot-hints')
@@ -185,7 +171,6 @@ function buildBottomBar(doc: Document): HTMLElement {
   touchHint.className = 'boot-touch-hint'
   touchHint.textContent = 'Tap a target to select it.'
   bar.append(touchHint)
-  return bar
 }
 
 function defaultTargetIndex(mode: ShellModeValue): number {
@@ -207,11 +192,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const { signal } = controller
   const failure = bootFailure(signal, onStaleLoad)
 
-  const metaText = formatFirmwareMeta(firmware)
-  const mobileMeta = doc.createElement('div')
-  mobileMeta.className = 'boot-meta-mobile'
-  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
-
   const list = doc.createElement('div')
   list.className = 'boot-list'
   list.setAttribute('role', 'group')
@@ -231,22 +211,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const instructions = 'Select a default boot target.'
   caption.textContent = instructions
 
-  const status = doc.createElement('div')
-  status.className = 'boot-status'
-  status.setAttribute('aria-live', 'polite')
-
-  const inner = doc.createElement('div')
-  inner.className = 'boot-main-inner'
-  inner.append(mobileMeta, targetCard.root, caption, status)
-
-  const main = doc.createElement('div')
-  main.className = 'boot-main'
-  main.append(inner)
-
-  const rootFrame = doc.createElement('div')
-  rootFrame.className = 'boot-frame'
-  const bottom = buildBottomBar(doc)
-  rootFrame.append(buildTopBar(doc, metaText), main, bottom)
+  const {
+    frame: rootFrame,
+    status,
+    bottomBar,
+  } = createBootFrame(doc, firmware, BootView.Root, targetCard.root, caption)
+  appendHints(doc, bottomBar)
 
   let view: BootViewValue = BootView.Root
   let diagnosticsView: DiagnosticsViewHandle | null = null
@@ -349,7 +319,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     pauseButton.dataset[BootDataset.Trigger] = ''
     pauseButton.addEventListener('click', choose, { signal })
     pauseButton.addEventListener('pointerdown', choose, { signal })
-    bottom.prepend(pauseButton)
+    bottomBar.prepend(pauseButton)
     const entry = rows[selected]!.entry
     if (isBootTarget(entry)) caption.textContent = entry.startingText
     list.addEventListener('pointerdown', pause, { signal })

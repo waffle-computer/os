@@ -2,11 +2,12 @@ import { ShellMode } from '../wm/contract'
 import {
   BootDataset,
   BootKey,
+  BootView,
   ResetAction,
-  formatFirmwareMeta,
   type FirmwareInfo,
   type ResetActionValue,
 } from './contract'
+import { createBootFrame } from './frame'
 import {
   ResetStage,
   createResetController,
@@ -16,12 +17,10 @@ import {
 } from './reset'
 import {
   AlertTone,
-  BadgeTone,
   ButtonTheme,
   CardMode,
   createActionButton,
   createAlertBanner,
-  createBadge,
   createBlockLoader,
   createButton,
   createButtonGroup,
@@ -46,18 +45,6 @@ export type ResetKeyActionValue = (typeof ResetKeyAction)[keyof typeof ResetKeyA
 export function resolveResetKey(key: string, allowBack: boolean): ResetKeyActionValue | null {
   if (key === BootKey.Escape && allowBack) return ResetKeyAction.Back
   return null
-}
-
-function buildTopBar(doc: Document, metaText: string): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-topbar'
-  const title = doc.createElement('span')
-  title.className = 'boot-title'
-  title.textContent = 'WAFFLE OS FIRMWARE // RESET WORKSPACE'
-  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
-  badge.classList.add('boot-meta-desktop')
-  bar.append(title, badge)
-  return bar
 }
 
 function buildResetButton(
@@ -132,33 +119,11 @@ function cardTitleFor(state: ResetViewState): string {
 /** Build and run the full-screen WOS Reset workspace sub-view. */
 export function createResetView(options: ResetViewOptions): ResetViewHandle {
   const { doc, firmware, signal, onBack } = options
-  const metaText = formatFirmwareMeta(firmware)
-
-  const mobileMeta = doc.createElement('div')
-  mobileMeta.className = 'boot-meta-mobile'
-  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
 
   const cardSlot = doc.createElement('div')
   cardSlot.className = 'boot-reset-slot'
 
-  const status = doc.createElement('div')
-  status.className = 'boot-status boot-status-pinned'
-  status.setAttribute('aria-live', 'polite')
-
-  const inner = doc.createElement('div')
-  inner.className = 'boot-main-inner'
-  inner.append(mobileMeta, cardSlot)
-
-  const main = doc.createElement('div')
-  main.className = 'boot-main'
-  main.append(inner)
-
-  const bottomBar = doc.createElement('div')
-  bottomBar.className = 'boot-bottombar'
-
-  const frame = doc.createElement('div')
-  frame.className = 'boot-frame'
-  frame.append(buildTopBar(doc, metaText), main, status, bottomBar)
+  const { frame, status, bottomBar } = createBootFrame(doc, firmware, BootView.Reset, cardSlot)
 
   let loaderAbort: AbortController | null = null
   let activeProgressLabel: HTMLSpanElement | null = null
