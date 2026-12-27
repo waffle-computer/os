@@ -50,7 +50,9 @@ export class Desktop {
       stage,
       {
         focus: (id, explicit) => {
-          if (explicit) this.clients?.focus(id)
+          const active = this.doc.activeElement
+          if (explicit || active === this.doc.body || surface.contains(active))
+            this.clients?.focus(id)
         },
         close: (id) => this.clients.close(id),
         overview: () => this.overview(),

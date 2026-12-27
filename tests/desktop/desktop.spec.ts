@@ -118,6 +118,7 @@ test('dragging snaps, and moving in overview preserves the same terminal input',
   await expect(terminal(page)).toHaveCount(0)
   await button(page, 'Desktop 2').click()
   await expect(terminal(page)).toHaveValue('unfinished line')
+  await expect(terminal(page)).toBeFocused()
 })
 
 test('change the theme, lock and unlock without running background commands', async ({ page }) => {
@@ -130,8 +131,9 @@ test('change the theme, lock and unlock without running background commands', as
   await page.keyboard.press('Tab')
   await page.keyboard.press('Alt+Shift+Space')
   await expect(page.locator('.lock-clock')).toBeVisible()
-  await page.locator('.lock-clock').click()
-  await button(page, 'Unlock').click()
+  await page.keyboard.press('Enter')
+  await expect(button(page, 'Unlock')).toBeVisible()
+  await page.keyboard.press('Enter')
   await expect(page.locator('.wos-win')).toHaveCount(2)
   await expect(button(page, 'Window layout')).toContainText('Floating')
   await page.reload()

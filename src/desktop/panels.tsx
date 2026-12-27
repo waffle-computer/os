@@ -35,8 +35,12 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
     area.focus({ preventScroll: true })
   }
   function press(e: KeyboardEvent) {
-    if (e.key === 'Tab' || e.repeat || e.isComposing) return
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    if (e.key === 'Tab' || e.isComposing) return
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+      // A focused button would otherwise turn a modified Space or Enter into a click.
+      if (e.key === 'Enter' || e.key === ' ') e.preventDefault()
+      return
+    }
     if (e.target instanceof HTMLButtonElement && e.key !== 'Escape') return
     e.preventDefault()
     if (e.key === 'Escape') {
