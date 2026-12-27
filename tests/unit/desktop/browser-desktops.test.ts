@@ -252,6 +252,30 @@ test('a replaced document is neither focused nor closed when its desktop is reti
   }
 })
 
+test('a held terminal move cannot transfer a new registration of the same element', async () => {
+  const { attach, desktops, primary, shutdown } = await setup()
+  try {
+    await attach()
+    const { wm } = primary
+    const id = wm.engine.focusedId!
+    const mount = wm.views.mountOf(id)!
+    openPanel(wm, Panel.System)
+    const held = desktops.links(id)[0]!.move!
+    expect(wm.views.unregisterMount(id, mount)).toBe(true)
+    wm.views.registerMount(id, mount)
+    expect(wm.views.refreshMount(id, mount)).toBe(true)
+    wm.closeLayer(Panel.System)
+    await held()
+    await nextMacrotask()
+    expect(wm.views.registered(id, mount)).toBe(MAIN_OUTPUT)
+    await desktops.links(id)[0]!.move!()
+    await nextMacrotask()
+    expect(wm.engine.get(id)?.output).toBe(SECOND)
+  } finally {
+    await shutdown()
+  }
+})
+
 test('the follower keeps its output across grant refreshes and loses it when grants end', async () => {
   const { h, request, shutdown, child, open } = await setup()
   try {
@@ -416,6 +440,39 @@ test('the system menu moves a mapped guest in both directions through the page c
     await shutdown()
   }
 })
+
+test.each([WindowKind.Terminal, WindowKind.Wayland])(
+  'drawing %s moves leaves a replaced document alone until activation',
+  async (kind) => {
+    const app = kind === WindowKind.Wayland ? await guestDesktop() : await setup()
+    const { desktops, primary, child, h } = app
+    try {
+      const side = await app.attach()
+      const { wm, spaces } = primary
+      const id = wm.engine.focusedId!
+      const mount = wm.views.mountOf(id)!
+      openPanel(wm, Panel.System)
+      const held = desktops.links(id)[0]!.move!
+      Object.assign(child, { document: new FakeDocument() })
+      spaces.run({ kind: Op.UpdateWindow, id, title: 'Renamed window' })
+      const { outputs } = h.context().wm
+      using source = spyOn(outputs.main, 'current')
+      using target = spyOn(outputs.get(SECOND)!, 'current')
+      expect(desktops.links(id)[0]?.name).toBe('Desktop 2')
+      expect(source).not.toHaveBeenCalled()
+      expect(target).not.toHaveBeenCalled()
+      expect(side.signal.aborted).toBe(false)
+      wm.closeLayer(Panel.System)
+      expect(held()).toBeUndefined()
+      expect(side.signal.aborted).toBe(true)
+      await nextMacrotask()
+      expect(wm.views.registered(id, mount)).toBe(MAIN_OUTPUT)
+      expect(child.closed).toBe(false)
+    } finally {
+      await app.shutdown()
+    }
+  },
+)
 
 test('the system menu cannot take a guest from an unfocused, locked or retired desktop', async () => {
   const { h, desktops, wm, attach, display, shutdown } = await guestDesktop()

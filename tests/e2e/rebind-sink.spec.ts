@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
-import { LayoutMode } from '../../src/wm'
+import type { ShellWm } from '../../src/ui'
+import { LayoutMode, ShellMode, WmCommandKind } from '../../src/wm'
 import { closeWaylandWindow, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   expectNoWaylandLeaks,
@@ -12,6 +13,7 @@ import {
 import { closeButton, openSystemMenu, systemButton, systemItem } from './desktop-controls'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { HARDWARE_GPU_TAG } from './gpu-mode'
+import { shellOptions } from './shell-options'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 
@@ -371,6 +373,57 @@ test('Wayland SHM window survives A -> B -> A and abrupt B.close() via DisplaySu
   await submit(page, './shm-rebind')
   await verifyCrossDesktopRoundTrip(page, desktop, SHM_RED, 0)
 
+  await closeWaylandWindow(page)
+  await expectNoWaylandLeaks(page, desktop)
+  expect(pageErrors).toEqual([])
+})
+
+test('Wayland Move keeps keyboard focus through a title change and transfers on Enter', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  // Drive a title-only frame while the guest has yielded its keyboard to the menu.
+  await shellOptions(
+    page,
+    '',
+    (presentation) => `{ presentation: {
+      ...${presentation},
+      mount(ctx) {
+        ctx.main.testWindows = ctx.wm
+        return ${presentation}.mount(ctx)
+      }
+    } }`,
+    ShellMode.Desktop,
+    1,
+  )
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
+  const { windowId, surfaceId } = await launchShmWindow(page, '/home/user/shm-menu')
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+  const second = await openSecondDesktop(page)
+  await page.bringToFront()
+  const menu = await openSystemMenu(page)
+  const move = systemItem(page, 'Move window to Desktop 2')
+  await systemItem(page, 'Show Desktop 2').focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(move).toBeFocused()
+  const held = await move.elementHandle()
+  const title = 'Renamed guest'
+  await page.locator('main.waffle-desktop').evaluate(
+    (main, update) => {
+      const { engine } = (main as HTMLElement & { testWindows: ShellWm }).testWindows
+      engine.run([update])
+      engine.frame.flush()
+    },
+    { kind: WmCommandKind.UpdateWindow, id: windowId, title } as const,
+  )
+  await expect(windowFrame(page, windowId).locator('.window-title')).toHaveText(title)
+  expect(await move.evaluate((node, original) => node === original, held)).toBe(true)
+  await expect(move).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  await expectWaylandColor(second, windowId, surfaceId, SHM_RED, page)
+  await second.close()
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
   await closeWaylandWindow(page)
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])

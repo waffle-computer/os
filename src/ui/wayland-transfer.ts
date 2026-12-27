@@ -56,9 +56,9 @@ export class WaylandTransfers implements OutputRetirementParticipant {
     const mount = views.mountOf(id)
     const key = views.mountKey(id)
     if (!compositor || !mount || !key || source === target) return
-    const current = () => {
-      // Either document read can synchronously retire an output.
-      if (!source.current() || !target.current() || !active()) return false
+    const eligible = () => {
+      if (!active() || source.lifetime.aborted || target.lifetime.aborted) return false
+      if (!source.stage.isConnected || !target.stage.isConnected) return false
       if (outputs.get(source.id) !== source || outputs.get(target.id) !== target) return false
       return (
         engine.frame.get().outputs.get(target.id)?.presentation === Presentation.Windows &&
@@ -71,9 +71,11 @@ export class WaylandTransfers implements OutputRetirementParticipant {
         compositor.canMoveWindow(id, mount)
       )
     }
-    if (!current()) return
-    return () => {
-      if (!current() || engine.layers.length || engine.focusedId !== id) return
+    if (!eligible()) return
+    const move = () => {
+      // Reading either document can retire an output. Recheck the choice after both reads.
+      if (!source.current() || !target.current() || !eligible()) return
+      if (engine.layers.length || engine.focusedId !== id) return
       if (
         !views.canExecuteCommand(mount.ownerDocument) ||
         !views.canExecuteCommand(target.stage.ownerDocument)
@@ -81,6 +83,7 @@ export class WaylandTransfers implements OutputRetirementParticipant {
         return
       return this.move(id, target.id)
     }
+    return { moveKey: key, move }
   }
 
   /** Moves a live Wayland window to `outputId`, rebinding its surface canvases cleanly. */

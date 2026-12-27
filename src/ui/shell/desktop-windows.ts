@@ -16,7 +16,7 @@ const OPEN_FAILED = 'desktop-open-failed'
 /** One set of actions for the precise source mount and the desktops visible when drawn. */
 export class DesktopChoices {
   hint = ''
-  #mount?: HTMLElement
+  #registration?: symbol
   #outputs: readonly DesktopOutput[] = []
   #items?: DesktopDestination[]
 
@@ -58,26 +58,28 @@ export class DesktopChoices {
   current(id: string | undefined) {
     const { wm, terminals } = this.ctx
     const mount = id && wm.views.mountOf(id)
+    const registration = id && wm.views.mountKey(id)
     if (
       !id ||
       !mount ||
+      !registration ||
       wm.engine.get(id)?.output !== this.output.id ||
       this.desktop.lifetime.aborted ||
       !terminals.transfers.available(id, mount)
     ) {
-      this.#mount = undefined
+      this.#registration = undefined
       this.#items = undefined
       this.#outputs = []
       return
     }
     const others = this.#others()
     if (
-      this.#mount === mount &&
+      this.#registration === registration &&
       others.length === this.#outputs.length &&
       others.every((output, index) => this.#outputs[index] === output)
     )
       return this.#items
-    this.#mount = mount
+    this.#registration = registration
     this.#outputs = others
     this.#items = others.map((target) => {
       const item: DesktopDestination = {
@@ -88,7 +90,7 @@ export class DesktopChoices {
             !this.ctx.active() ||
             wm.engine.focusedId === null ||
             this.desktop.lifetime.aborted ||
-            this.#mount !== mount ||
+            wm.views.mountKey(id) !== registration ||
             !this.#items?.includes(item)
           )
             return

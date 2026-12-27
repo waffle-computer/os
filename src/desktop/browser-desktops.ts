@@ -11,6 +11,7 @@ interface DesktopLink {
   readonly name: string
   focus(): void
   readonly moveLabel?: string
+  readonly moveKey?: symbol
   move?: () => void | Promise<boolean>
 }
 
@@ -77,8 +78,8 @@ export function browserDesktops(
     if (moveTerminal) return { ...link, move: moveTerminal, moveLabel: 'Move terminal to ' + name }
     if (!front || front !== focused || wm.engine.get(front)?.kind !== WindowKind.Wayland)
       return link
-    const move = ctx.waylandTransfers.choice(front, source, target, local)
-    return move ? { ...link, move, moveLabel: 'Move window to ' + name } : link
+    const choice = ctx.waylandTransfers.choice(front, source, target, local)
+    return choice ? { ...link, ...choice, moveLabel: 'Move window to ' + name } : link
   }
 
   function navigation(

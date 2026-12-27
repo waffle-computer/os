@@ -33,26 +33,32 @@ export function DesktopActions(props: { desktop: Desktop }) {
         </button>
       </Show>
       <For each={links()} keyed={(link) => link.id}>
-        {(link) => (
-          <>
-            <button
-              role='menuitem'
-              tabindex={MENU_ITEM_TAB_INDEX}
-              onClick={() => run(link().focus)}
-            >
-              <Monitor size={16} />
-              Show {link().name}
-            </button>
-            <Show when={link().move} keyed>
-              {(move) => (
-                <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => run(move)}>
-                  <SendHorizontal size={16} />
-                  {link().moveLabel}
-                </button>
-              )}
-            </Show>
-          </>
-        )}
+        {(link) => {
+          // Terminal actions are stable. Guest actions capture the registration on each frame.
+          const choice = createMemo(link, {
+            equals: (a, b) => (a.moveKey ?? a.move) === (b.moveKey ?? b.move),
+          })
+          return (
+            <>
+              <button
+                role='menuitem'
+                tabindex={MENU_ITEM_TAB_INDEX}
+                onClick={() => run(link().focus)}
+              >
+                <Monitor size={16} />
+                Show {link().name}
+              </button>
+              <Show when={choice().move} keyed>
+                {(move) => (
+                  <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => run(move)}>
+                    <SendHorizontal size={16} />
+                    {link().moveLabel}
+                  </button>
+                )}
+              </Show>
+            </>
+          )
+        }}
       </For>
     </Show>
   )
