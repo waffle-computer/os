@@ -11,7 +11,7 @@ type Harness = ReturnType<typeof fixture>
 
 const OPFS_VFS = 'waffle-vfs-opfs'
 const CLEARED = "The browser's data for this site was cleared."
-const GONE = 'OPFS volume waffle-disks-1/waffle-os was removed'
+const GONE = `OPFS volume ${WORKSPACE}.abc was removed`
 const RELOAD_ADVICE = 'Reload the page to open the workspace again.'
 
 /** What the runtime's presence ends with in a page from before a clear. */
@@ -21,7 +21,7 @@ const broken = () =>
     detail: {
       name: 'InvalidStateError',
       message: 'the state had changed',
-      file: 'waffle-disks',
+      file: WORKSPACE,
     },
   })
 

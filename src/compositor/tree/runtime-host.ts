@@ -216,7 +216,7 @@ export class RuntimeCompositorHost {
 
     const createWorker =
       options.createWorker ??
-      (() => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' }))
+      (() => new Worker(new URL('../compositor-worker.ts', import.meta.url), { type: 'module' }))
     try {
       this.#worker = createWorker()
     } catch (error) {

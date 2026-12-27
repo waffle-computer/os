@@ -15,7 +15,7 @@ import { confirmBar, test } from './workspace'
 
 const RUNTIME_HOST_CHUNK = /\/assets\/runtime-host-[\w-]{8}\.js$/
 const STATIONARY_CHUNK = /\/assets\/host-crossing-[\w-]{8}\.js$/
-const COMPOSITOR_WORKER_CHUNK = /\/assets\/worker-[\w-]{8}\.js$/
+const COMPOSITOR_WORKER_CHUNK = /\/assets\/compositor-worker-[\w-]{8}\.js$/
 
 function trackRequests(page: Page) {
   const urls: string[] = []

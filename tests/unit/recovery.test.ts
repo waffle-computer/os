@@ -76,7 +76,7 @@ function run(action: BannerAction | undefined): void {
 describe('Recovery', () => {
   test('a startup wait on the previous owner shows in the bar until the wait ends', () => {
     const { bar, status, recovery } = setup()
-    const message = 'Waiting for a closing tab or worker to release waffle-disks/waffle-os/meta.'
+    const message = 'Waiting for a closing tab or worker to release waffle-os-home.abc.'
     recovery.booting({ wait: Wait.StorageHandoff, message })
     const banner = only(bar)
     expect(banner).toMatchObject({ id: RecoveryBanner.Waiting, title: message, actions: [] })

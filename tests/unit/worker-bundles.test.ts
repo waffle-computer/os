@@ -12,6 +12,7 @@ const BARE_EXPORT_PATTERN = /^export\s*(?:\{|\*)/m
 const DISPLAY_WORKER_PREFIX = 'service-worker-'
 
 const EXPECTED_WORKER_PREFIXES = [
+  'compositor-worker-',
   'disk-worker-',
   DISPLAY_WORKER_PREFIX,
   'runner-',
