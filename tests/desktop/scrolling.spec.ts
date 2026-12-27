@@ -1,10 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
+import { typeLikeAMac } from '../mac-keyboard'
 
 const strip = (page: Page) => page.locator('.wos-wm-scrolling')
 const focused = (page: Page) => page.locator('.wos-win.is-focused')
 const offset = (page: Page) => strip(page).evaluate((el) => el.scrollLeft)
 
 async function openStrip(page: Page) {
+  await typeLikeAMac(page.context())
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: 'Terminal input' })).toBeVisible()
   const bar = page.getByRole('navigation', { name: 'Taskbar' })
