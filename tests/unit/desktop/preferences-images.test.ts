@@ -110,3 +110,42 @@ test('superseded image decoding neither writes the file nor leaks its object URL
   expect(await options.images.read()).toBeUndefined()
   settings.dispose()
 })
+
+test('denied image storage leaves the previous image and saved preference intact', async () => {
+  const options = fixture()
+  const settings = new Settings(options)
+  await settings.addWallpaper(photo())
+  const previous = settings.snapshot()
+  const saved = options.storage.getItem()
+  options.images.write = () => Promise.reject(new Error('Quota exceeded'))
+  await expect(settings.addWallpaper(photo())).rejects.toThrow('Quota exceeded')
+  expect(settings.snapshot()).toBe(previous)
+  expect(resolveObjectURL(previous.wall.url)).toBeDefined()
+  expect(options.storage.getItem()).toBe(saved)
+  settings.dispose()
+})
+
+test('a newer upload stays selected after a slow write finishes', async () => {
+  const options = fixture()
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const first = photo()
+  const second = photo()
+  const write = options.images.write
+  options.images.write = async (blob) => {
+    if (blob === first) {
+      started.resolve()
+      await gate.promise
+    }
+    await write(blob)
+  }
+  const settings = new Settings(options)
+  const pending = settings.addWallpaper(first)
+  await started.promise
+  const newer = settings.addWallpaper(second)
+  gate.resolve()
+  await Promise.all([pending, newer])
+  expect(await options.images.read()).toBe(second)
+  expect(settings.snapshot().wall).toBe(settings.snapshot().custom!)
+  settings.dispose()
+})

@@ -25,7 +25,7 @@ type Listener = (prefs: Preferences) => void
 export class Settings {
   readonly #storage?: StoragePort
   readonly #images: ImageStore
-  readonly #load: LoadImage
+  readonly #load?: LoadImage
   readonly #lifetime = new AbortController()
   readonly #listeners = new Set<Listener>()
   readonly #bindings = new Set<() => void>()
@@ -35,15 +35,15 @@ export class Settings {
   #writing = Promise.resolve()
   readonly ready: Promise<void>
 
-  constructor({ storage, images = localImage, load = decode }: Options = {}) {
+  constructor({ storage, images = localImage, load }: Options = {}) {
     this.#storage = storage
     this.#images = images
-    this.#load = load
+    this.#load = load ?? (typeof Image === 'undefined' ? undefined : decode)
     const { current, selectedCustom } = restore(storage)
     this.#current = current
     this.#restoreSelected = selectedCustom
     this.ready = this.#restoreImage()
-    if (typeof Image !== 'undefined') void this.#start(current)
+    if (this.#load && typeof Image !== 'undefined') void this.#start(current, this.#load)
   }
 
   snapshot(): Preferences {
@@ -94,15 +94,10 @@ export class Settings {
   async addWallpaper(file: File): Promise<void> {
     const wall = customImage(file)
     try {
-      await this.#select(this.#current.theme, wall, wall)
+      await this.#select(this.#current.theme, wall, file)
     } finally {
       if (wall !== this.#current.custom) URL.revokeObjectURL(wall.url)
     }
-    if (wall !== this.#current.custom) return
-    // Serialize accepted writes so a slow write cannot replace a newer image.
-    const write = this.#writing.then(() => this.#images.write(file))
-    this.#writing = write.catch(() => {})
-    await write
   }
 
   dispose(): void {
@@ -114,21 +109,33 @@ export class Settings {
     if (this.#current.custom) URL.revokeObjectURL(this.#current.custom.url)
   }
 
-  async #select(theme: Theme, wall: Wallpaper, custom?: Wallpaper) {
+  #saveImage(file: File, signal: AbortSignal) {
+    // A slow write must finish before a newer image can replace it.
+    const write = this.#writing.then(() => {
+      signal.throwIfAborted()
+      return this.#images.write(file)
+    })
+    this.#writing = write.catch(() => {})
+    return write
+  }
+
+  async #select(theme: Theme, wall: Wallpaper, file?: File) {
     this.#lifetime.signal.throwIfAborted()
     this.#choice.abort()
     this.#choice = new AbortController()
     const { signal } = this.#choice
     try {
-      if (wall !== this.#current.wall) await this.#load(wall.url, signal)
+      if (file && !this.#load) throw new Error('An image decoder is required')
+      if (wall !== this.#current.wall) await this.#load?.(wall.url, signal)
+      if (file && !signal.aborted) await this.#saveImage(file, signal)
     } catch (error) {
       if (!signal.aborted) throw error
     }
     if (signal.aborted) return
     this.#restoreSelected = false
     const previous = this.#current.custom
-    this.#commit({ theme, wall, custom: custom ?? previous })
-    if (custom && previous) URL.revokeObjectURL(previous.url)
+    this.#commit({ theme, wall, custom: file ? wall : previous })
+    if (file && previous) URL.revokeObjectURL(previous.url)
   }
 
   async #restoreImage() {
@@ -136,7 +143,7 @@ export class Settings {
     let wall: Wallpaper | undefined
     try {
       const blob = await this.#images.read()
-      if (!blob || signal.aborted || this.#current.custom) {
+      if (!blob || !this.#load || signal.aborted || this.#current.custom) {
         this.#restoreSelected = false
         return
       }
@@ -153,10 +160,10 @@ export class Settings {
     this.#commit({ wall: active, custom: wall })
   }
 
-  async #start({ theme, wall }: Preferences) {
+  async #start({ theme, wall }: Preferences, load: LoadImage) {
     const { signal } = this.#lifetime
     try {
-      await this.#load(wall.url, signal)
+      await load(wall.url, signal)
     } catch {
       if (wall === this.#current.wall) this.#commit({ wall: theme.wallpapers[0] })
     }

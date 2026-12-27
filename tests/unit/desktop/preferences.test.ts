@@ -154,3 +154,10 @@ test('closing the desktop cancels pending work and any writes after disposal', a
   expect(storage.getItem()).toBeNull()
   expect(settings.snapshot().theme).toBe(tokyo)
 })
+
+test('a headless consumer can switch built-ins without a browser image decoder', async () => {
+  const settings = new Settings({ storage: saved() })
+  await settings.chooseTheme(forest!)
+  expect(settings.snapshot().wall).toBe(forest!.wallpapers[0])
+  settings.dispose()
+})
