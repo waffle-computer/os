@@ -142,6 +142,47 @@ async function checkInput(main: Page, owner: Page, pid: string, count: number) {
   )
 }
 
+test('only user activation opens a desktop, and the host lock covers its terminal', async ({
+  page,
+}) => {
+  const pid = await startShell(page)
+  const before = page.context().pages().length
+  const menu = await openLauncher(page)
+  await item(page, 'Open desktop').dispatchEvent('click')
+  await expect(menu).toBeHidden()
+  expect(page.context().pages()).toHaveLength(before)
+
+  const second = await secondDesktop(page)
+  await move(page, Desktop.Second)
+  await expectTerminal(second, page)
+  await openLauncher(second)
+  await expect(item(second, 'Open desktop')).toHaveCount(0)
+  await item(second, 'Command bar').click()
+  const search = second.getByRole('combobox', { name: 'Search commands' })
+  await expect(search).toBeFocused()
+  await second.keyboard.press('Escape')
+  await expect(search).toBeHidden()
+  await expectTerminal(second)
+
+  await openLauncher(page)
+  await item(page, 'Lock screen').click()
+  const lock = page.getByRole('dialog', { name: 'Locked' })
+  await expect(lock).toBeVisible()
+  await expect(second.locator('main')).toHaveJSProperty('inert', true)
+  await expect(mounts(second)).toBeHidden()
+  await second.bringToFront()
+  await second.keyboard.press('Alt+Shift+Enter')
+  await second.keyboard.type('stray')
+  await page.bringToFront()
+  await lock.locator('.lock-clock').click()
+  await lock.getByRole('button', { name: 'Unlock' }).click()
+  await expect(second.locator('main')).toHaveJSProperty('inert', false)
+  await expectTerminal(second, page)
+  await checkInput(page, second, pid, 1)
+  await second.close()
+  await expectTerminal(page)
+})
+
 test('Moving a terminal keeps one running Bash before either desktop has pointer coordinates', async ({
   page,
 }) => {

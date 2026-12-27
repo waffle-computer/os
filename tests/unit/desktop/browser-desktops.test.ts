@@ -41,7 +41,7 @@ async function setup() {
   stubDesktopWindowApis(parent)
   const { child, doc, focus } = popup(parent)
   const activation = { isActive: true }
-  const open = mock(() => child)
+  const open = mock((): typeof child | null => child)
   Object.assign(parent.defaultView, {
     requestAnimationFrame,
     open,
@@ -58,7 +58,12 @@ async function setup() {
       async prepare() {},
     }
   })
-  await h.start()
+  try {
+    await h.start()
+  } catch (error) {
+    await shutdown()
+    throw error
+  }
   const primary = h.views[0]!
   const desktops = primary.services.desktops!
   const request = () => desktops.open!(trusted)
@@ -84,6 +89,17 @@ test('browser desktops need an active gesture and a current windowed presentatio
     activation.isActive = false
     request()
     activation.isActive = true
+    primary.wm.openLayer({
+      id: Panel.Lock,
+      kind: LayerKind.Launcher,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: false,
+      dismissOnOutside: false,
+    })
+    request()
+    primary.wm.closeLayer(Panel.Lock)
     const viewport = { ...primary.spaces.current().viewport, width: 390, coarsePointer: true }
     primary.spaces.run({ kind: Op.SetViewport, output: MAIN_OUTPUT, viewport })
     request()
@@ -177,6 +193,75 @@ test('the menu can offer a move while holding focus, then the live mount returns
     expect(focus).toHaveBeenCalledTimes(2)
     expect(wm.views.mountOf(id)?.ownerDocument).toBe(h.page.roots.main.ownerDocument)
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('a blocked desktop retries through the host banner and its old action expires', async () => {
+  const { h, open, request, shutdown, child } = await setup()
+  try {
+    open.mockReturnValueOnce(null)
+    request()
+    await nextMacrotask()
+    const retry = h.page.button()!
+    expect(retry.textContent).toBe('Retry')
+    expect(h.views).toHaveLength(1)
+    retry.click()
+    await nextMacrotask()
+    expect(h.views).toHaveLength(2)
+    expect(h.page.button()).toBeUndefined()
+    h.view.dispose()
+    expect(child.closed).toBe(true)
+    retry.click()
+    expect(open).toHaveBeenCalledTimes(2)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('a replaced document is neither focused nor closed when its desktop is retired', async () => {
+  const { h, attach, desktops, primary, focus, child, shutdown } = await setup()
+  try {
+    const side = await attach()
+    const id = primary.wm.engine.focusedId!
+    const link = desktops.links(id)[0]!
+    Object.assign(child, { document: new FakeDocument() })
+    link.focus()
+    link.move!()
+    expect(side.signal.aborted).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    await nextMacrotask()
+    expect(primary.spaces.current().windowIds).toEqual([id])
+    expect(primary.wm.engine.frame.get().outputs.size).toBe(1)
+    h.view.dispose()
+    expect(child.closed).toBe(false)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('the follower keeps its output across grant refreshes and loses it when grants end', async () => {
+  const { h, request, shutdown, child, open } = await setup()
+  try {
+    h.mode().following({ extras: [] })
+    request()
+    expect(open).not.toHaveBeenCalled()
+    const follower = h.views[1]!
+    follower.services.desktops!.open!(trusted)
+    await nextMacrotask()
+    const side = h.views[2]!
+    expect(side.services.canOpenTerminal()).toBe(false)
+    side.services.newTerminal()
+    expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
+    h.mode().following({ extras: [] })
+    expect(side.signal.aborted).toBe(false)
+    expect(h.views).toHaveLength(3)
+    h.mode().following(undefined)
+    expect(side.signal.aborted).toBe(true)
+    expect(child.closed).toBe(true)
+    await nextMacrotask()
+    expect(side.wm.engine.frame.get().outputs.size).toBe(1)
   } finally {
     await shutdown()
   }
