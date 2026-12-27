@@ -53,3 +53,11 @@ Add `--bootstrap-inventory "$work/first.sha256"` to the update command once. A s
 `preview.json` sits beside the bundled server, outside the served `dist` directory. It records the build ID and two lists of paths, sizes and SHA-256 hashes. The current list and the original HTML determine the ID. A separate digest records the demo manifest, or null if there were no demos. This lets staging detect a missing demo directory without rotating the two builds when only the demos change. The other list contains only retained files. A shared URL must have identical bytes across builds. Staging regenerates all gzip and Brotli sidecars.
 
 The `waffle-build` meta element carries the ID. Both `/` and `/index.html` revalidate with an ETag for the build and encoding. A missing asset at a canonical URL returns 404 with `Cache-Control: no-store` and `X-Waffle-Build`. An unstaged site has no build marker.
+
+## Desktop without booting
+
+Run `bun run desktop:dev` to try the [desktop shell](architecture/desktop.md) on its own. For the production bundle, run `bun run desktop:build` and then `bun run desktop:serve`. The server serves `dist/desktop` with the cross-origin isolation headers Waffle needs. Run `bun run desktop:e2e` after building to exercise it in Chromium and WebKit, including touch.
+
+The preview opens one terminal. Use Command+P on Mac or Alt+Shift+K on Linux and Windows to find apps, settings, themes, files and window actions. Shift-click Terminal to open another window. Drag a title bar to an edge or corner to snap it. In the workspace overview, drag a window name between desktops or drag a desktop heading to reorder it. On phones, the button at the right of the taskbar opens the app cards.
+
+Files reads and writes a Waffle filesystem in memory. Reloading resets its contents. The terminal accepts a few examples listed by `help`, and the editor shows a sample file. Neither starts a process. Settings saves preferences in this browser. Lock hides the desktop and blocks input until you unlock it. It does not protect files.
