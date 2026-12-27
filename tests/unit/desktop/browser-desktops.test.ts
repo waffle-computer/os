@@ -1,6 +1,12 @@
 import { expect, mock, test } from 'bun:test'
 import { Panel } from '../../../src/desktop/contracts'
-import { LayerKind, LayoutMode, MAIN_OUTPUT, WmCommandKind as Op } from '../../../src/wm'
+import {
+  LayerKind,
+  LayoutMode,
+  MAIN_OUTPUT,
+  WmCommandKind as Op,
+  WmShortcut,
+} from '../../../src/wm'
 import { openFakeTerminal, setFakeTerminalOpener } from '../fixtures/desktop'
 import { nextMacrotask, stubDesktopWindowApis } from '../ui/desktop-test-helpers'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
@@ -262,6 +268,74 @@ test('the follower keeps its output across grant refreshes and loses it when gra
     expect(child.closed).toBe(true)
     await nextMacrotask()
     expect(side.wm.engine.frame.get().outputs.size).toBe(1)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('each desktop keeps its own full screen exit and takes focus before toggling it', async () => {
+  const { h, attach, primary, doc, shutdown } = await setup()
+  try {
+    const { wm, spaces } = primary
+    const main = h.page.roots.main.ownerDocument
+    const id = wm.engine.focusedId!
+    expect(wm.views.executeCommand(main, WmShortcut.ToggleFullscreen, id)).toBe(true)
+    const side = await attach()
+    side.services.newTerminal()
+    await Promise.all(side.pending)
+    const other = wm.engine.focusedId!
+    expect(other).not.toBe(id)
+    expect(side.spaces.fullScreenTarget()).toBeUndefined()
+    const secondary = doc as unknown as Document
+    expect(wm.views.executeCommand(secondary, WmShortcut.ToggleFullscreen, other)).toBe(true)
+    wm.engine.frame.flush()
+    const target = spaces.fullScreenTarget()!
+    expect(target.id).toBe(id)
+    expect(side.spaces.fullScreenTarget()?.id).toBe(other)
+    expect(spaces.exitFullScreen(secondary, target)).toBe(false)
+    wm.views.setExclusiveInput(h.page.roots.main)
+    expect(spaces.exitFullScreen(main, target)).toBe(false)
+    expect(wm.engine.focusedId).toBe(other)
+    wm.views.setExclusiveInput(null)
+    expect(spaces.exitFullScreen(main, target)).toBe(true)
+    wm.engine.frame.flush()
+    expect(wm.engine.focusedId).toBe(id)
+    expect(spaces.fullScreenTarget()).toBeUndefined()
+    expect(side.spaces.fullScreenTarget()?.id).toBe(other)
+    expect(spaces.exitFullScreen(main, target)).toBe(false)
+    expect(side.spaces.exitFullScreen(secondary, side.spaces.fullScreenTarget()!)).toBe(true)
+    expect(wm.engine.focusedId).toBe(other)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('a remount during focus cannot turn an old full screen exit into a toggle', async () => {
+  const { h, attach, primary, shutdown } = await setup()
+  try {
+    const { wm, spaces } = primary
+    const main = h.page.roots.main.ownerDocument
+    const id = wm.engine.focusedId!
+    expect(wm.views.executeCommand(main, WmShortcut.ToggleFullscreen, id)).toBe(true)
+    const side = await attach()
+    side.services.newTerminal()
+    await Promise.all(side.pending)
+    const target = spaces.fullScreenTarget()!
+    const mount = wm.views.mountOf(id)!
+    const owner = new AbortController()
+    wm.engine.frame.subscribe((frame) => {
+      if (frame.focusedId !== id) return
+      owner.abort()
+      expect(wm.views.unregisterMount(id, mount)).toBe(true)
+      wm.views.registerMount(id, mount)
+      expect(wm.views.refreshMount(id, mount)).toBe(true)
+    }, owner.signal)
+    expect(spaces.exitFullScreen(main, target)).toBe(false)
+    expect(owner.signal.aborted).toBe(true)
+    expect(target.current()).toBe(false)
+    expect(spaces.fullScreenTarget()?.current()).toBe(true)
+    expect(spaces.exitFullScreen(main, spaces.fullScreenTarget()!)).toBe(true)
+    expect(spaces.currentFrame().windows.get(id)?.fullscreen).toBe(false)
   } finally {
     await shutdown()
   }

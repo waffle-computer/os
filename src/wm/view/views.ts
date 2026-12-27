@@ -129,12 +129,17 @@ export class WmViews {
     return sensors?.signal.aborted ? undefined : sensors?.router.keys
   }
 
+  /** Check before taking focus for a command. Dispatch checks again after any focus effects. */
+  canExecuteCommand(doc: Document): boolean {
+    if (this.#exclusive.active || !this.#options.engine.canRunImmediately) return false
+    const sensors = this.#documents.get(doc)
+    return Boolean(sensors && !sensors.signal.aborted)
+  }
+
   /** Dispatch after dismissing the launcher. A window command needs its original focused client. */
   executeCommand(doc: Document, command: CatalogueEntry['id'], target: string | null): boolean {
-    if (this.#exclusive.active) return false
-    const sensors = this.#documents.get(doc)
-    if (!sensors || sensors.signal.aborted || !this.#options.engine.canRunImmediately) return false
-    return sensors.router.commands.execute(command, target)
+    if (!this.canExecuteCommand(doc)) return false
+    return this.#documents.get(doc)!.router.commands.execute(command, target)
   }
 
   /** Yield every output to a native DOM subtree. Pass null to resume normal routing. */

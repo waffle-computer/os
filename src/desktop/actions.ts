@@ -7,6 +7,7 @@ import {
   OVERVIEW_LAYER,
   Presentation,
   WmCommandKind as Op,
+  WmShortcut,
   type WmFrame,
   type LayoutModeValue,
   type WmCommand,
@@ -30,6 +31,11 @@ export interface WindowTarget {
 }
 
 type WorkspaceHost = Pick<Windows, 'engine' | 'views' | 'setLayout'>
+
+function fullScreenId(frame: WmFrame, output: string) {
+  const id = frame.outputs.get(output)?.recentIds[0]
+  if (id && frame.windows.get(id)?.fullscreen) return id
+}
 
 export class Workspaces {
   readonly frame: Accessor<WmFrame>
@@ -121,6 +127,26 @@ export class Workspaces {
         views.registered(id, mount) === this.outputId,
     }
   }
+  fullScreenTarget() {
+    const id = fullScreenId(this.frame(), this.outputId)
+    return id ? this.capture(id) : undefined
+  }
+
+  exitFullScreen(doc: Document, target: WindowTarget) {
+    const { engine, views } = this.#wm
+    const { id } = target
+    const current = () =>
+      target.current() &&
+      fullScreenId(this.currentFrame(), this.outputId) === id &&
+      views.mountOf(id)?.ownerDocument === doc &&
+      !engine.layers.some((layer) => layer.holdsFocus)
+    if (!views.canExecuteCommand(doc) || !current()) return false
+    if (engine.focusedId !== id) this.run({ kind: Op.Focus, id })
+    // A focus effect may have changed the front window or replaced the mount.
+    if (engine.focusedId !== id || !current()) return false
+    return views.executeCommand(doc, WmShortcut.ToggleFullscreen, id)
+  }
+
   close(target: WindowTarget) {
     if (target.current()) this.run({ kind: Op.Close, id: target.id })
   }

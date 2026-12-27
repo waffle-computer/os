@@ -142,6 +142,25 @@ async function checkInput(main: Page, owner: Page, pid: string, count: number) {
   )
 }
 
+test('Main can leave full screen while a secondary terminal has focus', async ({ page }) => {
+  const pid = await startShell(page)
+  const second = await secondDesktop(page)
+  await page.bringToFront()
+  await page.keyboard.press('Alt+Shift+F')
+  const exit = page.getByRole('button', { name: 'Exit full screen' })
+  await expect(exit).toBeVisible()
+  await openLauncher(second)
+  await item(second, 'New terminal').click()
+  await expect(windowFrame(second, 'terminal-2')).toHaveClass(/is-focused/)
+  await expect(second.getByRole('button', { name: 'Exit full screen' })).toHaveCount(0)
+  await expect(exit).toBeVisible()
+  await exit.click()
+  await expect(exit).toHaveCount(0)
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveClass(/is-focused/)
+  await checkInput(page, page, pid, 1)
+  await second.close()
+})
+
 test('a secondary wallpaper menu dismisses on a blank press and on Escape after blur', async ({
   page,
 }) => {

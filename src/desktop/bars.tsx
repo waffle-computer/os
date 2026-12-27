@@ -2,9 +2,8 @@ import { createEffect, createMemo, For, Show } from 'solid-js'
 import { Tooltip } from '@kobalte/core/tooltip'
 import type { JSX } from '@solidjs/web'
 import { PanelsTopLeft, Layers, ClipboardCopy, Shrink } from '@lucide/solid'
-import { WmShortcut } from '../wm'
 import { Panel } from './contracts'
-import { desktopNumber } from './actions'
+import { desktopNumber, type WindowTarget } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
@@ -26,13 +25,11 @@ function Clock({ desktop: d }: { desktop: Desktop }) {
 
 export function TopBar({ desktop: d }: { desktop: Desktop }) {
   const output = () => d.spaces.output()
-  const fullScreen = () => {
-    const { windows, focusedId } = d.spaces.frame()
-    const front = focusedId && windows.get(focusedId)
-    return front && front.output === d.spaces.outputId && front.fullscreen ? focusedId : undefined
-  }
-  function exitFullScreen(id: string) {
-    if (d.wm.views.executeCommand(d.doc, WmShortcut.ToggleFullscreen, id)) d.services.restoreFocus()
+  const fullScreen = createMemo(() => d.spaces.fullScreenTarget(), {
+    equals: (previous, next) => previous?.key === next?.key,
+  })
+  function exitFullScreen(target: WindowTarget) {
+    if (d.spaces.exitFullScreen(d.doc, target)) d.services.restoreFocus()
   }
   return (
     <header class='desktop-strip desktop-top'>
@@ -79,12 +76,12 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
           </button>
         </Show>
         <Show when={fullScreen()} keyed>
-          {(id) => (
+          {(target) => (
             <button
               aria-label='Exit full screen'
               title='Exit full screen'
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => exitFullScreen(id)}
+              onClick={() => exitFullScreen(target)}
             >
               <Shrink size={17} />
             </button>
