@@ -22,6 +22,7 @@ export class Desktop {
   readonly spaces: Workspaces
   readonly clients: Clients
   readonly doc: Document
+  readonly stage: HTMLElement
   readonly prefs: Accessor<Preferences>
   readonly signal: AbortSignal
   readonly #surface: HTMLElement
@@ -41,6 +42,7 @@ export class Desktop {
   ) {
     this.signal = signal
     this.doc = surface.ownerDocument
+    this.stage = stage
     this.services = services
     this.#surface = surface
     this.#layer = layer

@@ -16,6 +16,13 @@ async function bounds(locator: Locator) {
   return box
 }
 
+async function expectBetweenBars(page: Page) {
+  const work = await bounds(page.getByRole('main', { name: 'Workspace' }))
+  const menu = await bounds(page.getByRole('menu'))
+  expect(menu.y).toBeGreaterThan(work.y)
+  expect(menu.y + menu.height).toBeLessThan(work.y + work.height)
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
   await expect(terminal(page)).toBeFocused()
@@ -29,6 +36,7 @@ test('successive right clicks target the output, wallpaper, taskbar and title', 
   await output(page).click(secondary)
   await expect(menu).toHaveAccessibleName('Terminal')
   await expect(item(page, 'Maximize')).toBeVisible()
+  await expectBetweenBars(page)
   await page.mouse.click(12, 120, secondary)
   await expect(menu).toHaveAccessibleName('Desktop')
   const { width, height } = page.viewportSize()!
@@ -42,9 +50,7 @@ test('successive right clicks target the output, wallpaper, taskbar and title', 
   await command.click(secondary)
   await expect(menu).toHaveAccessibleName('Desktop')
   await expect(page.getByRole('combobox')).toHaveCount(0)
-  const dock = await bounds(page.getByRole('navigation', { name: 'Taskbar' }))
-  const anchored = await bounds(menu)
-  expect(anchored.y + anchored.height).toBeLessThan(dock.y)
+  await expectBetweenBars(page)
   await item(page, 'Command bar').click(secondary)
   await expect(menu).toHaveCount(1)
   await expect(page.getByRole('combobox')).toHaveCount(0)
@@ -144,6 +150,10 @@ test('edit controls, selected text and Files keep their own context handling', a
   await page.keyboard.press('Escape')
   await expect(name).toBeFocused()
   await expect(name).toHaveValue('my draft')
+  await task(page, 'Command bar').click(secondary)
+  await expect(menu).toHaveAccessibleName('Desktop')
+  await page.keyboard.press('Escape')
+  await expect(name).toBeFocused()
   await name.click(secondary)
   await expect(menu).toHaveCount(0)
 })
@@ -187,9 +197,7 @@ test.describe('short viewport', () => {
     await trigger.click(secondary)
     const menu = page.getByRole('menu')
     await expect(menu).toBeInViewport({ ratio: 1 })
-    const dock = await bounds(page.getByRole('navigation', { name: 'Taskbar' }))
-    const anchored = await bounds(menu)
-    expect(anchored.y + anchored.height).toBeLessThan(dock.y)
+    await expectBetweenBars(page)
     await page.keyboard.press('End')
     await expect(item(page, 'Lock screen')).toBeFocused()
     await expect(item(page, 'Lock screen')).toBeInViewport({ ratio: 1 })

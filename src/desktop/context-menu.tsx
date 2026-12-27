@@ -14,7 +14,6 @@ import type { Desktop } from './shell'
 
 export interface Context {
   point: { x: number; y: number }
-  strip: Element | null
   app?: AppName
   label: string
   choices: readonly Row[]
@@ -51,9 +50,9 @@ function windowContext(d: Desktop, target: Element) {
   return { app, label: app ?? w.label, choices: windowChoices(d, w) }
 }
 
-function actions(d: Desktop, target: Element, strip: Element | null, app?: AppName) {
+function actions(d: Desktop, target: Element, app?: AppName) {
   if (app) return { app, label: app, choices: appChoices(d, app) }
-  if (strip || target.matches('.desktop-stage'))
+  if (target === d.stage || target.closest('.desktop-strip'))
     return { label: 'Desktop', choices: desktopChoices(d) }
   return windowContext(d, target)
 }
@@ -75,29 +74,28 @@ export function openContext(d: Desktop, e: MouseEvent, app?: AppName) {
   if (target.closest('input, textarea, select, [contenteditable], a[href]')) return
   const panel = d.activePanel()
   if (panel && panel !== Panel.Context) return
-  const strip = target.closest('.desktop-strip')
-  const menu = actions(d, target, strip, app)
+  const menu = actions(d, target, app)
   if (!menu) return
   e.preventDefault()
   if (!menu.choices.length) return d.dismiss()
-  d.show(Panel.Context, { point: menuPoint(e, target), strip, ...menu })
+  d.show(Panel.Context, { point: menuPoint(e, target), ...menu })
 }
 
-function align(start: number, end: number, size: number, extent: number) {
-  const limit = extent - size - INSET
-  const preferred = end + GAP > limit ? start - size - GAP : end + GAP
-  return Math.max(INSET, Math.min(preferred, limit))
+function align(point: number, size: number, start: number, end: number) {
+  const limit = end - size
+  const preferred = point + GAP > limit ? point - size - GAP : point + GAP
+  return Math.max(start, Math.min(preferred, limit))
 }
 
-function position(menu: HTMLElement, { point, strip }: Context) {
+function position(menu: HTMLElement, stage: HTMLElement, { point }: Context) {
   const host = menu.parentElement!.getBoundingClientRect()
-  const anchor = strip?.getBoundingClientRect()
-  const x = point.x - host.left
-  const start = (anchor?.top ?? point.y) - host.top
-  const end = (anchor?.bottom ?? point.y) - host.top
-  if (anchor) menu.style.maxHeight = Math.max(0, host.height - anchor.height - 2 * INSET) + 'px'
-  menu.style.left = align(x, x, menu.offsetWidth, host.width) + 'px'
-  menu.style.top = align(start, end, menu.offsetHeight, host.height) + 'px'
+  const area = stage.getBoundingClientRect()
+  // Keep both bars available for the next press, including on short and embedded desktops.
+  menu.style.maxHeight = Math.max(0, area.height - 2 * GAP) + 'px'
+  const x = align(point.x, menu.offsetWidth, area.left + INSET, area.right - INSET)
+  const y = align(point.y, menu.offsetHeight, area.top + GAP, area.bottom - GAP)
+  menu.style.left = x - host.left + 'px'
+  menu.style.top = y - host.top + 'px'
 }
 
 function navigation(d: Desktop, menu: HTMLElement, dismiss: () => void) {
@@ -134,11 +132,11 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
   onSettled(() => {
     if (!current()) return
     const place = () => {
-      if (current()) position(menu, context)
+      if (current()) position(menu, d.stage, context)
     }
     place()
     const observer = new ResizeObserver(place)
-    observer.observe(menu.parentElement!)
+    observer.observe(d.stage)
     observer.observe(menu)
     const release = navigation(d, menu, dismiss)
     const view = d.doc.defaultView!

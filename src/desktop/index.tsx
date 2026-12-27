@@ -10,6 +10,8 @@ import './styles.css'
 
 export type { DesktopServices, ClientProps, WindowEvents } from './contracts'
 
+const SECONDARY_BUTTON = 2
+
 function Controls({ desktop: d }: { desktop: Desktop }) {
   return (
     <>
@@ -43,6 +45,16 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
   root.append(surface, layer)
   try {
     const d = new Desktop(surface, stage, layer, services, signal)
+    // Keep the original input until contextmenu takes focus. A secondary mouse press would
+    // otherwise focus the taskbar button or blur a field before we can remember it.
+    surface.addEventListener(
+      'mousedown',
+      (event) => {
+        if (event.button !== SECONDARY_BUTTON) return
+        if (event.target === stage || bars.contains(event.target as Node)) event.preventDefault()
+      },
+      { signal },
+    )
     // Client and task handlers have first refusal when the event bubbles out of their roots.
     surface.addEventListener('contextmenu', (event) => openContext(d, event), { signal })
     const controls = render(() => <Controls desktop={d} />, bars)
