@@ -107,6 +107,9 @@ test('invalid settings leave the live terminal and the next open untouched', asy
   try {
     const original = terminal.appearance
     const invalid: TerminalAppearance[] = [
+      { font: { lineHeight: Number.NaN } },
+      { font: { lineHeight: Infinity } },
+      { font: { lineHeight: 0.49 } },
       { font: { size: Number.NaN } },
       { font: { size: Infinity } },
       { font: { size: 0 } },

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { calculateTerminalFittedFont, TerminalSession } from 'ghostty-webgpu'
 import { Settings, themes, type Preferences } from '../../../src/desktop/preferences'
 import { LayoutMode } from '../../../src/wm/contract'
 import { TerminalStyles, type TerminalAppearance } from '../../../src/terminal/appearance'
@@ -80,6 +81,49 @@ test('denied storage and broken JSON leave live controls usable', () => {
     settings.update({ font: 12 })
     expect(settings.snapshot().font).toBe(12)
     settings.dispose()
+  }
+})
+
+test('desktop pitch reaches open and new terminals, then resets to console spacing', async () => {
+  const settings = new Settings({ storage: saved(), load })
+  const root = new FakeDocument().createElement('div')
+  Object.assign(root.style, { getPropertyPriority: () => '' })
+  const styles = new TerminalStyles()
+  const active = await TerminalSession.create()
+  const stockHeight = active.appearance.font.lineHeight
+  const release = styles.bind(active)
+  const consoleFont = active.appearance.font
+  let later: TerminalSession | undefined
+  let detach: (() => void) | undefined
+  try {
+    expect(consoleFont.lineHeight).toBe(stockHeight)
+    settings.bind(root as unknown as HTMLElement, (appearance) => styles.set(appearance))
+    const initial = styles.snapshot()
+    later = await TerminalSession.create({
+      appearance: { font: initial.font, theme: initial.theme },
+    })
+    detach = styles.bind(later, initial)
+    const { font } = active.appearance
+    expect(later.appearance.font).toEqual(font)
+    expect(font).toMatchObject({ size: 15, weight: 400, letterSpacing: 0 })
+    const metrics = { advanceWidth: 9, fontAscent: 15, fontDescent: 5 }
+    for (const ratio of [1, 2]) {
+      const fit = calculateTerminalFittedFont(font, metrics, ratio)
+      expect([fit.cssCellWidth, fit.cssCellHeight]).toEqual([9, 18])
+    }
+    settings.update({ font: 20 })
+    await settings.chooseTheme(forest!)
+    expect(active.appearance.font).toEqual({ ...font, size: 20 })
+    expect(later.appearance.font).toEqual(active.appearance.font)
+    styles.set()
+    expect(active.appearance.font).toEqual(consoleFont)
+    expect(later.appearance.font).toEqual(consoleFont)
+  } finally {
+    settings.dispose()
+    release()
+    detach?.()
+    active.dispose()
+    later?.dispose()
   }
 })
 

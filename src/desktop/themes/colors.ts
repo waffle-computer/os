@@ -2,6 +2,8 @@ import { parse } from 'smol-toml'
 import type { TerminalAppearance } from '../../terminal/appearance'
 
 export const Mode = { Dark: 'dark', Light: 'light' } as const
+// At the default 15 px, JetBrains Mono measures 9 × 20 px. Ghostty fits it to 9 × 18 cells.
+const DESKTOP_LINE_HEIGHT = 0.92
 
 // Omarchy's default/themed/ghostty.conf.tpl names the ANSI slots in this order.
 const ansi = [
@@ -63,7 +65,7 @@ export function parsePalette(source: string) {
 
 export function terminalAppearance(colors: Colors, size: number): TerminalAppearance {
   return {
-    font: { size },
+    font: { size, lineHeight: DESKTOP_LINE_HEIGHT },
     palette: {
       background: colors.background,
       foreground: colors.foreground,
