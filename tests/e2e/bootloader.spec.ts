@@ -352,6 +352,15 @@ test('Phase A [F2] Boot menu button interrupts auto-boot while desktop chunk is 
   await expectPhaseAInterrupt(page, (active) => active.locator('[data-boot-trigger]').click())
 })
 
+async function expectInlineMark(frame: Locator) {
+  const icon = frame.page().locator('link[rel="icon"]')
+  await expect(icon).toHaveAttribute('href', /^data:image\/svg\+xml[;,]/)
+  const mask = await frame
+    .locator('.boot-title')
+    .evaluate((el) => getComputedStyle(el, '::before').maskImage)
+  expect(mask).toContain((await icon.getAttribute('href'))!)
+}
+
 test('POST and its interrupt work before the entry module arrives', async ({ page }) => {
   const entry = await holdAsset(page, '**/assets/index-*.js')
   const lazyRequests = trackLazyRequests(page)
@@ -361,11 +370,7 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
     await expect(frame).toContainText('FIRMWARE POST')
-    const inlineSvg = /data:image\/svg\+xml[;,]/
-    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', inlineSvg)
-    await expect(frame.locator('.boot-title')).toHaveCSS('background-image', inlineSvg, {
-      pseudo: 'before',
-    })
+    await expectInlineMark(frame)
     const trigger = frame.locator('[data-boot-trigger]')
     await page.keyboard.press('Tab')
     await expect(trigger).toBeFocused()
@@ -423,13 +428,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     await expect(boot).toHaveAttribute('data-boot-state', 'post')
     const frame = boot.locator('.boot-frame')
     await expect(frame).toContainText('FIRMWARE POST')
-    await expect(frame.locator('.boot-title')).toHaveCSS(
-      'background-image',
-      /data:image\/svg\+xml/,
-      {
-        pseudo: 'before',
-      },
-    )
+    await expectInlineMark(frame)
     await expect(frame.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Console…')
     const interrupt = frame.locator('[data-boot-trigger]')
     await expect(interrupt).toBeEnabled()
@@ -706,8 +705,71 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
   expect(new URL(page.url()).searchParams.has('boot')).toBe(false)
 })
 
+async function expectPhoneTitle(page: Page) {
+  const title = page.locator('#bootloader .boot-title')
+  const { clip, lines, fits } = await title.evaluate(async (el) => {
+    await document.fonts.ready
+    const text = document.createRange()
+    text.selectNodeContents(el)
+    const { x, y, height } = el.getBoundingClientRect()
+    const width = parseFloat(getComputedStyle(el, '::before').width)
+    return {
+      clip: { x, y, width, height },
+      lines: text.getClientRects().length,
+      fits: el.scrollWidth <= el.clientWidth,
+    }
+  })
+  expect({ lines, fits }).toEqual({ lines: 1, fits: true })
+
+  // Sample the painted mark itself. An adaptive SVG can resolve to black on the dark bar.
+  const shot = await page.screenshot({ clip, scale: 'css' })
+  const ink = await page.evaluate(async (png) => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + png
+    await image.decode()
+    const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    return Array.from(ctx.getImageData(image.width / 2, image.height / 2, 1, 1).data)
+  }, shot.toString('base64'))
+  expect(ink).toEqual([255, 255, 255, 255])
+}
+
+async function interruptPhonePost(page: Page) {
+  const entry = await holdAsset(page, '**/assets/index-*.js')
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await entry.requested
+    await expect(page.locator('.boot-kicker')).toHaveText('FIRMWARE POST')
+    await expectPhoneTitle(page)
+    await page.keyboard.press('F2')
+  } finally {
+    entry.release()
+  }
+  await expect(desktopButton(page)).toBeFocused()
+}
+
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`firmware keeps a white mark and a single-line phone title in ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme })
+      await interruptPhonePost(page)
+      await expectPhoneTitle(page)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await expectPhoneTitle(page)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await diagnosticsButton(page).tap()
+      await expect(copyReportButton(page)).toBeVisible()
+      await expectPhoneTitle(page)
+      await backButton(page).tap()
+      await resetTargetButton(page).tap()
+      await expect(cancelResetButton(page)).toBeVisible()
+      await expectPhoneTitle(page)
+    })
+  }
 
   test('a tap retries POST and its touch interrupt works while firmware is still loading', async ({
     page,
