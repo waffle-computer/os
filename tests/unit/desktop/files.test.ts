@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
+import { Errno } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import { errno, stat } from '../../../src/session/disk'
 import { type DesktopFiles, desktopFiles, Kind } from '../../../src/session/desktop-files'
 import { Sort, View } from '../../../src/desktop/files/list'
 import { type FilesState, FilesModel } from '../../../src/desktop/files/model'
@@ -69,7 +71,7 @@ test('refuses traversal, malformed names, links, root mutation and replacement',
   const { model, root, disk, port } = await fixture()
   await root.symlink('/other', 'home/user/link')
   await root.symlink('/other', 'alias')
-  await expect(desktopFiles(disk, '/alias')).rejects.toThrow()
+  expect(await desktopFiles(disk, '/alias').catch(errno)).toBe(Errno.ELOOP)
   for (const path of ['/other', '~/', '~/../other', '~/Projects//src', '~/link', '~/.']) {
     await model.open(path)
     expect(model.state.path).toBe('~')
@@ -78,7 +80,7 @@ test('refuses traversal, malformed names, links, root mutation and replacement',
   for (const name of ['', '..', ' ', '/', '.', 'a/b', 'a\\b', '\0', '\ud800']) {
     expect(await model.create(name, Kind.File)).toBe(false)
   }
-  await expect(port.create('~/link', 'escaped', Kind.File)).rejects.toThrow()
+  expect(await port.create('~/link', 'escaped', Kind.File).catch(errno)).toBe(Errno.ELOOP)
   expect((await model.search()).map((item) => item.path)).toEqual(['~/Projects', '~/Projects/src'])
   const projects = model.state.entries[0]!
   expect(await model.remove({ ...projects, path: '~' })).toBe(false)
@@ -87,7 +89,7 @@ test('refuses traversal, malformed names, links, root mutation and replacement',
   expect(await model.create('one', Kind.File, 'replacement')).toBe(false)
   expect(await model.rename(projects, 'one')).toBe(false)
   expect(await port.read('~/one')).toBe('original')
-  await expect(root.stat('other/escaped')).rejects.toThrow()
+  expect(await stat(root, 'other/escaped')).toBeUndefined()
 })
 
 test('filters and sorts the current directory while keeping folders first', async () => {
@@ -163,7 +165,7 @@ test('rejects stale deletion and removes a confirmed folder without following li
   await root.symlink('/other', 'home/user/Old/link')
   const folder = (await model.search()).find((entry) => entry.name === 'Old')!
   expect(await model.remove(folder)).toBe(true)
-  await expect(root.stat('home/user/Old')).rejects.toThrow()
+  expect(await stat(root, 'home/user/Old')).toBeUndefined()
   expect(await root.stat('other')).toMatchObject({ kind: Kind.Directory })
 })
 
