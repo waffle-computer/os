@@ -1,4 +1,10 @@
-import type { LayoutModeValue, ViewportMetrics, WindowKindValue, WindowRect } from '../contract'
+import type {
+  LayoutModeValue,
+  ViewportMetrics,
+  WindowConstraints,
+  WindowKindValue,
+  WindowRect,
+} from '../contract'
 import { sameRect, type FormFactorValue } from './geometry'
 import { titleHeight } from './layout-fill'
 import type { LayerEntry } from './layers'
@@ -20,6 +26,8 @@ export interface WindowView {
   readonly label: string
   readonly appId: string
   readonly rect: WindowRect
+  /** Frame size limits, including the title bar, for drop previews. */
+  readonly constraints: WindowConstraints
   readonly zIndex: number
   readonly visible: boolean
   readonly focused: boolean
@@ -99,6 +107,7 @@ function sameChrome(a: WindowView, b: WindowView): boolean {
 /** Where the window is and how it is stacked. */
 function samePlacement(a: WindowView, b: WindowView): boolean {
   return (
+    a.constraints === b.constraints &&
     sameRect(a.rect, b.rect) &&
     a.zIndex === b.zIndex &&
     a.visible === b.visible &&
@@ -153,6 +162,7 @@ export function buildWindowView(
     label: windowLabel(win),
     appId: win.appId,
     rect: placement.rect,
+    constraints: win.constraints,
     zIndex: placement.zIndex,
     visible: placement.visible,
     focused: win.id === focusedId,

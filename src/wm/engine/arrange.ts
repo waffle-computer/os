@@ -12,9 +12,15 @@ import {
   type StepCommand,
   type SwapCommand,
 } from './commands'
-import { sameSize, type Point, type Size } from './geometry'
+import { sameRect, sameSize, type Point, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
-import { placedFrame, sizedFrame, steppedFrame, type FloatingFrame } from './layout-floating'
+import {
+  placedFrame,
+  sizedFrame,
+  snappedFrame,
+  steppedFrame,
+  type FloatingFrame,
+} from './layout-floating'
 import { DEFAULT_SCROLL_FRACTION, nextScrollFraction } from './layout-scrolling'
 import { SplitAxis, tileRects, type SplitAxisValue, type SplitNode } from './layout-tiling'
 import { WindowFill, type WmWindow } from './model'
@@ -265,10 +271,9 @@ function stepTile(tiles: Tiles, { id, direction }: StepCommand): ArrangePlan {
 
 function placeInTiles({ group, root }: Tiles, { id, to }: PlaceCommand): ArrangePlan {
   if (to.kind === DestinationKind.Position) return refuse(Refusal.WrongLayout)
-  const next =
-    to.kind === DestinationKind.Region
-      ? placeTile(root, id, null, REGION_SIDE[to.region])
-      : placeTile(root, id, to.windowId, to.side)
+  const side = to.kind === DestinationKind.Region ? REGION_SIDE[to.region] : to.side
+  if (!side) return refuse(Refusal.WrongLayout)
+  const next = placeTile(root, id, to.kind === DestinationKind.Beside ? to.windowId : null, side)
   // The only window has no other to share the desktop with.
   if (next === null) return refuse(Refusal.NothingThere)
   return retile({ group, root }, next, placedAt(to))
@@ -310,11 +315,25 @@ function planFloating(group: ArrangeGroup, win: WmWindow, command: ArrangeComman
     case WmCommandKind.Size:
       return filled ?? sizeFloating(group, win, command)
     case WmCommandKind.Place:
-      if (command.to.kind !== DestinationKind.Position) return refuse(Refusal.WrongLayout)
+      if (command.to.kind === DestinationKind.Beside) return refuse(Refusal.WrongLayout)
+      if (command.to.kind === DestinationKind.Region)
+        return filled ?? snapFloating(group, win, command.to.region)
       return filled ?? placeFloating(group, win, command.to)
     case WmCommandKind.Swap:
       return refuse(Refusal.WrongLayout)
   }
+}
+
+function snapFloating(
+  { work, output }: ArrangeGroup,
+  win: WmWindow,
+  region: RegionValue,
+): ArrangePlan {
+  const { floating } = output
+  const next = snappedFrame(region, work, win.constraints, floating.titleBarHeightPx)
+  const stored = floating.getRect(win.id)
+  if (stored && sameRect(stored, next)) return refuse(Refusal.AlreadyThere)
+  return plan({ kind: ArrangeResultKind.Region, region }, () => floating.setRect(win.id, next))
 }
 
 function stepFloating(group: ArrangeGroup, win: WmWindow, { direction }: StepCommand): ArrangePlan {

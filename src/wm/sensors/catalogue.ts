@@ -38,6 +38,13 @@ export const ArrangeAction = {
   RightHalf: 'wm.right-half',
   TopHalf: 'wm.top-half',
   BottomHalf: 'wm.bottom-half',
+  TopLeftQuarter: 'wm.top-left-quarter',
+  TopRightQuarter: 'wm.top-right-quarter',
+  BottomLeftQuarter: 'wm.bottom-left-quarter',
+  BottomRightQuarter: 'wm.bottom-right-quarter',
+  LeftThird: 'wm.left-third',
+  CenterThird: 'wm.center-third',
+  RightThird: 'wm.right-third',
 } as const
 
 export type ArrangeActionValue = (typeof ArrangeAction)[keyof typeof ArrangeAction]
@@ -140,6 +147,28 @@ export const ARRANGE_ENTRIES: readonly ArrangeEntry[] = [
   arrange(ArrangeAction.RightHalf, 'Right Half', null, placeIn(Region.RightHalf)),
   arrange(ArrangeAction.TopHalf, 'Top Half', null, placeIn(Region.TopHalf)),
   arrange(ArrangeAction.BottomHalf, 'Bottom Half', null, placeIn(Region.BottomHalf)),
+  arrange(ArrangeAction.TopLeftQuarter, 'Top Left Quarter', null, placeIn(Region.TopLeftQuarter)),
+  arrange(
+    ArrangeAction.TopRightQuarter,
+    'Top Right Quarter',
+    null,
+    placeIn(Region.TopRightQuarter),
+  ),
+  arrange(
+    ArrangeAction.BottomLeftQuarter,
+    'Bottom Left Quarter',
+    null,
+    placeIn(Region.BottomLeftQuarter),
+  ),
+  arrange(
+    ArrangeAction.BottomRightQuarter,
+    'Bottom Right Quarter',
+    null,
+    placeIn(Region.BottomRightQuarter),
+  ),
+  arrange(ArrangeAction.LeftThird, 'Left Third', null, placeIn(Region.LeftThird)),
+  arrange(ArrangeAction.CenterThird, 'Center Third', null, placeIn(Region.CenterThird)),
+  arrange(ArrangeAction.RightThird, 'Right Third', null, placeIn(Region.RightThird)),
 ]
 
 /** Every window manager command with a name: what shortcuts bind to and a command bar lists. */

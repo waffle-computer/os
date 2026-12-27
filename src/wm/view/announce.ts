@@ -40,6 +40,13 @@ const REGION: Readonly<Record<RegionValue, string>> = {
   [Region.RightHalf]: 'right half',
   [Region.TopHalf]: 'top half',
   [Region.BottomHalf]: 'bottom half',
+  [Region.TopLeftQuarter]: 'top left quarter',
+  [Region.TopRightQuarter]: 'top right quarter',
+  [Region.BottomLeftQuarter]: 'bottom left quarter',
+  [Region.BottomRightQuarter]: 'bottom right quarter',
+  [Region.LeftThird]: 'left third',
+  [Region.CenterThird]: 'center third',
+  [Region.RightThird]: 'right third',
 }
 
 const LAYOUT: Readonly<Record<LayoutModeValue, string>> = {

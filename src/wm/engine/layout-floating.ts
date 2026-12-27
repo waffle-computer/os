@@ -11,7 +11,9 @@ import {
   WmCommandKind,
   type DirectionValue,
   type Drop,
+  type RegionValue,
 } from './commands'
+import type { WindowView } from './frame'
 import {
   clampSizeToConstraints,
   LayoutConst,
@@ -31,6 +33,7 @@ import {
   type ResizeAnchor,
   type WmWindow,
 } from './model'
+import { regionAt, regionRect } from './regions'
 
 export interface FloatingPreferred {
   readonly width: number
@@ -434,15 +437,29 @@ export function steppedFrame(
   return placedFrame(frame, frame.drawn.x + by.x, frame.drawn.y + by.y, workArea)
 }
 
-/** A floating window goes where it is let go, as far as its title bar stays within reach. */
+export function snappedFrame(
+  region: RegionValue,
+  workArea: WindowRect,
+  constraints: WindowConstraints,
+  titleBarHeightPx: number,
+): WindowRect {
+  return clampPosition(regionRect(region, workArea, constraints), workArea, titleBarHeightPx)
+}
+
+/** The pointer picks a region. Away from the edges the grip determines the new position. */
 export function floatingDrop(
-  id: string,
-  drawn: WindowRect,
+  { id, rect, constraints, titleBarHeightPx }: WindowView,
+  pointer: Point,
   corner: Point,
   workArea: WindowRect,
-  titleBarHeightPx: number,
 ): Drop {
-  const { x, y } = clampPosition({ ...drawn, x: corner.x, y: corner.y }, workArea, titleBarHeightPx)
+  const region = regionAt(workArea, pointer)
+  if (region) {
+    const to = { kind: DestinationKind.Region, region }
+    const hint = snappedFrame(region, workArea, constraints, titleBarHeightPx)
+    return { command: { kind: WmCommandKind.Place, id, to }, hint }
+  }
+  const { x, y } = clampPosition({ ...rect, x: corner.x, y: corner.y }, workArea, titleBarHeightPx)
   const to = { kind: DestinationKind.Position, x, y }
   return { command: { kind: WmCommandKind.Place, id, to }, hint: null }
 }

@@ -65,6 +65,13 @@ export const Region = {
   RightHalf: 'right-half',
   TopHalf: 'top-half',
   BottomHalf: 'bottom-half',
+  TopLeftQuarter: 'top-left-quarter',
+  TopRightQuarter: 'top-right-quarter',
+  BottomLeftQuarter: 'bottom-left-quarter',
+  BottomRightQuarter: 'bottom-right-quarter',
+  LeftThird: 'left-third',
+  CenterThird: 'center-third',
+  RightThird: 'right-third',
 } as const
 
 export type RegionValue = (typeof Region)[keyof typeof Region]

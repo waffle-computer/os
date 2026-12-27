@@ -1353,6 +1353,70 @@ describe('Dragging a tile', () => {
 })
 
 describe('Dragging a floating window', () => {
+  test('shows a target only near an edge, then places the window once on release', () => {
+    const h = createViews({ layout: LayoutMode.Floating })
+    h.mount(addTerminal('c1'))
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(4, 300)
+    h.clock.tick()
+    expect(hint(h)!.style).toMatchObject({ translate: '0px 0px', width: '640px', height: '720px' })
+    move(400, 300)
+    h.clock.tick()
+    expect(hint(h)).toBeNull()
+    expect(outline(h)).toBeNull()
+    move(WIDTH - 3, 2)
+    h.clock.tick()
+    expect(hint(h)!.style).toMatchObject({
+      translate: '640px 0px',
+      width: '640px',
+      height: '360px',
+    })
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(h.log.reports).toEqual([])
+    up(WIDTH - 3, 2)
+    expect(hint(h)).toBeNull()
+    expect(rectOf(h, 'c1')).toEqual({ x: 640, y: 0, width: 640, height: 360 })
+    expect(h.log.reports).toHaveLength(1)
+    expect(h.log.reports[0]!.command).toMatchObject({
+      to: { kind: DestinationKind.Region, region: Region.TopRightQuarter },
+    })
+  })
+
+  test('a new size limit updates the hint even when the held window stays the same size', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(WIDTH - 3, 300)
+    h.clock.tick()
+    expect(hint(h)!.style.width).toBe('640px')
+    h.engine.run([
+      { kind: WmCommandKind.UpdateWindow, id: 'c1', contentConstraints: { maxWidth: 520 } },
+    ])
+    h.engine.frame.flush()
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(hint(h)!.style).toMatchObject({ translate: '760px 0px', width: '520px' })
+    up(WIDTH - 3, 300)
+    expect(h.log.configures.at(-1)).toMatchObject({ id: 'c1', width: 520 })
+  })
+
+  test('pointer cancellation clears the snap target and ignores a late release', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(2, 4)
+    h.clock.tick()
+    expect(hint(h)).not.toBeNull()
+    h.doc.body.dispatchEvent(pointer('pointercancel', 2, 4))
+    expect(hint(h)).toBeNull()
+    expect(outline(h)).toBeNull()
+    up(2, 4)
+    h.clock.tick()
+    expect(h.held).toBeNull()
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+
   test('keeps its size, with no outline or hint, and moves once', () => {
     const h = open(LayoutMode.Floating, ['c1', 'c2'])
     const start = rectOf(h, 'c1')!

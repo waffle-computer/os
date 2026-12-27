@@ -34,8 +34,8 @@ const SAME_RATIO = 1e-6
  */
 export const DESKTOP_EDGE_SHARE = 0.5
 
-/** The side of the desktop that a region is. */
-export const REGION_SIDE: Readonly<Record<RegionValue, DirectionValue>> = {
+/** Only halves can split the root of the tile tree. */
+export const REGION_SIDE: Readonly<Partial<Record<RegionValue, DirectionValue>>> = {
   [Region.LeftHalf]: Direction.Left,
   [Region.RightHalf]: Direction.Right,
   [Region.TopHalf]: Direction.Up,
