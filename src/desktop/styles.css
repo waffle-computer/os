@@ -346,9 +346,6 @@
   .desktop-strip {
     padding-inline: 5px;
   }
-  .desktop-strip .tasks {
-    gap: clamp(2px, 1.3vw, 7px);
-  }
   .desktop-time {
     font-size: 14px;
   }

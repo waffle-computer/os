@@ -93,6 +93,8 @@ nav.app-strip button {
   }
   .app-strip .tasks {
     grid-column: 2;
+    /* A fractional gap can leave the last button clipped when the scroll limit rounds down. */
+    gap: clamp(2px, round(nearest, 1.3vw, 1px), 7px);
   }
   .app-strip > button:first-child {
     justify-self: start;
