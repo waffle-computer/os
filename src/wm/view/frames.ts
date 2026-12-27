@@ -598,7 +598,7 @@ export class FrameView {
   /** The pointer is down in a window, so the strip under it holds still until it is let go. */
   holdStrip(): void {
     this.#stripPressed = true
-    if (this.#scroll.cancel()) this.#scrollOwed = true
+    if (this.#scroll.hold()) this.#scrollOwed = true
   }
 
   /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */

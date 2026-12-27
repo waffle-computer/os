@@ -65,7 +65,7 @@ export class ColumnScroll {
     this.#output = output
     if (previous && !output) {
       this.#root.removeEventListener(PointerDomEvent.Wheel, this.#wheel, true)
-      return this.cancel()
+      return this.#cancel()
     }
     if (!previous && output) {
       this.#root.addEventListener(PointerDomEvent.Wheel, this.#wheel, {
@@ -84,8 +84,15 @@ export class ColumnScroll {
     return this.#timer !== null && this.#target === null
   }
 
+  /** A press can catch a moving title. Stop at the grip until release or pickup. */
+  hold(): boolean {
+    if (this.#target === null || !this.#output) return this.#cancel()
+    this.go(this.#layer.scrollLeft, true)
+    return true
+  }
+
   /** Returns whether a gesture left the strip between columns. */
-  cancel(): boolean {
+  #cancel(): boolean {
     const pending = this.gesturing
     if (this.#timer !== null) this.#clock.clearTimer(this.#timer)
     this.#timer = null
@@ -94,7 +101,7 @@ export class ColumnScroll {
   }
 
   go(left: number, jump = false): void {
-    this.cancel()
+    this.#cancel()
     const behavior = jump || !this.#actions.animated() ? Motion.Jump : Motion.Slide
     this.#layer.scrollTo({ left, behavior })
     this.#target = this.#near(left) ? null : left
@@ -131,15 +138,16 @@ export class ColumnScroll {
 
   #moved(): void {
     if (this.#pan) return
-    if (this.#target !== null && this.#near(this.#target)) {
-      this.cancel()
-      this.#target = null
+    if (this.#target !== null) {
+      // The browser is still carrying a focus change. A slow frame is not a release.
+      this.#cancel()
+      if (this.#near(this.#target)) this.#target = null
       return
     }
     const output = this.#output
     if (!output || this.#near(output.scrollLeft) || !this.#current(output)) return
-    // Native touch panning, including engines which don't deliver scrollend.
-    this.#defer()
+    // A touch can pause with the finger still down. Prefer the browser's actual release.
+    if (!('onscrollend' in this.#layer)) this.#defer()
   }
 
   #ended(): void {
@@ -159,7 +167,7 @@ export class ColumnScroll {
 
   #settle(): void {
     const pan = this.#pan
-    const pending = this.cancel()
+    const pending = this.#cancel()
     const output = this.#output
     if (!output) return
     const target = output.scrollLeft

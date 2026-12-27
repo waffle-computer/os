@@ -57,6 +57,19 @@ function end(h: ViewHarness) {
   layer(h).dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
 }
 
+/** Apply instant writes immediately and let the test advance smooth scrolling by hand. */
+function manualSlides(h: ViewHarness) {
+  h.doc.defaultView.prefersReducedMotion = false
+  const strip = layer(h)
+  const scrollTo = strip.scrollTo.bind(strip)
+  const writes: number[] = []
+  strip.scrollTo = (options) => {
+    writes.push(options.left!)
+    if (options.behavior === 'instant') scrollTo(options)
+  }
+  return writes
+}
+
 function expectColumn(h: ViewHarness, id: string) {
   expect(h.engine.focusedId).toBe(id)
   expect(output(h).activeId).toBe(id)
@@ -109,12 +122,8 @@ test('short strokes step from the last focus, reverse and stop at both ends', ()
 
 test('a second stroke can catch a slide before it has reached the previous column', () => {
   const h = open()
-  h.doc.defaultView.prefersReducedMotion = false
+  manualSlides(h)
   const strip = layer(h)
-  const scrollTo = strip.scrollTo.bind(strip)
-  strip.scrollTo = (options) => {
-    if (options.behavior === 'instant') scrollTo(options)
-  }
   for (const id of ['b', 'c']) {
     wheel(client(h), { deltaX: 90 })
     settle(h)
@@ -128,6 +137,42 @@ test('a second stroke can catch a slide before it has reached the previous colum
   end(h)
   expectColumn(h, 'c')
   expect(settle(h)).toBe(0)
+})
+
+test('a gap between frames of a smooth snap never issues a second scroll', () => {
+  const h = open()
+  const writes = manualSlides(h)
+  wheel(client(h), { deltaX: 90 })
+  settle(h)
+  const target = output(h).scrollLeft!
+  expect(writes).toEqual([90, target])
+  scroll(h, 150)
+  settle(h)
+  expect(writes).toEqual([90, target])
+  scroll(h, target)
+  end(h)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged).toEqual(['b'])
+})
+
+test('pressing a moving title freezes the strip at the grip and resumes on release', () => {
+  const h = open()
+  const writes = manualSlides(h)
+  wheel(client(h), { deltaX: 90 })
+  settle(h)
+  const target = output(h).scrollLeft!
+  scroll(h, 150)
+  const title = h.part('b', 'wos-win-bar')
+  const grip = { pointerType: 'mouse', clientX: 600, clientY: 28 }
+  title.dispatchEvent(new FakeEvent('pointerdown', { ...grip, buttons: 1 }))
+  expect(writes).toEqual([90, target, 150])
+  end(h)
+  expect(layer(h).scrollLeft).toBe(150)
+  title.dispatchEvent(new FakeEvent('pointerup', grip))
+  expect(writes).toEqual([90, target, 150, target])
+  scroll(h, target)
+  end(h)
+  expectColumn(h, 'b')
 })
 
 test('uneven widths, safe insets and minimized windows use the same targets as keyboard focus', () => {
@@ -153,9 +198,13 @@ test('uneven widths, safe insets and minimized windows use the same targets as k
 
 test.each([true, false])('native panning settles with scrollend available = %o', (supported) => {
   const h = open()
+  if (supported) Object.assign(layer(h), { onscrollend: null })
   scroll(h, 280)
-  if (supported) end(h)
-  else settle(h)
+  settle(h)
+  if (supported) {
+    expect(h.engine.focusedId).toBe('a')
+    end(h)
+  }
   expectColumn(h, 'b')
   scroll(h, layer(h).scrollLeft - 15)
   if (supported) end(h)

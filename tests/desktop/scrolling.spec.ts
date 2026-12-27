@@ -64,7 +64,9 @@ test('sideways wheel gestures settle on the same desktop columns as keyboard foc
   await expect(focused(page)).toHaveAttribute('data-app-id', 'Terminal')
   await expect.poll(() => offset(page)).toBe(0)
   await expect(page.getByRole('textbox', { name: 'Terminal input' })).toBeFocused()
-  await page.keyboard.press('Alt+Shift+KeyL')
+  // Ghostty also handles horizontal wheel events. The strip gets first refusal.
+  await focused(page).locator('.wos-win-body').hover()
+  await page.mouse.wheel(90, 0)
   expect(await centered(page, 'Files')).toBe(files)
   await page.mouse.wheel(120, 0)
   expect(await centered(page, 'Editor')).toBe(wider)
