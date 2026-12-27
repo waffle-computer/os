@@ -138,7 +138,7 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
           activateTask(d.spaces, props.task, (app, extra) => d.clients.open(app, extra), e.shiftKey)
         }
       >
-        <img src={taskIcon(props.task.app)} alt='' draggable={false} />
+        <img src={taskIcon(props.task.app)} alt='' draggable='false' />
       </Tooltip.Trigger>
     </TaskTip>
   )
@@ -154,7 +154,7 @@ export function Taskbar({ desktop: d }: { desktop: Desktop }) {
           aria-keyshortcuts={d.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'}
           onClick={() => d.show(Panel.Commands)}
         >
-          <img src={search} alt='' draggable={false} />
+          <img src={search} alt='' draggable='false' />
         </Tooltip.Trigger>
       </TaskTip>
       <div class='tasks'>

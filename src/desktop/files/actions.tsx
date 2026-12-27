@@ -122,7 +122,7 @@ export function EditForm(props: {
                 required
                 autocomplete='off'
                 autocapitalize='off'
-                spellcheck={false}
+                spellcheck='false'
                 ref={(el) => {
                   name = el
                 }}
