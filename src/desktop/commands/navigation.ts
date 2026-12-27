@@ -15,7 +15,11 @@ interface Selection {
 }
 
 /** Binding just the field leaves Enter on the dismiss button and Escape in the layer stack. */
-export function bindNavigation(keys: HostedKeys, input: HTMLInputElement, selection: Selection) {
+export function bindNavigation(
+  keys: Pick<HostedKeys, 'scope'>,
+  input: HTMLInputElement,
+  selection: Selection,
+) {
   function move(delta: number) {
     const count = selection.items().length
     if (count) selection.select((selection.active() + delta + count) % count)

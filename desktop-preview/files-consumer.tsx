@@ -1,8 +1,9 @@
 import { createSignal } from 'solid-js'
 import { isDev, render } from '@solidjs/web'
+import { createBrowserDispatcher } from '@shaulavo/hotkeys'
 import { createRuntime } from '@waffle-os/runtime'
 import { desktopFiles, Kind } from '../src/session/home/files'
-import { FilesApp, FilesModel } from '../src/desktop/files'
+import { FilesApp, FilesModel, fileShortcuts } from '../src/desktop/files'
 
 if (!isDev) throw new Error('The Files smoke test needs a Solid development build.')
 
@@ -43,7 +44,11 @@ async function mountFiles() {
   const secondCount = subscriptions(second)
   const host = document.querySelector('main')!
   const [current, setCurrent] = createSignal(first)
-  const unmount = render(() => <FilesApp model={current()} />, host)
+  const { bindings, commands, readContext, attach } = fileShortcuts(document)
+  const keys = createBrowserDispatcher({ root: host, keymap: bindings })
+  setup.defer(keys.dispose)
+  keys.attachElement(keys.createNode({ commands, readContext }), host)
+  const unmount = render(() => <FilesApp model={current()} bindItem={attach} />, host)
   setup.defer(unmount)
   const lifetime = setup.move()
   return {

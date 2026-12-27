@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { commandList, type Command } from '../../../src/desktop/commands/list'
 import { bindNavigation } from '../../../src/desktop/commands/navigation'
+import { bindDesktopKeys } from '../../../src/desktop/keys'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { createViews } from '../wm/harness'
 
@@ -52,3 +53,54 @@ test('the search field alone owns wraparound and picking for its mounted lifetim
     abort.abort()
   }
 })
+
+const apple = { key: 'p', code: 'KeyP', metaKey: true }
+const other = { key: 'K', code: 'KeyK', altKey: true, shiftKey: true }
+
+for (const platform of ['mac', 'linux', 'windows'] as const) {
+  test(`${platform} uses one palette chord at the desktop and in search, leaving Ctrl+P alone`, () => {
+    const { views, doc, root, abort } = createViews({ platform })
+    const document = doc as unknown as Document
+    const input = doc.createElement('input')
+    root.append(input)
+    const toggle = platform === 'mac' ? apple : other
+    let toggles = 0
+    const actions = { commands: () => toggles++, step() {}, workspaces() {} }
+    const keys = bindDesktopKeys(
+      document.body,
+      views.keys(document)!,
+      platform,
+      actions,
+      abort.signal,
+    )
+    const press = (stroke: FakeEventInit) => {
+      const event = new FakeEvent('keydown', stroke)
+      input.dispatchEvent(event)
+      input.dispatchEvent(new FakeEvent('keyup', stroke))
+      return event.defaultPrevented
+    }
+    try {
+      input.focus()
+      expect(press(toggle)).toBe(true)
+      expect(toggles).toBe(1)
+      const release = bindNavigation(keys, input as unknown as HTMLInputElement, {
+        items: () => [],
+        active: () => 0,
+        select() {},
+        pick() {},
+      })
+      expect(press({ key: 'p', code: 'KeyP', ctrlKey: true })).toBe(false)
+      expect(press(platform === 'mac' ? other : apple)).toBe(false)
+      expect(press({ ...toggle, repeat: true })).toBe(true)
+      expect(toggles).toBe(1)
+      expect(press(toggle)).toBe(true)
+      expect(toggles).toBe(2)
+      release()
+      expect(press({ key: 'p', code: 'KeyP', ctrlKey: true })).toBe(false)
+      expect(press(toggle)).toBe(true)
+      expect(toggles).toBe(3)
+    } finally {
+      abort.abort()
+    }
+  })
+}

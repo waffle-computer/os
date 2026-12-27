@@ -99,7 +99,7 @@ test('the menu, command bar and lock follow the desktop color scheme', async ({ 
   await expect(menu).toHaveCSS('color-scheme', 'light')
   await checkMark(menu.locator('.waffle-mark'), BLACK)
   await menu.click()
-  await page.getByRole('button', { name: 'Lock screen' }).click()
+  await page.getByRole('menuitem', { name: 'Lock screen' }).click()
   await checkMark(page.locator('.lock-clock .waffle-mark'), BLACK)
   await page.locator('.lock-clock').click()
   await checkMark(page.locator('.unlock-box .waffle-mark'), BLACK)

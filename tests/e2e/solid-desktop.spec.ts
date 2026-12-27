@@ -154,6 +154,25 @@ test.describe('phone', () => {
   })
 })
 
+test('typing goes straight to the selected shell after leaving full screen', async ({ page }) => {
+  await boot(page)
+  await page.keyboard.press('Alt+Shift+KeyF')
+  await page.getByRole('button', { name: 'Exit full screen' }).click()
+  await page.keyboard.type('echo restored')
+  await expect.poll(() => screen(page)).toMatch(/echo restored$/)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toContain('\nrestored\n')
+  const shortcut = await task(page, 'Command bar').getAttribute('aria-keyshortcuts')
+  const chord = shortcut === 'Meta+P' ? 'Meta+p' : 'Alt+Shift+k'
+  await page.keyboard.press(chord)
+  const search = page.getByRole('combobox', { name: 'Search commands' })
+  await expect(search).toBeFocused()
+  await page.keyboard.press(chord)
+  await expect(search).toHaveCount(0)
+  await page.keyboard.press('Control+p')
+  await expect.poll(() => screen(page)).toMatch(/echo restored$/)
+})
+
 test('a new terminal is blank until the guest supplies bytes and lock preserves the shell', async ({
   page,
 }) => {
@@ -174,7 +193,7 @@ test('a new terminal is blank until the guest supplies bytes and lock preserves 
   expect(pid).not.toBe(first)
 
   await page.getByRole('button', { name: 'Waffle OS menu' }).click()
-  await page.getByRole('button', { name: 'Lock screen', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Lock screen', exact: true }).click()
   const locked = page.getByRole('dialog', { name: 'Locked' })
   await expect(locked).toBeVisible()
   await page.keyboard.press('Alt+Shift+Enter')
@@ -240,7 +259,7 @@ test('Files and command search read the same guest home across a save and reload
   await task(page, 'Settings').click()
   await expect(page.locator('.wos-app-window[data-app-id="Settings"]')).toHaveClass(/is-focused/)
   await page.getByRole('button', { name: 'Waffle OS menu' }).click()
-  await page.getByRole('button', { name: 'Power off', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Power off', exact: true }).click()
   await halted(page)
   await expect(page.locator('.desktop-strip, .desktop-layer, .wos-win')).toHaveCount(0)
   await expect(page.locator('#console')).toBeVisible()

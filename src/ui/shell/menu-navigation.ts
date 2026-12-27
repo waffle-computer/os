@@ -1,6 +1,8 @@
 import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
 import type { HostedKeys, KeyScopeOptions } from '../../wm'
 
+export const MENU_ITEM_TAB_INDEX = -1
+
 export const LauncherCommand = {
   Next: 'launcher.next',
   Prev: 'launcher.prev',
@@ -47,7 +49,7 @@ export function menuKeys(enabled: () => readonly HTMLButtonElement[]): KeyScopeO
 
 /** Bind a mounted menu for one opening. Its items can change as actions become available. */
 export function bindMenuNavigation(
-  keys: HostedKeys,
+  keys: Pick<HostedKeys, 'scope'>,
   menu: HTMLElement,
   dismiss: () => void,
   signal?: AbortSignal,

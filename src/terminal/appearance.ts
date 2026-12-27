@@ -1,4 +1,4 @@
-import type { Terminal, TerminalTheme } from 'ghostty-webgpu'
+import { fitTerminalFont, type Terminal, type TerminalTheme } from 'ghostty-webgpu'
 
 /** Colors are opaque #RRGGBB. ANSI entries run from black through bright white. */
 export interface TerminalPalette {
@@ -101,7 +101,38 @@ function fontSettings({
     )
   if (!Number.isFinite(lineHeight) || lineHeight < MIN_LINE_HEIGHT)
     throw new RangeError(`Terminal line height must be at least ${MIN_LINE_HEIGHT}`)
-  return { family, size, lineHeight }
+  return { family, size, lineHeight, weight: 400, boldWeight: 700, letterSpacing: 0 }
+}
+
+/** Fit ordinary text to the same device-pixel grid as a terminal in this document. */
+export function bindTerminalFont(
+  element: HTMLElement,
+  options: NonNullable<TerminalAppearance['font']>,
+) {
+  const font = fontSettings(options)
+  const doc = element.ownerDocument
+  const view = doc.defaultView!
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  const { style } = element
+  style.fontFamily = font.family
+  style.fontSize = font.size + 'px'
+  style.fontWeight = String(font.weight)
+
+  function fit() {
+    const grid = fitTerminalFont(doc, font, view.devicePixelRatio)
+    style.lineHeight = grid.cssCellHeight + 'px'
+    style.letterSpacing = `calc(${grid.cssCellWidth}px - 1ch)`
+  }
+
+  function watchResolution() {
+    fit()
+    const resolution = view.matchMedia(`(resolution: ${view.devicePixelRatio}dppx)`)
+    resolution.addEventListener('change', watchResolution, { once: true, signal })
+  }
+  watchResolution()
+  doc.fonts.addEventListener('loadingdone', fit, { signal })
+  return () => lifetime.abort()
 }
 
 function resolve(options: TerminalAppearance) {

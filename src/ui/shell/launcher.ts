@@ -1,6 +1,6 @@
 import { Controls } from './controls'
 import type { LauncherBuilder, LauncherModel } from './parts'
-import { menuKeys } from './menu-navigation'
+import { MENU_ITEM_TAB_INDEX, menuKeys } from './menu-navigation'
 import { LayerKind, type CardLookValue, type LayerEntry, type LayoutModeValue } from '../../wm'
 import { bindModeLayer, localBoot } from './ui'
 import type { ShellWm } from './wm'
@@ -30,7 +30,7 @@ export const LauncherItem = {
 
 function menuItem(button: HTMLButtonElement) {
   const { tabIndex } = button
-  button.tabIndex = -1
+  button.tabIndex = MENU_ITEM_TAB_INDEX
   return () => {
     button.tabIndex = tabIndex
   }

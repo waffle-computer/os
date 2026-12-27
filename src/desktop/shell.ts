@@ -19,6 +19,7 @@ export class Desktop {
   #context?: Context
   readonly services: DesktopHost
   readonly wm: Windows
+  readonly panelKeys
   readonly spaces: Workspaces
   readonly clients: Clients
   readonly doc: Document
@@ -57,18 +58,7 @@ export class Desktop {
     onRelease(signal, services.settings.follow(setPrefs))
     const spaces = new Workspaces(wm, signal)
     this.spaces = spaces
-    this.clients = new Clients({
-      wm,
-      spaces,
-      services,
-      signal,
-      root,
-      lock: () => this.show(Panel.Lock),
-    })
-    onRelease(signal, () => this.clients.dispose())
-    onRelease(signal, () => this.#retire())
-    wm.views.registerLayerElement(Panel.Context, layer, signal)
-    bindDesktopKeys(
+    this.panelKeys = bindDesktopKeys(
       this.doc.body,
       wm.keys,
       wm.views.keymap.platform,
@@ -81,6 +71,18 @@ export class Desktop {
       },
       signal,
     )
+    this.clients = new Clients({
+      wm,
+      spaces,
+      services,
+      signal,
+      root,
+      bindFileItem: this.panelKeys.bindFileItem,
+      lock: () => this.show(Panel.Lock),
+    })
+    onRelease(signal, () => this.clients.dispose())
+    onRelease(signal, () => this.#retire())
+    wm.views.registerLayerElement(Panel.Context, layer, signal)
     spaces.initialize(services.settings.snapshot().layout)
     wm.engine.frame.subscribe((frame) => {
       const layout = frame.outputs.get(spaces.current().id)!.layout

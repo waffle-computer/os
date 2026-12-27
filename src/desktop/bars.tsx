@@ -30,10 +30,18 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
     const { windows, focusedId } = d.spaces.frame()
     return focusedId && windows.get(focusedId)?.fullscreen ? focusedId : undefined
   }
+  function exitFullScreen(id: string) {
+    if (d.wm.views.executeCommand(d.doc, WmShortcut.ToggleFullscreen, id)) d.services.restoreFocus()
+  }
   return (
     <header class='desktop-strip desktop-top'>
       <div class='flex min-w-0 items-center'>
-        <button aria-label='Waffle OS menu' onClick={() => d.show(Panel.System)}>
+        <button
+          aria-label='Waffle OS menu'
+          aria-haspopup='menu'
+          aria-expanded={d.panel() === Panel.System ? 'true' : 'false'}
+          onClick={() => d.show(Panel.System)}
+        >
           <WaffleMark size={18} />
         </button>
         <button
@@ -74,7 +82,8 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
             <button
               aria-label='Exit full screen'
               title='Exit full screen'
-              onClick={() => d.wm.views.executeCommand(d.doc, WmShortcut.ToggleFullscreen, id)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => exitFullScreen(id)}
             >
               <Shrink size={17} />
             </button>

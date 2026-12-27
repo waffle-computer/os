@@ -10,6 +10,7 @@ import {
   Settings,
   SquareTerminal,
 } from '@lucide/solid'
+import { bindMenuNavigation, MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { CommandPanel } from './commands'
 import { App, Panel } from './contracts'
 import { Overview } from './overview'
@@ -103,28 +104,50 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
 }
 
 function SystemMenu({ desktop: d }: { desktop: Desktop }) {
+  let menu!: HTMLElement
+  onSettled(() => {
+    if (d.signal.aborted || d.activePanel() !== Panel.System) return
+    return bindMenuNavigation(d.panelKeys, menu, () => d.dismiss(), d.signal)
+  })
   function run(action: () => void) {
     d.dismiss()
     if (!d.signal.aborted && d.services.canOpenTerminal()) action()
   }
   return (
-    <section class='desktop-menu system-menu' aria-label='Waffle OS menu'>
+    <section
+      class='desktop-menu system-menu'
+      ref={(node) => {
+        menu = node
+      }}
+      role='menu'
+      aria-label='Waffle OS menu'
+    >
       <h3>Waffle OS</h3>
-      <button onClick={() => d.show(Panel.Commands)}>
+      <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Commands)}>
         <Search size={16} />
-        Command bar<kbd>{d.shortcut}</kbd>
+        Command bar<kbd aria-hidden='true'>{d.shortcut}</kbd>
       </button>
       <Show when={d.services.canOpenTerminal()}>
-        <button onClick={() => run(() => d.clients.open(App.Terminal, true))}>
+        <button
+          role='menuitem'
+          tabindex={MENU_ITEM_TAB_INDEX}
+          onClick={() => run(() => d.clients.open(App.Terminal, true))}
+        >
           <SquareTerminal size={16} />
           New terminal
         </button>
       </Show>
-      <button onClick={() => d.show(Panel.Workspaces)}>
+      <button
+        role='menuitem'
+        tabindex={MENU_ITEM_TAB_INDEX}
+        onClick={() => d.show(Panel.Workspaces)}
+      >
         <PanelsTopLeft size={16} />
         Workspaces
       </button>
       <button
+        role='menuitem'
+        tabindex={MENU_ITEM_TAB_INDEX}
         onClick={() => {
           d.dismiss()
           d.appearance()
@@ -134,6 +157,8 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         Themes
       </button>
       <button
+        role='menuitem'
+        tabindex={MENU_ITEM_TAB_INDEX}
         onClick={() => {
           d.dismiss()
           d.clients.open(App.Settings)
@@ -143,7 +168,7 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         Settings
       </button>
       <hr />
-      <button onClick={() => d.show(Panel.Lock)}>
+      <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Lock)}>
         <LockKeyhole size={16} />
         Lock screen
       </button>
@@ -151,11 +176,19 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         {(system) => (
           <>
             <hr />
-            <button onClick={() => run(system.reboot)}>
+            <button
+              role='menuitem'
+              tabindex={MENU_ITEM_TAB_INDEX}
+              onClick={() => run(system.reboot)}
+            >
               <RotateCw size={16} />
               Reboot
             </button>
-            <button onClick={() => run(system.powerOff)}>
+            <button
+              role='menuitem'
+              tabindex={MENU_ITEM_TAB_INDEX}
+              onClick={() => run(system.powerOff)}
+            >
               <Power size={16} />
               Power off
             </button>
@@ -174,7 +207,7 @@ export function Panels({ desktop: d }: { desktop: Desktop }) {
       </Match>
       <Match when={d.panel() === Panel.Commands}>
         <CommandPanel
-          keys={d.wm.keys}
+          keys={d.panelKeys}
           items={d.commands()}
           shortcut={d.shortcut}
           onDismiss={() => d.dismiss()}

@@ -14,11 +14,12 @@ test('phone Settings and commands change the same open app picker', async ({ pag
   await button(page, 'Overlapping').tap()
   await expect(button(page, 'Overlapping')).toHaveAttribute('aria-pressed', 'true')
 
+  const shortcut = await button(page, 'Command bar').getAttribute('aria-keyshortcuts')
   await button(page, 'App overview').tap()
   const picker = page.getByRole('group', { name: 'Open windows' })
   const settings = picker.getByRole('button', { name: 'Settings', exact: true })
   await expect(settings).toBeFocused()
-  await page.keyboard.press('Alt+Shift+K')
+  await page.keyboard.press(shortcut === 'Meta+P' ? 'Meta+p' : 'Alt+Shift+k')
   await expect(option(page, 'Overlapping')).toHaveAccessibleDescription('Current')
   await expect(option(page, 'Next Layout')).toHaveCount(0)
   await option(page, 'Side by side').tap()

@@ -63,9 +63,13 @@ export function parsePalette(source: string) {
   return { mode, colors }
 }
 
+export function desktopFont(size: number) {
+  return { size, lineHeight: DESKTOP_LINE_HEIGHT }
+}
+
 export function terminalAppearance(colors: Colors, size: number): TerminalAppearance {
   return {
-    font: { size, lineHeight: DESKTOP_LINE_HEIGHT },
+    font: desktopFont(size),
     palette: {
       background: colors.background,
       foreground: colors.foreground,

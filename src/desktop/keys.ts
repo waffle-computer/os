@@ -1,5 +1,6 @@
 import type { Platform } from '@shaulavo/hotkeys'
 import { ArrangeAction, WmShortcut, type CatalogueEntry, type HostedKeys } from '../wm'
+import { fileShortcuts } from './files/shortcuts'
 
 export const Shortcut = {
   Palette: 'desktop.palette',
@@ -23,25 +24,40 @@ export function bindDesktopKeys(
 ) {
   const apple = platform === 'mac'
   const arrows = apple ? 'Ctrl+Meta+' : 'Ctrl+Alt+'
+  const files = fileShortcuts(root.ownerDocument)
+  const palette = { keys: apple ? 'Meta+[KeyP]' : 'Alt+Shift+[KeyK]', command: Shortcut.Palette }
+  // Hosted scopes are siblings. Only the palette toggle belongs in both panels and the desktop.
+  const scope: HostedKeys['scope'] = (element, options, lifetime = signal) =>
+    keys.scope(
+      element,
+      {
+        ...options,
+        bindings: options.bindings.concat(palette),
+        commands: {
+          ...options.commands,
+          [Shortcut.Palette]: ({ input }) => {
+            if (!input?.repeat) actions.commands()
+          },
+        },
+      },
+      lifetime,
+    )
   const bindings = [
-    { keys: apple ? 'Meta+[KeyP]' : 'Alt+Shift+[KeyK]', command: Shortcut.Palette },
     { keys: arrows + '[ArrowLeft]', command: Shortcut.Previous },
     { keys: arrows + '[ArrowRight]', command: Shortcut.Next },
     { keys: arrows + '[ArrowUp]', command: Shortcut.Overview },
   ]
-  keys.scope(
-    root,
-    {
-      bindings,
-      commands: {
-        [Shortcut.Palette]: () => actions.commands(),
-        [Shortcut.Previous]: () => actions.step(-1),
-        [Shortcut.Next]: () => actions.step(1),
-        [Shortcut.Overview]: () => actions.workspaces(),
-      },
+  scope(root, {
+    bindings: files.bindings.concat(bindings),
+    readContext: files.readContext,
+    commands: {
+      ...files.commands,
+      [Shortcut.Previous]: () => actions.step(-1),
+      [Shortcut.Next]: () => actions.step(1),
+      [Shortcut.Overview]: () => actions.workspaces(),
     },
-    signal,
-  )
+  })
+  return { scope, label: (command: string) => keys.label(command), bindFileItem: files.attach }
 }
 
 type CommandId = (typeof Shortcut)[keyof typeof Shortcut] | CatalogueEntry['id']
@@ -84,36 +100,25 @@ const groups = [
   },
 ] as const
 
-const glyphs = new Map([
-  ['ArrowLeft', '←'],
-  ['ArrowRight', '→'],
-  ['ArrowUp', '↑'],
-  ['ArrowDown', '↓'],
-  ['Minus', '−'],
-  ['-', '−'],
-  ['Equal', '='],
-  ['Left Bracket', '['],
-  ['Right Bracket', ']'],
-  ['Enter', '↵'],
-])
-
-// A trailing + is a key. Spaces separate Mac modifiers, but belong to names like "Left Bracket".
-const keySeparator = /\+(?=.)|(?<=[⌃⌥⇧⌘]) /u
-
-function keycaps(label: string) {
-  return label.split(keySeparator).map((key) => glyphs.get(key) ?? key)
-}
-
 function shortcutRow(keys: HostedKeys, [title, ...ids]: GuideEntry) {
-  const labels = ids.flatMap((id) => keys.label(id) ?? [])
-  const [first, ...rest] = labels.map(keycaps)
-  if (!first) return []
-  const modifiers = first.slice(0, -1)
-  const shared = rest.every(
-    (chord) => chord.length === first.length && modifiers.every((key, i) => key === chord[i]),
+  const bindings = ids.flatMap((id) => keys.keycaps(id) ?? [])
+  const strokes = bindings.flatMap((binding) =>
+    binding.strokes.map((parts, index) => ({ parts, continuation: index > 0 })),
   )
-  const alternatives = shared ? rest.map((chord) => chord.slice(-1)) : rest
-  return [{ title, label: labels.join(' or '), chords: [first].concat(alternatives) }]
+  const [first, ...rest] = strokes
+  if (!first) return []
+  const modifiers = first.parts.slice(0, -1)
+  const shared = rest.every(
+    ({ parts, continuation }) =>
+      !continuation &&
+      parts.length === first.parts.length &&
+      modifiers.every((key, i) => key === parts[i]),
+  )
+  if (shared) {
+    for (const stroke of rest) stroke.parts = stroke.parts.slice(-1)
+  }
+  const label = bindings.map((binding) => binding.label).join(' or ')
+  return [{ title, label, strokes }]
 }
 
 /** Show common modifiers once, keeping the complete hosted labels for screen readers. */

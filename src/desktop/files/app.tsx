@@ -14,9 +14,15 @@ import { Action, Actions, type Begin, type Edit, EditForm } from './actions'
 import { fileType } from './list'
 import type { FilesModel, FilesState } from './model'
 import { Places, Toolbar } from './navigation'
+import type { BindFileItem } from './shortcuts'
 import './files.css'
 
-const Key = { Escape: 'Escape', Rename: 'F2', Delete: 'Delete' } as const
+const ESCAPE = 'Escape'
+
+interface FilesProps {
+  model: FilesModel
+  bindItem: BindFileItem
+}
 
 function Glyph(props: { entry: FileEntry }) {
   return (
@@ -46,26 +52,29 @@ function Glyph(props: { entry: FileEntry }) {
   )
 }
 
-function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
+function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
+  let button!: HTMLButtonElement
   const canRemove = () => props.model.canRemove(props.entry)
   const canEdit = () => props.model.canRename || canRemove()
-  function edit() {
-    const action = props.model.canRename ? Action.Rename : Action.Delete
+  function edit(action: typeof Action.Rename | typeof Action.Delete) {
+    if (action === Action.Rename ? !props.model.canRename : !canRemove()) return false
     props.begin({ action, entry: props.entry })
+    return true
   }
-  function shortcut(event: KeyboardEvent) {
-    if (event.isComposing) return
-    if (event.key === Key.Rename && props.model.canRename) edit()
-    if (event.key === Key.Delete && canRemove())
-      props.begin({ action: Action.Delete, entry: props.entry })
-  }
+  const menu = () => edit(props.model.canRename ? Action.Rename : Action.Delete)
+  onSettled(() =>
+    props.bindItem(button, {
+      rename: () => edit(Action.Rename),
+      remove: () => edit(Action.Delete),
+    }),
+  )
 
   return (
     <li
       onContextMenu={(event) => {
         if (!canEdit()) return
         event.preventDefault()
-        edit()
+        menu()
       }}
     >
       <button
@@ -73,7 +82,9 @@ function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
         title={props.entry.name}
         aria-label={props.entry.name}
         onClick={() => void props.model.open(props.entry.path)}
-        onKeyDown={shortcut}
+        ref={(el) => {
+          button = el
+        }}
       >
         <Glyph entry={props.entry} />
         <bdi>{props.entry.name}</bdi>
@@ -84,7 +95,7 @@ function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
           class='wf-more'
           aria-label={(props.model.canRename ? 'Actions for ' : 'Delete ') + props.entry.name}
           title={props.model.canRename ? 'File actions' : Action.Delete}
-          onClick={edit}
+          onClick={menu}
         >
           <Show when={props.model.canRename} fallback={<Trash2 size={16} />}>
             <Ellipsis size={16} />
@@ -95,7 +106,7 @@ function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
   )
 }
 
-export function FilesApp(props: { model: FilesModel }) {
+export function FilesApp(props: FilesProps) {
   const model = createMemo(() => props.model)
   const [state, setState] = createSignal(() => model().state)
   const [edit, setEdit] = createSignal<Edit>()
@@ -140,7 +151,7 @@ export function FilesApp(props: { model: FilesModel }) {
   }
 
   function escape(event: KeyboardEvent) {
-    if (event.key !== Key.Escape || event.isComposing) return
+    if (event.key !== ESCAPE || event.isComposing) return
     if (edit()) return close()
     if (searching()) return toggle()
     if (state().preview) void model().closePreview()
@@ -174,7 +185,9 @@ export function FilesApp(props: { model: FilesModel }) {
                     </li>
                   }
                 >
-                  {(entry) => <Item entry={entry()} model={model()} begin={begin} />}
+                  {(entry) => (
+                    <Item entry={entry()} model={model()} bindItem={props.bindItem} begin={begin} />
+                  )}
                 </For>
               </ul>
             }

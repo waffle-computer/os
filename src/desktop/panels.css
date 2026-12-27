@@ -59,6 +59,10 @@
     gap: 10px;
     width: 100%;
   }
+  & button:focus-visible {
+    outline: none;
+    background: var(--hi);
+  }
   & kbd {
     margin-left: auto;
   }
@@ -327,10 +331,6 @@
     margin-left: auto;
     white-space: nowrap;
     color: var(--subtle);
-  }
-  & button:focus-visible {
-    outline: none;
-    background: var(--hi);
   }
   & .context-snap {
     display: flex;

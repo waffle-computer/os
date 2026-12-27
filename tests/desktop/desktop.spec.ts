@@ -1,6 +1,8 @@
 import { expect, test, type Page, type Locator } from '@playwright/test'
+import { typeLikeAMac } from '../mac-keyboard'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const item = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true })
 const task = (page: Page, name: string) =>
   page.getByRole('navigation', { name: 'Taskbar' }).getByRole('button', { name, exact: true })
 const commandSearch = (page: Page) =>
@@ -18,6 +20,7 @@ test.beforeEach(async ({ page }) => {
   const seen: string[] = []
   errors.set(page, seen)
   page.on('pageerror', (error) => seen.push(error.message))
+  await typeLikeAMac(page.context())
   await page.goto('/')
   await expect(terminal(page)).toBeVisible()
 })
@@ -91,9 +94,16 @@ test('only the logo and workspaces stay beside the clock after full screen', asy
   await expect(exit).toBeVisible()
   await expectClockAtRight(page)
   await exit.click()
+  await page.keyboard.type('draft')
+  await expect(promptLine(page)).toHaveText(/❯ draft$/)
   await expect(exit).toHaveCount(0)
   await expect(button(page, 'Maximize')).toBeVisible()
   await expectClockAtRight(page)
+  await page.keyboard.press('Alt+Shift+f')
+  await exit.press('Enter')
+  await page.keyboard.type(' continued')
+  await expect(promptLine(page)).toHaveText(/❯ draft continued$/)
+  await expect(exit).toHaveCount(0)
 })
 
 test('the taskbar shows icons and reveals labels on hover and focus', async ({ page }) => {
@@ -130,7 +140,15 @@ test('the taskbar shows icons and reveals labels on hover and focus', async ({ p
 
 test('hosted shortcuts open one search and act on the captured client', async ({ page }) => {
   const shortcut = await task(page, 'Command bar').getAttribute('aria-keyshortcuts')
-  await terminal(page).press(shortcut === 'Meta+P' ? 'Meta+p' : 'Alt+Shift+k')
+  const chord = shortcut === 'Meta+P' ? 'Meta+p' : 'Alt+Shift+k'
+  await terminal(page).press(chord)
+  await expect(commandSearch(page)).toBeFocused()
+  await page.keyboard.press(chord)
+  await expect(commandSearch(page)).toHaveCount(0)
+  await expect(terminal(page)).toBeFocused()
+  await button(page, 'Waffle OS menu').click()
+  await expect(item(page, 'Command bar')).toBeFocused()
+  await page.keyboard.press(chord)
   await expect(commandSearch(page)).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
@@ -154,7 +172,8 @@ test('the Apple key label and actual Command+P binding agree', async ({ page }) 
   await expect(tooltip.locator('kbd')).toHaveText(/⌘\s*P/)
   await terminal(page).press('Meta+p')
   await expect(commandSearch(page)).toBeFocused()
-  await page.keyboard.press('Escape')
+  await page.keyboard.press('Meta+p')
+  await expect(commandSearch(page)).toHaveCount(0)
   await expect(terminal(page)).toBeFocused()
 })
 
@@ -264,14 +283,14 @@ test('change the theme, lock and unlock without running background commands', as
   await button(page, 'Desktop').click()
   const logo = await rect(button(page, 'Waffle OS menu'))
   await page.mouse.click(logo.x + logo.width / 2, 0)
-  const menu = page.getByRole('region', { name: 'Waffle OS menu' })
+  const menu = page.getByRole('menu', { name: 'Waffle OS menu' })
   const bounds = await rect(menu)
   expect(bounds.y).toBe((await rect(topBar(page))).height + 6)
   expect(bounds.width).toBeLessThan(page.viewportSize()!.width / 3)
-  await expect(menu.getByRole('button', { name: /layout|floating|tiling|scrolling/i })).toHaveCount(
-    0,
-  )
-  await menu.getByRole('button', { name: 'Themes' }).click()
+  await expect(
+    menu.getByRole('menuitem', { name: /layout|floating|tiling|scrolling/i }),
+  ).toHaveCount(0)
+  await item(page, 'Themes').click()
   await expect(menu).toBeHidden()
   await expect(page.getByRole('region', { name: 'Appearance' })).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Settings' })).toHaveCount(1)
@@ -346,8 +365,8 @@ test.describe('touch', () => {
     await task(page, 'Settings').tap()
     await button(page, 'Desktop').tap()
     await button(page, 'Waffle OS menu').tap()
-    await expectTouchTargets(button(page, 'Themes'), button(page, 'Lock screen'))
-    await button(page, 'Themes').tap()
+    await expectTouchTargets(item(page, 'Themes'), item(page, 'Lock screen'))
+    await item(page, 'Themes').tap()
     await expect(button(page, 'Nord')).toBeVisible()
     await expect(page.locator('.wos-win:visible')).toHaveCount(1)
     await task(page, 'App overview').tap()
@@ -359,7 +378,7 @@ test.describe('touch', () => {
     await result(page, 'Tokyo Night').tap()
     await expect(page.locator('.desktop-layer')).toBeHidden()
     await button(page, 'Waffle OS menu').tap()
-    await button(page, 'Lock screen').tap()
+    await item(page, 'Lock screen').tap()
     await page.locator('.lock-clock').tap()
     await button(page, 'Unlock').tap()
     await expect(task(page, 'Settings')).toHaveAttribute('aria-current', 'true')
@@ -378,7 +397,7 @@ test.describe('touch', () => {
     await expect(button(page, 'Desktop 2')).toHaveAttribute('aria-current', 'true')
     await expectClockAtRight(page)
     await button(page, 'Waffle OS menu').tap()
-    await expectTouchTargets(button(page, 'Themes'), button(page, 'Lock screen'))
+    await expectTouchTargets(item(page, 'Themes'), item(page, 'Lock screen'))
   })
 })
 

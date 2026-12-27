@@ -1,10 +1,12 @@
 import { Button } from '@kobalte/core/button'
 import { ALargeSmall, Keyboard, Palette, PanelsTopLeft, Terminal } from '@lucide/solid'
 import { createEffect, createSignal, For, Show } from 'solid-js'
+import { bindTerminalFont } from '../../terminal/appearance'
 import type { LayoutModeValue } from '../../wm'
 import type { CardPicker } from '../card-picker'
 import type { shortcuts } from '../keys'
 import { ranges, type Settings } from '../preferences'
+import { desktopFont } from '../themes/colors'
 import { Appearance } from './appearance'
 import { ariaState, Range, type SettingsView } from './controls'
 import { Desktop } from './desktop'
@@ -92,25 +94,39 @@ export function SettingsApp(props: SettingsProps) {
 }
 
 function TerminalSettings(props: SettingsView) {
+  let sample!: HTMLDivElement
+  createEffect(
+    () => props.prefs.font,
+    (size) => bindTerminalFont(sample, desktopFont(size)),
+  )
   return (
     <>
       <header class='font-heading'>
         <h3>JetBrains Mono</h3>
         <span>{props.prefs.font} px</span>
       </header>
-      <div class='settings-terminal' style={{ '--max-font': ranges.font.max + 'px' }}>
-        <b>waffle-os</b> <span>main</span>{' '}
-        <code>
-          <strong>❯</strong> git status
-        </code>
-        <br />
-        On branch main
-        <br />
-        Working tree clean
-        <br />
-        <br />
-        <strong>❯</strong> echo '0 O 1 l I'
-        <br />0 O 1 l I
+      <div
+        class='settings-terminal'
+        role='group'
+        aria-label='Terminal font preview'
+        ref={(el) => {
+          sample = el
+        }}
+        style={{ '--max-font': ranges.font.max + 'px' }}
+      >
+        <div>
+          ABCDEFGHIJKLM
+          <wbr />
+          NOPQRSTUVWXYZ
+        </div>
+        <div>
+          abcdefghijklm
+          <wbr />
+          nopqrstuvwxyz
+        </div>
+        <div>0123456789</div>
+        <div class='similar-glyphs'>{'0Oo  1Il|  2Z  5S  8B'}</div>
+        <div>{'() [] {} <> /\\ :; ,.'}</div>
       </div>
       <div class='settings-options'>
         <Range

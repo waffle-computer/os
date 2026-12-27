@@ -103,6 +103,9 @@ test('Files preserves focus on external changes and releases each model', async 
     await expect(create).toHaveCount(0)
     await expect(items.getByRole('button', { name: 'Actions for notes' })).toHaveCount(0)
     expect(await subscriptions()).toEqual([0, 1])
+    await notes.press('F2')
+    await notes.press('Delete')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await notes.click()
     await expect(items).toHaveText('This folder is empty')
   } finally {

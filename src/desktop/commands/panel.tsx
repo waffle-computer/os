@@ -17,7 +17,7 @@ import './panel.css'
 
 export interface CommandPanelProps {
   readonly items: readonly Command[]
-  readonly keys: HostedKeys
+  readonly keys: Pick<HostedKeys, 'scope' | 'label'>
   readonly shortcut?: string | null
   ref?(panel: HTMLElement): void
   onDismiss(): void

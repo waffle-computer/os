@@ -145,37 +145,27 @@
 }
 
 .settings-terminal {
-  --line-height: 1.52;
   --lines: 6;
   --padding: 17px;
-  font: 450 var(--font)/var(--line-height) var(--mono);
-  letter-spacing: -0.015em;
+  display: grid;
+  align-content: center;
+  text-align: center;
+  font-variant-ligatures: none;
   background: var(--background);
   color: var(--foreground);
   border-radius: 10px;
   box-shadow: inset 0 0 0 1px var(--border);
   /* Keep the slider still as the sample grows. */
-  min-height: calc(var(--lines) * var(--max-font) * var(--line-height) + 2 * var(--padding));
+  min-height: calc(var(--lines) * var(--max-font) * 1.35 + 2 * var(--padding));
   padding: var(--padding);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 
-  & b {
-    color: var(--bright_blue);
-  }
-
-  & span {
-    color: var(--bright_magenta);
-  }
-
-  & strong {
-    color: var(--green);
-  }
-
-  & code {
-    font: inherit;
-    display: inline-block;
+  & .similar-glyphs {
+    margin-top: 1lh;
+    white-space: pre-wrap;
+    color: var(--settings-accent);
   }
 }
 
@@ -219,7 +209,7 @@
 
 @container settings (max-width: 430px) {
   .settings-terminal {
-    --lines: 7;
+    --lines: 8;
     --padding: 13px;
   }
 }

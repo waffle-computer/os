@@ -1,6 +1,6 @@
 import { For, Show, onSettled } from 'solid-js'
 import { WindowKind, WmCommandKind } from '../wm'
-import { bindMenuNavigation } from '../ui/shell/menu-navigation'
+import { bindMenuNavigation, MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { matchesApp, Panel, pinned } from './contracts'
 import {
   taskChoices,
@@ -24,7 +24,6 @@ export interface Context {
 
 const INSET = 8
 const GAP = 4
-const OUTSIDE_TAB_ORDER = -1
 
 function windowContext(d: Desktop, target: Element) {
   const frame = target.closest<HTMLElement>('.wos-win[data-window-id]')
@@ -120,7 +119,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
     const observer = new ResizeObserver(place)
     observer.observe(d.stage)
     observer.observe(menu)
-    const release = bindMenuNavigation(d.wm.keys, menu, dismiss, d.signal)
+    const release = bindMenuNavigation(d.panelKeys, menu, dismiss, d.signal)
     const view = d.doc.defaultView!
     view.addEventListener('blur', dismiss)
     view.addEventListener('resize', dismiss)
@@ -143,7 +142,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
           role='menuitem'
           aria-label={choice.title}
           aria-description={choice.hint}
-          tabindex={OUTSIDE_TAB_ORDER}
+          tabindex={MENU_ITEM_TAB_INDEX}
           onClick={() => d.pickContext(context, choice)}
         >
           <Icon size={split ? 19 : 16} />

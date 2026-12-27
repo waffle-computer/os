@@ -3,6 +3,7 @@ import {
   createBrowserDispatcher,
   detectPlatform,
   formatForDisplay,
+  parseShortcut,
   type BrowserDispatcher,
   type FocusNodeOptions,
   type HostedFocusNode,
@@ -40,6 +41,8 @@ export interface HostedKeys {
   addKeymap(entries: readonly KeymapEntry[]): () => void
   /** A command's first binding as this platform shows it, or `null` when it has none. */
   label(command: string): string | null
+  /** The same binding as individual keys, grouped by stroke, plus its full platform label. */
+  keycaps(command: string): { label: string; strokes: string[][] } | null
 }
 
 // A caller may use the same entry for several nodes or for a global remap.
@@ -135,12 +138,19 @@ export class ShortcutScopes implements HostedKeys {
   label(command: string): string | null {
     return this.#keymap.label(command)
   }
+
+  keycaps(command: string) {
+    return this.#keymap.keycaps(command)
+  }
 }
 
 /** "Maximize (Alt+Shift+M)", or the bare text when the command has no binding. */
 export function withShortcut(text: string, label: string | null): string {
   return label === null ? text : `${text} (${label})`
 }
+
+const symbolKeys = { Minus: '−', '-': '−' }
+const pcKeys = { ...symbolKeys, Space: 'Space' }
 
 /**
  * The one keymap for the window manager and every owner above it. Each document gets its own
@@ -166,14 +176,35 @@ export class Keymap {
     }
   }
 
-  /** macOS shows symbols (⌥ ⇧ ↵); other platforms spell keys out (Alt+Shift+Enter). */
-  label(command: string): string | null {
-    const binding = this.#entries.find((entry) => 'command' in entry && entry.command === command)
-    if (!binding) return null
+  #binding(command: string) {
+    return this.#entries.find((entry) => 'command' in entry && entry.command === command)
+  }
+
+  #label(binding: KeymapEntry) {
     return formatForDisplay(binding.keys, {
       platform: this.platform,
       useSymbols: { keys: this.platform === 'mac' },
     })
+  }
+
+  /** macOS shows symbols (⌥ ⇧ ↵); other platforms spell keys out (Alt+Shift+Enter). */
+  label(command: string): string | null {
+    const binding = this.#binding(command)
+    return binding ? this.#label(binding) : null
+  }
+
+  keycaps(command: string) {
+    const binding = this.#binding(command)
+    if (!binding) return null
+    // Formatting a whole sequence with parts: true would flatten the stroke boundaries.
+    const shortcut = parseShortcut(binding.keys)
+    if (!shortcut.ok) return null
+    const platform = this.platform
+    const keyLabels = platform === 'mac' ? symbolKeys : pcKeys
+    const strokes = shortcut.value.map((stroke) =>
+      formatForDisplay(stroke, { platform, parts: true, keyLabels }),
+    )
+    return { label: this.#label(binding), strokes }
   }
 
   /** A dispatcher for `doc` that follows this keymap until `signal` aborts. */

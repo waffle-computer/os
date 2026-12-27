@@ -1,4 +1,5 @@
 export { FilesApp } from './app'
+export { fileShortcuts, type BindFileItem } from './shortcuts'
 export { FilesModel, type FilesState } from './model'
 export { type FileEntry, Kind } from '../../session/home/files'
 export { View, Sort } from './list'

@@ -28,6 +28,44 @@ test.beforeEach(async ({ page }) => {
   await expect(terminal(page)).toBeFocused()
 })
 
+test('the system menu navigates live choices and returns typing on dismissal', async ({ page }) => {
+  const trigger = page.getByRole('button', { name: 'Waffle OS menu' })
+  const menu = page.getByRole('menu', { name: 'Waffle OS menu' })
+  const first = item(page, 'Command bar')
+  const last = item(page, 'Lock screen')
+  const terminalAction = item(page, 'New terminal')
+  await trigger.press('Enter')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(last).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(last).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(first).toBeFocused()
+
+  // A host can withdraw and restore an action while the menu is open.
+  await terminalAction.evaluate((button: HTMLButtonElement) => {
+    button.disabled = true
+  })
+  await page.keyboard.press('ArrowDown')
+  await expect(item(page, 'Workspaces')).toBeFocused()
+  await terminalAction.evaluate((button: HTMLButtonElement) => {
+    button.disabled = false
+  })
+  await page.keyboard.press('ArrowUp')
+  await expect(terminalAction).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(terminal(page)).toBeFocused()
+  await trigger.click()
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(menu).toHaveCount(0)
+  await expect(terminal(page)).toBeFocused()
+})
+
 test('successive right clicks target the output, wallpaper, taskbar and title', async ({
   page,
 }) => {
