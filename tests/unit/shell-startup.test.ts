@@ -1,5 +1,5 @@
 import { shareTerminal } from '@waffle-os/runtime/workspaces'
-import { afterEach, expect, jest, test } from 'bun:test'
+import { afterEach, expect, jest, mock, test } from 'bun:test'
 import {
   LINE_EDITOR_READS,
   ShellReadiness,
@@ -298,23 +298,38 @@ test('finished lines are not a prompt, however long they stand', async () => {
   await io.closeAndDrain()
 })
 
-test('a program that never prompts still gets Ctrl+C in the end', async () => {
-  const { io, events } = attached({ waits: { limitMs: QUICK, promptMs: NEVER } })
-  const sent = io.send(encode(`ls\r${CTRL_C}pwd\r`))
-  expect(await io.ready).toBe(ShellReadiness.Ready)
-  await sent
-  expect(events).toEqual([`in:${CTRL_C}pwd\r`])
-})
-
 const WAITS: StartupWaits = { limitMs: 1_000, promptMs: 400 }
+
+test('a silent program gets typing and Ctrl+C once, then its line editor signals Ready', async () => {
+  jest.useFakeTimers()
+  const { io, events, show } = attached({ waits: WAITS })
+  const { ready } = io
+  const sent = io.send(encode(`ls\r${CTRL_C}pwd\r`))
+  jest.advanceTimersByTime(WAITS.limitMs - 1)
+  expect(events).toEqual([])
+  jest.advanceTimersByTime(1)
+  await sent
+  await io.send(encode('date\r'))
+  expect(events).toEqual([`in:${CTRL_C}pwd\r`, 'in:date\r'])
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  expect(await Promise.race([ready, Promise.resolve()])).toBeUndefined()
+
+  show(prompt)
+  expect(await ready).toBe(ShellReadiness.Ready)
+  await io.send(encode('id\r'))
+  expect(events).toEqual([`in:${CTRL_C}pwd\r`, 'in:date\r', `out:${prompt}`, 'in:id\r'])
+  await io.closeAndDrain()
+})
 
 /** One program's startup on a clock the test moves. */
 function starting() {
   jest.useFakeTimers()
   let parked = false
-  const startup = new ShellStartup({ waits: WAITS, parked: () => parked }, () => {})
+  const release = mock(() => {})
+  const startup = new ShellStartup({ waits: WAITS, parked: () => parked }, release)
   return {
     startup,
+    release,
     show: (text: string) => startup.observe(encode(text)),
     park(next: boolean) {
       parked = next
@@ -323,12 +338,17 @@ function starting() {
   }
 }
 
-for (const { name, output, wait } of [
-  { name: 'a standing prompt', output: '$ ', wait: WAITS.promptMs },
-  { name: 'a program that never prompts', output: 'Loading\r\n', wait: WAITS.limitMs },
+for (const { name, output, wait, expected } of [
+  { name: 'a standing prompt', output: '$ ', wait: WAITS.promptMs, expected: ShellReadiness.Ready },
+  {
+    name: 'the input deadline after a finished line',
+    output: 'Loading\r\n',
+    wait: WAITS.limitMs,
+    expected: ShellReadiness.Starting,
+  },
 ]) {
   test(`time spent parked does not count towards ${name}`, () => {
-    const { startup, show, park } = starting()
+    const { startup, show, park, release } = starting()
     show(output)
     jest.advanceTimersByTime(50)
     for (const parkedFor of [wait - 60, wait * 10]) {
@@ -340,10 +360,29 @@ for (const { name, output, wait } of [
     }
     jest.advanceTimersByTime(wait - 91)
     expect(startup.readiness).toBe(ShellReadiness.Starting)
+    expect(release).not.toHaveBeenCalled()
     jest.advanceTimersByTime(2)
-    expect(startup.readiness).toBe(ShellReadiness.Ready)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(startup.readiness).toBe(expected)
   })
 }
+
+test('a plain prompt keeps its own wait across the typing deadline and parking', async () => {
+  const { startup, show, park, release } = starting()
+  jest.advanceTimersByTime(WAITS.limitMs - 1)
+  show(PROMPT)
+  jest.advanceTimersByTime(1)
+  expect(release).toHaveBeenCalledTimes(1)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  park(true)
+  jest.advanceTimersByTime(WAITS.limitMs)
+  park(false)
+  jest.advanceTimersByTime(WAITS.promptMs - 2)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  jest.advanceTimersByTime(1)
+  expect(await startup.ready).toBe(ShellReadiness.Ready)
+  expect(release).toHaveBeenCalledTimes(1)
+})
 
 test('output shown while parked starts its wait when the storage is back', () => {
   const { startup, show, park } = starting()

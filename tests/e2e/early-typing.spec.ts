@@ -344,18 +344,26 @@ test('a startup file that prompts for something takes the typing', async ({ page
   await ready(page)
 })
 
-test('a program that never prompts still gets the keyboard', async ({ page, browserName }) => {
+test('a silent startup file gets the keyboard while Ready waits for Bash', async ({
+  page,
+  browserName,
+}) => {
   test.skip(browserName !== 'chromium', 'It waits out the longest hold, the same in every engine.')
+  const lines = '/tmp/lines'
   await bootWithStartupFile(page, ShellMode.Desktop, [
-    'read -r line',
-    `echo "line $line" >>/tmp/lines`,
+    'read -rs first',
+    `echo "$first" >${lines}`,
+    'read -rs second',
+    `echo "$second" >>${lines}`,
   ])
   await enter(page, 'quiet')
   await expect(status(page)).toHaveText(STARTING)
-  await expect
-    .poll(() => readLines(page, '/tmp/lines'), { timeout: 90_000 })
-    .toEqual(['line quiet'])
+  await expect.poll(() => readLines(page, lines), { timeout: 90_000 }).toEqual(['quiet'])
+  await expect(status(page)).toHaveText(STARTING)
+  expect(await screen(page)).not.toContain(PROMPT.trimEnd())
+  await enter(page, 'again')
   await ready(page)
+  expect(await readLines(page, lines)).toEqual(['quiet', 'again'])
 })
 
 test('with no terminal left the page says so, until a new terminal has one', async ({ page }) => {

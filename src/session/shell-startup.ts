@@ -1,24 +1,20 @@
-/** Whether the program in a terminal takes typing yet. */
+/** What the terminal has observed about its shell. */
 export const ShellReadiness = {
-  /** Still starting: input is held. */
+  /** No prompt observed yet. Typing can still reach a promptless program after the input deadline. */
   Starting: 'starting',
-  /** At its first prompt, or past the wait for one: input reaches it. */
+  /** The shell started its line editor or left a plain prompt on screen. */
   Ready: 'ready',
   /** It failed, exited or was closed: input goes nowhere. */
   Ended: 'ended',
 } as const
 export type ShellReadiness = (typeof ShellReadiness)[keyof typeof ShellReadiness]
 
-/** How the wait for a program, or the terminal after it, ended. */
-export const StartupEnd = {
-  /** Its line editor is reading: the program is at its prompt. */
+/** The two signs of a prompt in the guest's output. */
+export const ShellPrompt = {
   LineEditor: 'line-editor',
-  /** A wait ran out, so it may be at a plain prompt or still busy. */
-  Waited: 'waited',
-  /** The terminal went. */
-  Gone: 'gone',
+  Plain: 'plain',
 } as const
-export type StartupEnd = (typeof StartupEnd)[keyof typeof StartupEnd]
+export type ShellPrompt = (typeof ShellPrompt)[keyof typeof ShellPrompt]
 
 /** What each terminal says about its program, the same for the console and a terminal window. */
 export interface ShellSignal {
@@ -102,16 +98,15 @@ export interface StartupOptions {
 }
 
 /**
- * Watches one terminal's output until its program takes input. The program says so itself by
- * starting a line editor. One that has none is ready once its last line stands unfinished, as a
- * prompt does, and any other once `limitMs` passed, so it never holds typing for ever.
+ * A startup file can read input without printing a prompt. Release typing after `limitMs` so it
+ * can finish, but keep watching for a line editor or a standing prompt before reporting Ready.
  */
 export class ShellStartup implements ShellSignal {
   private state: ShellReadiness = ShellReadiness.Starting
   private readonly settled = Promise.withResolvers<ShellReadiness>()
   private readonly decoder = new TextDecoder('latin1')
   private readonly waits: StartupWaits
-  private readonly limit: Countdown
+  private limit?: Countdown
   private prompt?: Countdown
   /** The end of the output so far, which may hold the start of the sequence. */
   private tail = ''
@@ -119,11 +114,11 @@ export class ShellStartup implements ShellSignal {
 
   constructor(
     private readonly options: StartupOptions,
-    /** Runs when the wait ends, before `ready` settles, and when a ready terminal goes. */
-    private readonly onSettled: (end: StartupEnd) => void,
+    /** Runs once, without a prompt if the input deadline came first. */
+    private readonly onRelease: (prompt?: ShellPrompt) => void,
   ) {
     this.waits = options.waits ?? DEFAULT_WAITS
-    this.limit = this.readyAfter(this.waits.limitMs)
+    this.limit = this.after(this.waits.limitMs, () => this.releaseInput())
   }
 
   get readiness(): ShellReadiness {
@@ -140,13 +135,15 @@ export class ShellStartup implements ShellSignal {
     const output = this.decoder.decode(bytes)
     const text = this.tail + output
     if (text.includes(LINE_EDITOR_READS)) {
-      this.settle(StartupEnd.LineEditor)
+      this.prompted(ShellPrompt.LineEditor)
       return
     }
     this.tail = text.slice(1 - LINE_EDITOR_READS.length)
     this.line = lastLine(this.line + output)
     this.prompt?.pause()
-    this.prompt = this.line ? this.readyAfter(this.waits.promptMs) : undefined
+    this.prompt = this.line
+      ? this.after(this.waits.promptMs, () => this.prompted(ShellPrompt.Plain))
+      : undefined
   }
 
   /** The storage was parked or came back: the waits stop, or go on with the time they had left. */
@@ -160,21 +157,31 @@ export class ShellStartup implements ShellSignal {
 
   /** The terminal is going, whether or not its program was ready. */
   end(): void {
-    this.settle(StartupEnd.Gone)
+    if (this.state === ShellReadiness.Ended) return
+    this.state = ShellReadiness.Ended
+    this.limit?.pause()
+    this.prompt?.pause()
+    this.settled.resolve(this.state)
   }
 
-  private readyAfter(ms: number): Countdown {
-    const wait = new Countdown(ms, () => this.settle(StartupEnd.Waited))
+  private after(ms: number, done: () => void): Countdown {
+    const wait = new Countdown(ms, done)
     if (!this.options.parked?.()) wait.run()
     return wait
   }
 
-  private settle(end: StartupEnd): void {
-    if (this.state === ShellReadiness.Ended) return
-    this.state = end === StartupEnd.Gone ? ShellReadiness.Ended : ShellReadiness.Ready
+  private releaseInput(prompt?: ShellPrompt): void {
+    if (!this.limit) return
     this.limit.pause()
+    this.limit = undefined
+    this.onRelease(prompt)
+  }
+
+  private prompted(prompt: ShellPrompt): void {
+    if (this.state !== ShellReadiness.Starting) return
+    this.state = ShellReadiness.Ready
     this.prompt?.pause()
-    this.onSettled(end)
+    this.releaseInput(prompt)
     this.settled.resolve(this.state)
   }
 }

@@ -1,8 +1,8 @@
 import type { RemoteTerminal, SharedTerminal } from '@waffle-os/runtime/workspaces'
 import {
+  ShellPrompt,
   ShellReadiness,
   ShellStartup,
-  StartupEnd,
   type ShellSignal,
   type StartupOptions,
 } from './shell-startup'
@@ -201,8 +201,8 @@ interface AttachedTerminal {
 }
 
 /**
- * The one reader and bounded writer for an attached terminal. A local shell holds early
- * typing until its prompt. A mirror declines typing until the display has taken the replay.
+ * The one reader and bounded writer for an attached terminal. A local shell holds early typing
+ * until its prompt or the input deadline. A mirror declines typing until the display takes the replay.
  */
 export class TerminalIo implements ShellSignal {
   private grid: TerminalGeometry
@@ -278,11 +278,8 @@ export class TerminalIo implements ShellSignal {
     tty.resize(this.grid.cols, this.grid.rows)
     const abort = new AbortController()
     const input = new BoundedInput(tty, abort.signal, answer)
-    const settle = (end: StartupEnd) => {
-      if (end === StartupEnd.Gone) void input.stop()
-      else input.release(end === StartupEnd.LineEditor)
-    }
-    const startup = answer ? new ShellStartup(this.startupOptions, settle) : new Replay()
+    const release = (prompt?: ShellPrompt) => input.release(prompt === ShellPrompt.LineEditor)
+    const startup = answer ? new ShellStartup(this.startupOptions, release) : new Replay()
     const reader = readOutput(
       tty,
       () => (answer || !abort.signal.aborted ? this.output : undefined),

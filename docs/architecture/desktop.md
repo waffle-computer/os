@@ -24,7 +24,9 @@ The local host 11 trial verified archives for 48 rebuilt programs. Separate runs
 
 Paint [firmware](../../index.html) immediately. Let F2 or a tap interrupt [automatic startup](../../src/main.ts) until handoff. `?boot=menu` waits for a choice without loading the system. Honor a selected or remembered Console mode. Retire firmware input before starting the host. Keep diagnostics read-only and require confirmation for a home reset.
 
-[Session](../../src/session/session.ts) owns the OPFS lease, verified image, Wayland and host control sockets, and `/sbin/init`. For each new boot, `ShellUi.booted(admit)` calls `admit()` once to present init's login shell through `Terminals` and Ghostty. Preserve early typing. The system can reach `Phase.Ready` while Bash is starting. Wait for [shell readiness](owners.md#shell-readiness) before showing Ready. Save notifications, unlock and view changes must leave the same shell running.
+[Session](../../src/session/session.ts) owns the OPFS lease, verified image, Wayland and host control sockets, and `/sbin/init`. For each new boot, `ShellUi.booted(admit)` calls `admit()` once to present init's login shell through `Terminals` and Ghostty. Preserve early typing. Save notifications, unlock and view changes must leave the same shell running.
+
+Show Ready only when the terminal in view reports [`ShellReadiness.Ready`](owners.md#shell-readiness). The guest must start its line editor or leave a plain prompt on screen. The system can reach `Phase.Ready` and init can report `tty-started` while Bash is still starting. After 30 seconds of unparked time the terminal releases typing so a promptless program can read it. Keep showing "Starting shell…" until the guest supplies a signal or exits. Only the guest can print a prompt.
 
 ### 2. Attach Solid to the page host
 
@@ -66,7 +68,7 @@ Treat guest output, names, contents, snapshots and themes as untrusted. Render t
 
 Run the [verification map](../../AGENTS.md#verification-map) with frozen dependencies. Exercise the built site at `/` in Chromium, Firefox and WebKit. Record release pins, browser results and failures. Keep fixtures in tests only. They must never reach users or stand in for a production pass.
 
-1. Hold startup downloads. Check visible firmware, F2, tap, menu isolation, both modes, cancelled reset, failed boot, retry and halt. Delay guest output and verify a blank terminal. Resume automatic boot. Check one Bash prompt, a pipeline typed early and a second terminal with a distinct PID.
+1. Hold startup downloads. Check visible firmware, F2, tap, menu isolation, both modes, cancelled reset, failed boot, retry and halt. Delay guest output and verify a blank terminal. Have a silent startup file read typed input after the deadline. Verify there is still no prompt or Ready status. Let Bash finish starting and check one real prompt, a pipeline typed early and a second terminal with a distinct PID.
 2. Focus and close Files and Settings through the WM. Swap views with apps open, then fail a live view. Use the page's Retry. Both original shell PIDs must still accept input. Check for duplicate shortcuts and leftover app mounts.
 3. Create, append, rename and remove in Bash. The open folder, preview and search must update without reopening or saving. In Files, create a folder containing a file. From Bash, check both owners, append to that file and run `mkdir` in that folder. Fail `save`, retry and reload. Compare `cat` with the preview. Transfer leadership with Files open. The old port must refuse writes.
 4. For rename and recursive deletion, have Bash replace the selected entry after Files' last read but before mutation. Both actions must refuse and leave the replacement and its contents untouched. Also check normal rename, destination conflict and confirmed deletion before enabling the actions.
