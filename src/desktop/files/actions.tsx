@@ -103,8 +103,9 @@ export function EditForm(props: {
   function save(event: SubmitEvent) {
     event.preventDefault()
     if (props.saving) return
+    const form = event.currentTarget as HTMLFormElement
     void submit(props.model, props.edit, name?.value ?? '', content?.value ?? '').then((done) => {
-      if (done) props.close()
+      if (done && form.isConnected) props.close()
     })
   }
 
@@ -126,7 +127,7 @@ export function EditForm(props: {
                 ref={(el) => {
                   name = el
                 }}
-                value={entry()?.name ?? ''}
+                defaultValue={entry()?.name ?? ''}
               />
               <Show when={props.edit.action === Action.File}>
                 <textarea
@@ -168,7 +169,7 @@ export function EditForm(props: {
               cancel = el
             }}
             disabled={props.saving}
-            onClick={props.close}
+            onClick={() => props.close()}
           >
             Cancel
           </button>

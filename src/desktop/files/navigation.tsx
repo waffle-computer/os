@@ -26,9 +26,9 @@ interface NavigationProps {
   model: FilesModel
 }
 
-function PlaceIcon(props: { path: string }) {
+function placeIcon(path: string) {
   const size = 17
-  switch (props.path) {
+  switch (path) {
     case HOME_PATH:
       return <House size={size} />
     case '~/Projects':
@@ -40,11 +40,7 @@ function PlaceIcon(props: { path: string }) {
     case '~/Pictures':
       return <Image size={size} />
     default:
-      return props.path.startsWith('~/Projects/') ? (
-        <FolderGit2 size={size} />
-      ) : (
-        <Folder size={size} />
-      )
+      return path.startsWith('~/Projects/') ? <FolderGit2 size={size} /> : <Folder size={size} />
   }
 }
 
@@ -59,7 +55,7 @@ export function Places(props: NavigationProps) {
             aria-current={props.state.path === path ? 'true' : 'false'}
             onClick={() => void props.model.open(path)}
           >
-            <PlaceIcon path={path} />
+            {placeIcon(path)}
             <bdi>{path === HOME_PATH ? 'Home' : path.split('/').at(-1)}</bdi>
           </button>
         )}
@@ -101,6 +97,7 @@ function focus(input: HTMLInputElement) {
 }
 
 export function Toolbar(props: NavigationProps & { searching: boolean; toggle: () => void }) {
+  const filter = createMemo(() => props.state.filter)
   function changeView(value: string | null) {
     if (value === View.List || value === View.Grid) props.model.setView(value)
   }
@@ -140,7 +137,7 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
           aria-label='Filter this folder'
           placeholder='Filter this folder'
           ref={focus}
-          value={props.state.filter}
+          value={filter()}
           onInput={(event) => props.model.setFilter(event.currentTarget.value)}
         />
       </Show>
@@ -160,7 +157,7 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
           aria-label='Search folder'
           title='Search folder'
           aria-pressed={props.searching ? 'true' : 'false'}
-          onClick={props.toggle}
+          onClick={() => props.toggle()}
         >
           {props.searching ? <X size={17} /> : <Search size={16} />}
         </button>

@@ -1,38 +1,48 @@
 import { Braces, Ellipsis, FileCode2, FileText, Folder, Trash2, X } from '@lucide/solid'
-import { createSignal, For, onSettled, Show } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from 'solid-js'
 import { type FileEntry, Kind } from '../../session/home/files'
 import { Action, Actions, type Begin, type Edit, EditForm } from './actions'
 import { fileType } from './list'
-import type { FilesModel } from './model'
+import type { FilesModel, FilesState } from './model'
 import { Places, Toolbar } from './navigation'
 import './files.css'
 
 const Key = { Escape: 'Escape', Rename: 'F2', Delete: 'Delete' } as const
 
 function Glyph(props: { entry: FileEntry }) {
-  if (props.entry.kind === Kind.Directory)
-    return (
-      <span class='wf-folder'>
-        <Folder size={18} />
-      </span>
-    )
-  const name = props.entry.name
-  if (name.endsWith('.json'))
-    return (
-      <span class='wf-sheet wf-json'>
-        <Braces size={23} />
-      </span>
-    )
-  if (name.endsWith('.ts'))
-    return (
-      <span class='wf-sheet wf-code'>
-        <FileCode2 size={23} />
-      </span>
-    )
   return (
-    <span class='wf-sheet'>
-      <FileText size={23} />
-    </span>
+    <Switch
+      fallback={
+        <span class='wf-sheet'>
+          <FileText size={23} />
+        </span>
+      }
+    >
+      <Match when={props.entry.kind === Kind.Directory}>
+        <span class='wf-folder'>
+          <Folder size={18} />
+        </span>
+      </Match>
+      <Match when={props.entry.name.endsWith('.json')}>
+        <span class='wf-sheet wf-json'>
+          <Braces size={23} />
+        </span>
+      </Match>
+      <Match when={props.entry.name.endsWith('.ts')}>
+        <span class='wf-sheet wf-code'>
+          <FileCode2 size={23} />
+        </span>
+      </Match>
+    </Switch>
   )
 }
 
@@ -86,41 +96,43 @@ function Item(props: { entry: FileEntry; model: FilesModel; begin: Begin }) {
 }
 
 export function FilesApp(props: { model: FilesModel }) {
-  const [state, setState] = createSignal(props.model.state)
+  const model = createMemo(() => props.model)
+  const [state, setState] = createSignal(() => model().state)
   const [edit, setEdit] = createSignal<Edit>()
   const [searching, setSearching] = createSignal(false)
   let previousFocus: HTMLElement | null = null
 
-  onSettled(() => {
-    let location = props.model.state
-    return props.model.subscribe((next) => {
-      if (
-        location.path !== next.path ||
-        location.preview?.entry.path !== next.preview?.entry.path
-      ) {
-        setEdit(undefined)
-        setSearching(false)
-      }
+  function reset(next: FilesState) {
+    previousFocus = null
+    setEdit(undefined)
+    setSearching(Boolean(next.filter))
+  }
+
+  createEffect(model, (current) => {
+    let location: FilesState | undefined
+    return current.subscribe((next) => {
+      if (location?.path !== next.path || location.preview?.entry.path !== next.preview?.entry.path)
+        reset(next)
       location = next
       setState(next)
     })
   })
 
   function toggle() {
-    props.model.setFilter('')
+    model().setFilter('')
     setSearching((value) => !value)
   }
 
   function begin(next: Edit) {
     if (!edit() && document.activeElement instanceof HTMLElement)
       previousFocus = document.activeElement
-    props.model.clearError()
+    model().clearError()
     setEdit(next)
   }
 
   function close() {
-    if (props.model.state.saving) return
-    props.model.clearError()
+    if (model().state.saving) return
+    model().clearError()
     setEdit(undefined)
     onSettled(() => {
       previousFocus?.focus({ preventScroll: true })
@@ -131,20 +143,20 @@ export function FilesApp(props: { model: FilesModel }) {
     if (event.key !== Key.Escape || event.isComposing) return
     if (edit()) return close()
     if (searching()) return toggle()
-    if (state().preview) void props.model.closePreview()
+    if (state().preview) void model().closePreview()
   }
 
   const count = () => state().entries.length
   return (
     <div class='w-files' onKeyDown={escape}>
       <div class='wf-shell' inert={Boolean(edit())}>
-        <Places model={props.model} state={state()} />
+        <Places model={model()} state={state()} />
         <div class='wf-directory'>
-          <Toolbar model={props.model} state={state()} searching={searching()} toggle={toggle} />
+          <Toolbar model={model()} state={state()} searching={searching()} toggle={toggle} />
           <Show when={state().error && !edit()}>
             <div class='wf-error' role='alert'>
               {state().error}
-              <button aria-label='Dismiss error' onClick={() => props.model.clearError()}>
+              <button aria-label='Dismiss error' onClick={() => model().clearError()}>
                 <X size={15} />
               </button>
             </div>
@@ -155,13 +167,14 @@ export function FilesApp(props: { model: FilesModel }) {
               <ul class='wf-items' data-view={state().view} aria-label='Folder contents'>
                 <For
                   each={state().entries}
+                  keyed={(entry) => entry.path}
                   fallback={
                     <li class='wf-empty'>
                       {state().filter ? 'No matching files' : 'This folder is empty'}
                     </li>
                   }
                 >
-                  {(entry) => <Item entry={entry} model={props.model} begin={begin} />}
+                  {(entry) => <Item entry={entry()} model={model()} begin={begin} />}
                 </For>
               </ul>
             }
@@ -182,7 +195,7 @@ export function FilesApp(props: { model: FilesModel }) {
                 {count()} {count() === 1 ? 'item' : 'items'}
               </span>
             </Show>
-            <Actions model={props.model} entry={state().preview?.entry} begin={begin} />
+            <Actions model={model()} entry={state().preview?.entry} begin={begin} />
           </div>
         </div>
       </div>
@@ -190,7 +203,7 @@ export function FilesApp(props: { model: FilesModel }) {
         {(current) => (
           <EditForm
             edit={current}
-            model={props.model}
+            model={model()}
             saving={state().saving}
             error={state().error}
             begin={begin}
