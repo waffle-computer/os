@@ -1,9 +1,10 @@
-import { createEffect, For, onSettled } from 'solid-js'
+import { createEffect, For, onCleanup } from 'solid-js'
 import { FileText } from '@lucide/solid'
+import { layoutTitles } from '../src/desktop/actions'
 import type { ClientProps } from '../src/desktop/contracts'
 import { TerminalStyles, type TerminalAppearance } from '../src/terminal/appearance'
 import { mountTerminal } from './terminal'
-import { layoutName, loadMark } from './terminal-output'
+import { loadMark } from './terminal-output'
 
 export function previewTerminals() {
   const styles = new TerminalStyles()
@@ -12,13 +13,19 @@ export function previewTerminals() {
   function Terminal(props: ClientProps) {
     let mount!: HTMLDivElement
     let client: ReturnType<typeof mountTerminal> | undefined
-    const refresh = () => client?.refresh()
-    createEffect(() => props.preferences.theme, refresh)
-    createEffect(() => layoutName(props), refresh)
-    onSettled(() => {
-      client = mountTerminal(mount, styles, mark, props)
-      return client.dispose
-    })
+    createEffect(
+      () => ({
+        theme: props.preferences.theme,
+        layout: props.phone ? 'Single' : layoutTitles[props.layout],
+      }),
+      (info, previous) => {
+        if (previous?.theme === info.theme && previous.layout === info.layout) return
+        if (client) return client.update(info)
+        client = mountTerminal(mount, styles, mark, props, info)
+      },
+      { schedule: true },
+    )
+    onCleanup(() => client?.dispose())
     return (
       <div
         class='fixture-terminal'

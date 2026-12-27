@@ -7,7 +7,15 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const terminalTask = (page: Page) =>
   page.getByRole('navigation', { name: 'Taskbar' }).getByRole('button', { name: 'Terminal' })
 
-test.afterEach(async ({ page }) => expect(await page.pageErrors()).toEqual([]))
+test.afterEach(async ({ page }) => {
+  expect(await page.pageErrors()).toEqual([])
+  const messages = await page.consoleMessages()
+  expect(
+    messages
+      .map((entry) => entry.text())
+      .filter((text) => text.includes('[STRICT_READ_UNTRACKED]')),
+  ).toEqual([])
+})
 
 async function pitch(page: Page) {
   const canvas = page.locator('.fixture-terminal canvas')

@@ -3,9 +3,10 @@ import { App, type ClientProps } from '../src/desktop/contracts'
 import { stroke } from '../src/terminal/keys'
 import type { TerminalStyles } from '../src/terminal/appearance'
 import { prepareTerminal, type PreparedTerminal } from '../src/terminal/terminal'
-import { Demo, type Mark, output, prompt } from './terminal-output'
+import { Demo, type Mark, output, prompt, type SystemInfo } from './terminal-output'
 
 type Terminal = PreparedTerminal['terminal']
+type Actions = Pick<ClientProps, 'close' | 'commands' | 'lock' | 'open'>
 const Decision = { Pass: 'pass', Claim: 'claim' } as const
 const Control = { Clear: 'KeyL', Previous: 'KeyP', Next: 'KeyN' } as const
 const Key = { Up: 'ArrowUp', Down: 'ArrowDown' } as const
@@ -32,7 +33,7 @@ function shortcuts(terminal: Terminal, clear: () => void) {
   })
 }
 
-async function read(editor: ReadlineApi, props: ClientProps, append: (entry: Entry) => void) {
+async function read(editor: ReadlineApi, props: Actions, append: (entry: Entry) => void) {
   for (;;) {
     const result = await editor.read({ prompt, secondaryPrompt })
     if (result.kind === Result.End) return props.close()
@@ -41,7 +42,7 @@ async function read(editor: ReadlineApi, props: ClientProps, append: (entry: Ent
   }
 }
 
-function desktopActions(props: ClientProps) {
+function desktopActions(props: Actions) {
   const actions = new Map<string, () => void>([
     [Demo.Commands, props.commands],
     [Demo.Lock, props.lock],
@@ -53,8 +54,9 @@ function desktopActions(props: ClientProps) {
 /** Save the examples for reflow. Reprinting a line must never run its action again. */
 function presentExamples(
   terminal: Terminal,
-  props: ClientProps,
+  props: Actions,
   mark: Mark,
+  info: () => SystemInfo,
   report: (error: unknown) => void,
 ) {
   const { api: editor } = terminal.use(readline({ onError: report }))
@@ -73,7 +75,7 @@ function presentExamples(
     const line = entry.text.trim()
     const command = prompt + entry.text.replaceAll('\n', '\n' + secondaryPrompt)
     if (!line || actions.has(line)) return command
-    return command + '\n' + output(line, props, mark, columns)
+    return command + '\n' + output(line, info(), mark, columns)
   }
   function refresh() {
     terminal.clear()
@@ -91,7 +93,7 @@ function presentExamples(
     if (line === Demo.Clear) return clear()
     const action = actions.get(line)
     if (action) return action()
-    if (line) editor.print(output(line, props, mark, columns))
+    if (line) editor.print(output(line, info(), mark, columns))
   }
 
   shortcuts(terminal, clear)
@@ -113,7 +115,8 @@ export function mountTerminal(
   mount: HTMLElement,
   styles: TerminalStyles,
   mark: Promise<Mark>,
-  props: ClientProps,
+  props: Actions,
+  info: SystemInfo,
 ) {
   let closed = false
   let terminal: Terminal | undefined
@@ -145,10 +148,15 @@ export function mountTerminal(
     terminal.setAccessibilityEnabled(true)
     terminal.textarea!.dataset.terminalInput = ''
     delete mount.dataset.terminalInput
-    refresh = presentExamples(terminal, props, icon, report)
+    refresh = presentExamples(terminal, props, icon, () => info, report)
     if (mount.ownerDocument.activeElement === mount) terminal.focus()
   }
 
   void open().catch(report)
-  return { dispose, refresh: () => refresh?.() }
+  function update(next: SystemInfo) {
+    if (closed) return
+    info = next
+    refresh?.()
+  }
+  return { dispose, update }
 }

@@ -1,5 +1,4 @@
-import { layoutTitles } from '../src/desktop/actions'
-import type { ClientProps } from '../src/desktop/contracts'
+import type { Theme } from '../src/desktop/preferences'
 import waffle from '../src/desktop/waffle.png'
 
 const Sgr = {
@@ -115,14 +114,15 @@ const swatches = [
   'bright_foreground',
 ] as const
 
-export const layoutName = (props: ClientProps) =>
-  props.phone ? 'Single' : layoutTitles[props.layout]
+export interface SystemInfo {
+  readonly theme: Theme
+  readonly layout: string
+}
+
 const FIELD_WIDTH = 8
 const OS = 'Waffle OS'
 
-function greeting(props: ClientProps, mark: Mark, columns: number) {
-  const { theme } = props.preferences
-  const layout = layoutName(props)
+function greeting({ theme, layout }: SystemInfo, mark: Mark, columns: number) {
   const colors = swatches.map((name) => {
     const rgb = theme.colors[name]
       .slice(1)
@@ -149,8 +149,8 @@ function greeting(props: ClientProps, mark: Mark, columns: number) {
     .join('\n')
 }
 
-export function output(line: string, props: ClientProps, mark: Mark, columns: number) {
-  if (line === Demo.Information) return greeting(props, mark, columns)
+export function output(line: string, info: SystemInfo, mark: Mark, columns: number) {
+  if (line === Demo.Information) return greeting(info, mark, columns)
   if (line === Demo.List) return listing(columns)
   if (line.startsWith(Demo.Echo)) return line.slice(Demo.Echo.length)
   return text.get(line) ?? 'Preview terminal. Type help to see available examples.'
