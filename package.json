@@ -30,6 +30,7 @@
   },
   "devDependencies": {
     "@fontsource-variable/geist": "6.0.1",
+    "@ghostty-webgpu/line-editor": "0.0.5",
     "@playwright/test": "1.66.1",
     "@shaulavo/standards": "0.2.20",
     "@solidjs/vite-plugin": "3.0.1",

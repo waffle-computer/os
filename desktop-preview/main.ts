@@ -5,7 +5,7 @@ import { ShellMode } from '../src/wm'
 import { mountDesktop, type DesktopServices } from '../src/desktop'
 import { Settings } from '../src/desktop/preferences'
 import { createPreviewFiles } from './files'
-import { Terminal, Editor } from './fixtures'
+import { previewTerminals, Editor } from './fixtures'
 import './fixtures.css'
 
 const host: DesktopServices['attach'] = (stage, events, lifetime, titleHeight) =>
@@ -38,7 +38,7 @@ async function preview() {
     const dispose = mountDesktop(root, {
       files: filesystem.files,
       settings,
-      Terminal,
+      ...previewTerminals(),
       Editor,
       attach: host,
     })

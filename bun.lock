@@ -16,6 +16,7 @@
       },
       "devDependencies": {
         "@fontsource-variable/geist": "6.0.1",
+        "@ghostty-webgpu/line-editor": "0.0.5",
         "@playwright/test": "1.66.1",
         "@shaulavo/standards": "0.2.20",
         "@solidjs/vite-plugin": "3.0.1",
@@ -50,6 +51,8 @@
     "@fontsource-variable/geist": ["@fontsource-variable/geist@6.0.1", "", {}, "sha512-4/ativG71vj54y7bqfHT6PvSzTmKAIQSg8h9ESi0PeSIdCzwrlrcGW/H9P3yE9UkJ3V1ef6U5XSqrZyKzYzgYw=="],
 
     "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@5.3.1", "", {}, "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg=="],
+
+    "@ghostty-webgpu/line-editor": ["@ghostty-webgpu/line-editor@0.0.5", "", { "peerDependencies": { "ghostty-webgpu": "^0.3.30" }, "optionalPeers": ["ghostty-webgpu"] }, "sha512-ll5MQWLHTLy+9Luq8ZNbFA1d2ANktzLlmzQ3CwduzJH6arQs9KxWeRmgYDpm0zM64XV/LzyiQuo9a+JzffqNXw=="],
 
     "@internationalized/number": ["@internationalized/number@3.6.10", "", { "dependencies": { "@swc/helpers": "^0.5.0" } }, "sha512-3O/Lxb+GVotSWoHnDdAAMk1EZGvONa7hAKr+YCCMsSjpfbCg0Z7Yx1QrQueTCfJR+unaIBQ+yJqrN53WNPwyfA=="],
 
