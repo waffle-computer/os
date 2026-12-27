@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { posix } from 'node:path'
 import { SystemLoad } from '../../src/session/load'
 import { PageLoad, type Owner } from '../../scripts/update-contract'
-import { networkDependency, requiredAssets, wafflifyLoaders } from '../required-assets'
+import { networkDependency, requiredAssets } from '../required-assets'
 
 const html = readFileSync('dist/index.html', 'utf8')
 const scan = new Bun.Transpiler({ loader: 'js' })
@@ -65,9 +65,8 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
     ],
     [
       [PageLoad.Session, named('browser')],
-      [SystemLoad.Network, named('runtime')],
-      [SystemLoad.Listener, named('dns-forwarder', 'local-listener')],
-      [SystemLoad.Boot, named('boot-system', 'process-broker', 'supervisor')],
+      [SystemLoad.Network, [graph(SystemLoad.Network)[0]!]],
+      [SystemLoad.Boot, named('system', 'terminals', 'first')],
     ],
   ] as const
   for (const chain of chains) {
@@ -81,18 +80,10 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   }
 
   const [network] = graph(SystemLoad.Network)
-  expect(network).toBe(asset('runtime'))
+  expect(network).toMatch(/^\/assets\/start-/)
   expect(staticImports(network!, readFileSync('dist' + network, 'utf8'))).toContain(
     networkDependency('dist'),
   )
-})
-
-test('only the boot loads Wafflify, from one file', () => {
-  const owners: readonly Owner[] = Object.values({ ...PageLoad, ...SystemLoad })
-  const loaders = owners.flatMap((owner) =>
-    wafflifyLoaders('dist', owner).map((path) => ({ owner, path })),
-  )
-  expect(loaders).toEqual([{ owner: SystemLoad.Boot, path: expect.any(String) }])
 })
 
 test('index.html preloads only the Latin font and emits zero static modulepreload links', () => {

@@ -11,7 +11,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
-import { aroundOpens, BOOT_PACKAGE, FORK_WASM, openWithoutTerminal } from './early'
+import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
@@ -71,6 +71,7 @@ interface HostControl {
   setBootContext(context: unknown): void
   readonly lifecycleConn: unknown
   dropClient(connection: unknown): void
+  readLifecycleLoop(connection: unknown): Promise<void>
 }
 
 /** Runs in the page before the boot: `answer` tells init its terminal, and `drop` cuts it off. */
@@ -80,7 +81,14 @@ function controlInit(session: Fixture) {
   }
   const bind = services.bindHostControl.bind(services)
   const answered = Promise.withResolvers<void>()
-  const init = { answer: answered.resolve, drop: () => {} }
+  let loseReport = false
+  const init = {
+    answer: (dropBeforeReport: boolean) => {
+      loseReport = dropBeforeReport
+      answered.resolve()
+    },
+    drop: () => {},
+  }
   services.bindHostControl = async (...args) => {
     services.bindHostControl = bind
     const control = await bind(...args)
@@ -88,6 +96,12 @@ function controlInit(session: Fixture) {
     control.setBootContext = (context) =>
       void answered.promise.then(setBootContext.bind(null, context))
     init.drop = () => control.dropClient(control.lifecycleConn)
+    // The registration reply has gone to init. Drop the connection before reading its first report.
+    const read = control.readLifecycleLoop.bind(control)
+    control.readLifecycleLoop = async (connection) => {
+      if (loseReport) return control.dropClient(connection)
+      return read(connection)
+    }
     return control
   }
   return init
@@ -100,7 +114,7 @@ async function openBeforeInit(page: Page) {
   const init = await (await current(page)).evaluateHandle(controlInit)
   wasm.release()
   return {
-    answer: () => init.evaluate(({ answer }) => answer()),
+    answer: (loseReport = false) => init.evaluate(({ answer }, lose) => answer(lose), loseReport),
     drop: () => init.evaluate(({ drop }) => drop()),
   }
 }
@@ -383,13 +397,10 @@ test.describe('init gave up on the page', () => {
     })
   }
 
-  test('a shell whose files take long is starting, and never ended', async ({ page }) => {
-    const fork = await holdAsset(page, FORK_WASM)
-    const init = await openBeforeInit(page)
-    await waitForAsset(page, fork)
-    await init.answer()
+  test('a shell waiting for its first prompt is starting, and never ended', async ({ page }) => {
+    const release = await gatePrompt(page)
     await expectStarting(page)
-    fork.release()
+    await release()
     await ready(page)
     await expectOneShell(page)
     await expect.poll(() => screen(page)).toMatch(/waffle init: kernel/)
@@ -408,14 +419,8 @@ test.describe('init gave up on the page', () => {
 })
 
 test('init lost before it reported leaves the shell where init started it', async ({ page }) => {
-  const fork = await holdAsset(page, FORK_WASM)
   const init = await openBeforeInit(page)
-  await init.answer()
-  await waitForAsset(page, fork)
-  await init.drop()
-  await expectStarting(page)
-  expect(await loginShells(page)).toEqual([])
-  fork.release()
+  await init.answer(true)
   await ready(page)
   await expectOneShell(page)
   // This is the terminal that the page named. The system's messages went elsewhere.

@@ -100,7 +100,7 @@ async function accept(page: Page, label = RELOAD) {
 }
 
 test('an old network import survives the cutover with retained files', async ({ page }) => {
-  await using site = await switchSite(stages, 'runtime', Scenario.Retain)
+  await using site = await switchSite(stages, Target.Network, Scenario.Retain)
   await cross(page, site)
   await ready(page)
   expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 200 })
@@ -108,19 +108,10 @@ test('an old network import survives the cutover with retained files', async ({ 
   expect(site.documents).toBe(1)
 })
 
-const networkIsolated: readonly string[] = [
-  'dns-forwarder',
-  'local-listener',
-  Target.NetworkDependency,
-]
-// Boot needs all three. Wafflify's loader is a static import of the process broker.
-const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
-// The page asks for the system before a Worker starts. With the whole build gone by then, the Worker
-// fails first, and a missing Worker proves no update.
-const isolated: readonly string[] = ['terminal-io', 'runtime', 'boot-system'].concat(
-  networkIsolated,
-  bootIsolated,
-)
+const networkIsolated: readonly string[] = [Target.NetworkDependency]
+const isolated: readonly string[] = [
+  'terminal-io', Target.Network, 'machine', 'system', 'first', 'terminals',
+].concat(networkIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     const scenario = isolated.includes(name) ? Scenario.Isolated : Scenario.Expire
@@ -166,7 +157,7 @@ test('a system file that expired while the boot menu was open offers one explici
   page,
 }) => {
   // The boot menu names no files, so the import itself is the first to miss this one.
-  await using site = await switchSite(stages, 'process-broker', Scenario.Isolated)
+  await using site = await switchSite(stages, 'machine', Scenario.Isolated)
   test.setTimeout(HANG_CAP)
   await navigate(page, site.origin + '/?boot=menu')
   const boot = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
@@ -264,7 +255,7 @@ test('an offline console keeps the panic and opens once the network is back', as
 for (const [name, failure] of [
   [Target.Emulator, 'Kernel panic'],
   ['browser', 'Retry'],
-  ['runtime', 'Retry'],
+  [Target.Network, 'Retry'],
   ['index', 'Retry'],
 ] as const) {
   test(`a slow check of ${name} replaces the failure with one reload`, async ({ page }) => {
@@ -505,7 +496,7 @@ test('a speculative miss during evaluation cannot explain a network exception', 
   page,
 }) => {
   // No start names this file, so the first request for it comes from the code that throws.
-  await using site = await switchSite(stages, 'run-command', Scenario.Evaluate)
+  await using site = await switchSite(stages, 'watching', Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')
@@ -563,8 +554,8 @@ async function unverified(page: Page, site: Site) {
 }
 
 test('an ignored speculative preload cannot offer an update', async ({ page }) => {
-  // The runtime loads this only for a command run without a booted system.
-  await using site = await switchSite(stages, 'run-command', Scenario.Ignore)
+  // Only a following tab loads the terminal viewer.
+  await using site = await switchSite(stages, 'watching', Scenario.Ignore)
   await cross(page, site)
   await ready(page)
   await unverified(page, site)
@@ -591,7 +582,7 @@ test('Later keeps the shell usable and a second live miss saves the home file', 
   page,
 }) => {
   test.setTimeout(HANG_CAP)
-  await using site = await switchSite(stages, 'runtime', Scenario.Live)
+  await using site = await switchSite(stages, Target.Network, Scenario.Live)
   await navigate(page, site.origin + '/?shell=console#live')
   await ready(page)
   const marker = crypto.randomUUID()

@@ -1,11 +1,12 @@
 import { expect } from '@playwright/test'
+import { RELEASE_BASE } from '../../scripts/release-pin'
 import { open, current, test, closeSession, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 import { command, runShellCapture, screen, submit } from './console'
 
-const payload = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/.+\.(wasm|tgz)$/
-test('warm OPFS remount needs no guest requests, even after clearing caches', async ({
+const payload = (url: URL) => url.href.startsWith(RELEASE_BASE) && /\.(wasm|tgz)$/.test(url.href)
+test('warm OPFS remount needs no executable or archive requests, even after clearing caches', async ({
   page,
   context,
 }) => {
@@ -15,7 +16,7 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   const repeated: string[] = []
   page.on('request', (request) => {
     const url = request.url()
-    if (!payload.test(url)) return
+    if (!payload(new URL(url))) return
     if (requested.has(url)) repeated.push(url)
     requested.add(url)
   })

@@ -58,7 +58,7 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
   page,
   context,
 }) => {
-  const opfs = '**/opfs-io-worker-*.js'
+  const opfs = '**/disk-worker-*.js'
   await context.route(opfs, async (route) => {
     const response = await route.fetch()
     const deny =

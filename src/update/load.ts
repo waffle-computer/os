@@ -120,7 +120,7 @@ function failedDownloads(error: unknown): readonly Promise<string | undefined>[]
   )
 }
 
-export async function requiredLoad<T>(
+async function watchImport<T>(
   owner: Owner,
   load: () => Promise<T>,
   signal?: AbortSignal,
@@ -136,3 +136,15 @@ export async function requiredLoad<T>(
     throw new FailedLoad(error, within(checked, DEADLINE_MS), checked, () => evidence.close())
   }
 }
+
+/** A kernel failure names the file directly. Only a new build's missing-file response permits reload. */
+function checkRuntimeFile(error: Error & { readonly url: string }, signal: AbortSignal) {
+  const id = documentId()
+  if (!id || signal.aborted || !assetPath(error.url, location.origin)) return
+  const stop = new AbortController()
+  const check = changed(error.url, id, AbortSignal.any([signal, stop.signal]))
+  const late = within(check, CHECK_LIMIT_MS).finally(() => stop.abort())
+  return new FailedLoad(error, within(late, DEADLINE_MS), late, () => stop.abort())
+}
+
+export const requiredLoad = Object.assign(watchImport, { file: checkRuntimeFile })

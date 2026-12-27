@@ -7,9 +7,7 @@ import { current, open, test, WorkspaceProfile } from './workspace'
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const BAD_GATEWAY = 502
-const COMMAND_WORKER = /^\/assets\/preview1-worker-[^/]+\.js$/
-/** Bash forks, then the child runs the program. Each is a new Worker. */
-const WORKERS_PER_COMMAND = 2
+const COMMAND_WORKER = /^\/assets\/worker-[^/]+\.js$/
 /** Schemes that reach the network; `blob:` and `data:` loads stay in memory. */
 const NETWORK_PROTOCOLS = new Set(['http:', 'https:'])
 
@@ -100,22 +98,13 @@ test('a repeated external command makes no network requests', async ({ page, bas
   expect(elsewhere).toEqual([])
 })
 
-// The shell's first fork also captures its memory, which must not load a file of its own.
-test('without an HTTP cache, each Worker of a command loads one file', async ({
-  page,
-  baseURL,
-}) => {
+test('a warm command reuses the kernel workers even without HTTP caching', async ({ page, baseURL }) => {
   test.setTimeout(180_000)
   await using server = await recordRequests(baseURL!, { 'cache-control': 'no-store' })
   await open(page, server.origin)
   await installed(page)
-  const oneFileEach = Array.from({ length: WORKERS_PER_COMMAND }, () =>
-    expect.stringMatching(COMMAND_WORKER),
-  )
-
-  for (const marker of ['first', 'second']) {
-    const before = server.arrived.length
-    await clear(page, marker)
-    expect(server.arrived.slice(before)).toEqual(oneFileEach)
-  }
+  await clear(page, 'first')
+  const before = server.arrived.length
+  await clear(page, 'second')
+  expect(server.arrived.slice(before)).toEqual([])
 })

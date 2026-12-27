@@ -6,8 +6,6 @@ import { current, shellUrl, type Fixture } from './workspace'
 
 /** The terminal's code, which every view needs. */
 export const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
-/** What the first fork of a boot waits for. */
-export const FORK_WASM = '**/wafflify-*.wasm'
 /** A package every boot installs before it starts init. */
 export const BOOT_PACKAGE = '**/bash.wasm'
 

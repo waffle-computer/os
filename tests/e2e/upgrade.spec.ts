@@ -69,10 +69,10 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
     }
     return state
   })
-  // Count program downloads only. The runtime also fetches its own Wasm tool at the first fork.
+  // Fork helpers are fetched by digest and do not belong to a saved generation.
   const requests: string[] = []
   page.on('request', (r) => {
-    if (r.url().startsWith(RELEASE_BASE)) requests.push(r.url())
+    if (r.url().startsWith(RELEASE_BASE) && !new URL(r.url()).search) requests.push(r.url())
   })
   const initial = await sessionState(page)
   await submit(page, 'reboot')

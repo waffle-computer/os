@@ -1,3 +1,4 @@
+import { SystemLoad } from '../../src/session/load'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -11,7 +12,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PageLoad } from '../../scripts/update-contract'
-import { loaderAssets, networkDependency, requiredAssets, wafflifyLoader } from '../required-assets'
+import { loaderAssets, networkDependency, requiredAssets } from '../required-assets'
 import { listen } from './local-server'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
@@ -81,7 +82,7 @@ const HEAD = 'HEAD'
 const REQUEST_CAP_MS = 90_000
 /** Files whose names the bundler picks. Every other target is found by the name of its file. */
 export const Target = {
-  Wafflify: 'wafflify',
+  Network: 'network',
   NetworkDependency: 'network dependency',
   Emulator: 'emulator',
   Bridge: 'bridge',
@@ -101,7 +102,7 @@ function assets(root: string, name: string): readonly string[] {
 function asset(root: string, name: string) {
   if (name === Target.Emulator) return consoleWasm(root, 'ghostty-vt')
   if (name === Target.Bridge) return consoleWasm(root, 'bridge')
-  if (name === Target.Wafflify) return wafflifyLoader(join(root, 'a/dist'))
+  if (name === Target.Network) return requiredAssets(join(root, 'a/dist'), SystemLoad.Network)[0]!
   if (name === Target.NetworkDependency) return networkDependency(join(root, 'a/dist'))
   const ext = name === 'style' ? 'css' : 'js'
   const stem = name === 'style' ? 'mode' : name
@@ -206,7 +207,7 @@ export async function switchSite(
     const unchanged = targets.filter((path) => next.includes(path.slice(PREFIX.length)))
     assert.deepEqual(unchanged, [], 'Unchanged test targets')
   }
-  const network = asset(root, 'runtime')
+  const network = asset(root, Target.Network)
   const emulator = consoleWasm(root, 'ghostty-vt')
   const consoleFirst = scenario === Scenario.ConsoleFirst
   const kept = consoleFirst ? requiredAssets(join(root, 'a/dist'), PageLoad.Console) : []

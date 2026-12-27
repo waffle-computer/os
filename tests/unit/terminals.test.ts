@@ -352,6 +352,7 @@ for (const { reason, advice } of [
   { reason: RuntimeFileFailure.UNREACHABLE, advice: RETRY },
   { reason: RuntimeFileFailure.REFUSED, advice: RELOAD },
   { reason: RuntimeFileFailure.INVALID, advice: RELOAD },
+  { reason: RuntimeFileFailure.OTHER_VERSION, advice: RELOAD },
 ]) {
   test(`a shell without its download (${reason}) gives the advice for it`, async () => {
     const { terminals, requests, refusals, downloads } = boot()

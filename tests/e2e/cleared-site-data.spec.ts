@@ -450,7 +450,7 @@ async function failOpens(
   error: typeof INVALID_STATE | typeof DENIED = INVALID_STATE,
 ) {
   let opens = 0
-  await context.route('**/opfs-io-worker-*.js', async (route) => {
+  await context.route('**/disk-worker-*.js', async (route) => {
     if (++opens > failures) return route.continue()
     const response = await route.fetch()
     const raise = `throw new DOMException("${error.message}", "${error.name}")`
@@ -465,7 +465,7 @@ async function failOpens(
             const open = navigator.storage.getDirectory.bind(navigator.storage)
             navigator.storage.getDirectory = async () => {
               const root = await open()
-              root.values = async function* () { ${raise} }
+              root.keys = async function* () { ${raise} }
               return root
             }
           }`

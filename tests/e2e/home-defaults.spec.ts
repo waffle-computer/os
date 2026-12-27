@@ -84,13 +84,14 @@ test('a fresh home gets one private, guest-editable profile without downloading 
   page.context().on('request', (request) => {
     const url = new URL(request.url())
     if (url.origin === RELEASE_ORIGIN || /home-defaults|btop\.conf/.test(url.pathname))
-      requests.push(url.href)
+      requests.push(url.origin + url.pathname)
   })
   await open(page)
   const owner = await current(page)
   const allowed = await owner.evaluate(({ platform: { image } }) =>
     Object.values(image.urls).concat(
       Object.values(image.payloads).map((descriptor) => descriptor.url),
+      image.units.flatMap((unit) => unit.receipt.copies ?? []),
     ),
   )
   expect(requests.length).toBeGreaterThan(0)

@@ -24,7 +24,7 @@ const FETCHED: Partial<Record<Owner, readonly string[]>> = {
 const LOAD_CHAINS: readonly (readonly Owner[])[] = [
   [PageLoad.Bootloader],
   [PageLoad.Desktop, PageLoad.Console],
-  [PageLoad.Session, SystemLoad.Network, SystemLoad.Listener, SystemLoad.Boot],
+  [PageLoad.Session, SystemLoad.Network, SystemLoad.Boot],
 ]
 
 const LATIN_FONT_ASSET = /^assets\/jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/

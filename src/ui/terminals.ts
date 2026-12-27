@@ -44,11 +44,12 @@ const RELOAD_ADVICE = `${SHELL_FAILED} The site did not send a file it needs. Re
 
 type MissingFile = NonNullable<ShellFailure['file']>
 
-/** The first program to fork makes the runtime download more code. */
+/** Advice for a file whose download prevented the shell from starting. */
 const DOWNLOAD_ADVICE: Readonly<Record<MissingFile['reason'], string>> = {
   unreachable: `${SHELL_FAILED} Check your connection and try again.`,
   refused: RELOAD_ADVICE,
   invalid: RELOAD_ADVICE,
+  'other-version': RELOAD_ADVICE,
 }
 
 const MEMORY_ADVICE = `${SHELL_FAILED} There is not enough memory. Close other tabs and try again.`

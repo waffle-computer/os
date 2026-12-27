@@ -8,7 +8,7 @@ import { BOOT_PACKAGE } from './early'
 import { ENTRY, gone, refuse, silence, startFirstFilesSite } from './first-files-site'
 import { holdAsset } from './held-asset'
 import { navigate } from './navigation'
-import { Scenario, startServers, switchSite } from './update-proxy'
+import { Scenario, startServers, switchSite, Target } from './update-proxy'
 import { closeSession, confirmBar, ready, shellUrl, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
@@ -16,15 +16,15 @@ test.describe.configure({ timeout: 120_000 })
 
 /** Files that no list names: a stylesheet, what libraries fetch by themselves, and Workers. */
 const UNNAMED =
-  /^\/assets\/(?:mode|wafflify|canvas-compose|opfs-io-worker|fs-worker|process-owner-worker|notification-worker|preview1-worker)-/
+  /^\/assets\/(?:mode|wafflify|canvas-compose|disk-worker|worker|service-worker|runner)-/
 const SUPPORT_WORKER = /^\/assets\/support-/
 /** Nothing else runs until the desktop is there, so whatever loads before it is the page's own doing. */
 const DESKTOP = /^\/assets\/desktop-/
 const EMULATOR = /^\/assets\/ghostty-vt-/
-const NETWORK = /^\/assets\/runtime-/
+const NETWORK = /^\/assets\/start-/
 const UNAVAILABLE = 503
 /** The desktop, the terminal, the session and the runtime. */
-const FIRST_FILE = /^\/assets\/(?:desktop|renderer|ghostty-vt|browser|runtime|support|fs-worker)-/
+const FIRST_FILE = /^\/assets\/(?:desktop|renderer|ghostty-vt|browser|machine|support|disk-worker)-/
 const RENDERER = /^\/assets\/renderer-/
 const BOOT_PROGRAMS = ['init', 'hostctl', 'dash', 'bash'].map(
   (name) => new URL(`${name}.wasm`, RELEASE_BASE).href,
@@ -41,7 +41,7 @@ function watchPrograms(page: Page) {
 
 /** The page has made its last request ahead of the code. The programs come right after the system. */
 const allNamed = (page: Page) =>
-  page.waitForFunction(() => document.querySelector('link[href^="/assets/runtime-"]'))
+  page.waitForFunction(() => document.querySelector('link[href^="/assets/start-"]'))
 
 /** The files that a start asks for one by one when the page names none. */
 async function neededFiles(page: Page, baseURL: string, mode: ShellModeValue) {
@@ -195,7 +195,7 @@ test.describe('after an update', () => {
   })
 
   test('a named script that is gone before any code needs it offers Reload', async ({ page }) => {
-    await using site = await switchSite(stages, 'runtime', Scenario.Isolated)
+    await using site = await switchSite(stages, Target.Network, Scenario.Isolated)
     const code = Promise.withResolvers<void>()
     // The server has sent the desktop before the update, and the page gets it after.
     await page.route(`${site.origin}/assets/desktop-*.js`, async (route) => {

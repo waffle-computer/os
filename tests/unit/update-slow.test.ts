@@ -102,3 +102,16 @@ test.each(['owner', 'failure'] as const)('the %s cancels a running check', async
   expect(answers).toEqual({ verified: false, late: false })
   expect(jest.getTimerCount()).toBe(0)
 })
+
+test('a kernel script error needs a confirmed same-origin build change', async () => {
+  using request = spyOn(globalThis, 'fetch')
+  request.mockImplementation(fakeFetch(async (url) => missingFrom(url)))
+  const signal = new AbortController().signal
+  const error = Object.assign(new Error('Missing kernel script'), { url: origin + '/assets/machine-AbCdEf12.js' })
+  const failure = requiredLoad.file(error, signal)
+  expect(failure?.error).toBe(error)
+  expect(await failure?.verified).toBe(true)
+  error.url = 'https://elsewhere.example/assets/machine-AbCdEf12.js'
+  expect(requiredLoad.file(error, signal)).toBeUndefined()
+  expect(request).toHaveBeenCalledTimes(1)
+})

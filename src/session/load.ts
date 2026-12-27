@@ -1,5 +1,5 @@
 /** Required lazy imports at the runtime calls that can prevent a boot. */
-export const SystemLoad = { Network: 'network', Listener: 'listener', Boot: 'boot' } as const
+export const SystemLoad = { Network: 'network', Boot: 'boot' } as const
 export type SystemLoad = (typeof SystemLoad)[keyof typeof SystemLoad]
 
 /** The page can check a failed load without keeping the runtime alive for the answer. */
@@ -15,11 +15,11 @@ export class FailedLoad {
   ) {}
 }
 
-export type ObserveLoad = <T>(
-  owner: SystemLoad,
-  load: () => Promise<T>,
-  signal: AbortSignal,
-) => Promise<T>
+export interface ObserveLoad {
+  <T>(owner: SystemLoad, load: () => Promise<T>, signal: AbortSignal): Promise<T>
+  /** The runtime identifies its own failed downloads, including those before a runtime is ready. */
+  file?(error: Error & { readonly url: string }, signal: AbortSignal): FailedLoad | undefined
+}
 
 /** Runs `load`, watched when the page asked for that. */
 export function observed<T>(

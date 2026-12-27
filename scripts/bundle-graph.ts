@@ -15,16 +15,11 @@ export const SOURCES: Record<Owner, readonly string[]> = {
     '/ghostty-webgpu/dist/render/shared/fallback.js',
   ],
   [PageLoad.Session]: ['/src/session/browser.ts'],
-  [SystemLoad.Network]: ['/@waffle-os/runtime/browser/net/runtime.ts'],
-  [SystemLoad.Listener]: [
-    '/@waffle-os/runtime/browser/net/dns-forwarder.ts',
-    '/@waffle-os/runtime/browser/net/local-listener.ts',
-  ],
-  // The boot also starts the process service, which the runtime imports beside `boot-system`.
+  [SystemLoad.Network]: ['/@waffle-os/runtime/kernel/page/api/network/start.ts'],
   [SystemLoad.Boot]: [
-    '/@waffle-os/runtime/runtime/boot-system.ts',
-    '/@waffle-os/runtime/browser/process-broker.ts',
-    '/@waffle-os/runtime/proc/supervisor.ts',
+    '/@waffle-os/runtime/kernel/page/api/boot/system.ts',
+    '/@waffle-os/runtime/kernel/page/own/terminals.ts',
+    '/@waffle-os/runtime/kernel/page/own/first.ts',
   ],
 }
 

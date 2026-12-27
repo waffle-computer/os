@@ -17,22 +17,20 @@ const RENDERERS = {
   webgpu: [RENDER_CODE + 'webgpu/renderer.js'],
 } as const
 
-const RUNTIME = '/@waffle-os/runtime/'
-/** Imports of the runtime on the way to the first prompt. No failure of these proves an update. */
+const RUNTIME = '/@waffle-os/runtime/kernel/page/'
+/** The kernel reports failures of its own script downloads through RuntimeFileError. */
 const RUNTIME_IMPORTS: readonly string[] = [
-  'vfs/ownership/page-lifecycle.ts',
-  'vfs/ownership/presence-views.ts',
-  'vfs/ownership/view-registry.ts',
-  'interrupt/loader-internal.ts',
-  'interrupt/continuation-admission.ts',
-  'browser/display/owner.ts',
-  'browser/process-broker/continuation/launch.ts',
-  'browser/process-broker/continuation/snapshot.ts',
+  'own/machine.ts',
+  'api/rooted/start.ts',
+  'api/later/code.ts',
+  'own/late/names.ts',
+  'own/directories.ts',
+  'api/windows/open.ts',
+  'api/tabs/terminals/serving.ts',
 ].map((file) => RUNTIME + file)
 
 const SYSTEM: readonly string[] = SOURCES[PageLoad.Session].concat(
   SOURCES[SystemLoad.Network],
-  SOURCES[SystemLoad.Listener],
   SOURCES[SystemLoad.Boot],
   RUNTIME_IMPORTS,
 )

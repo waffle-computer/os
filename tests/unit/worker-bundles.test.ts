@@ -12,12 +12,9 @@ const BARE_EXPORT_PATTERN = /^export\s*(?:\{|\*)/m
 const DISPLAY_WORKER_PREFIX = 'service-worker-'
 
 const EXPECTED_WORKER_PREFIXES = [
-  'fs-worker-',
-  'process-owner-worker-',
+  'disk-worker-',
   DISPLAY_WORKER_PREFIX,
-  'preview1-worker-',
-  'notification-worker-',
-  'opfs-io-worker-',
+  'runner-',
   'support-',
   'worker-',
 ] as const
