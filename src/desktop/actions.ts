@@ -91,7 +91,8 @@ export class Workspaces {
     const mount = views.mountOf(id)
     return {
       id,
-      current: () => !this.#signal.aborted && !!mount && views.registered(id, mount) === output,
+      current: () =>
+        !this.#signal.aborted && mount !== undefined && views.registered(id, mount) === output,
     }
   }
   focus(id: string) {
