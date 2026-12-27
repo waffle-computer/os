@@ -49,6 +49,8 @@ export interface FrameViewActions {
   run(commands: readonly WmCommand[]): void
   /** Whether the engine would run `command` now. */
   allows(command: ArrangeCommand): boolean
+  /** A client can leave the desktop before the frame reaches the DOM. */
+  currentWindow(id: string): WindowView | undefined
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
   takeActivation(event: MouseEvent, hit: PartHit): boolean
@@ -233,7 +235,10 @@ export class FrameView {
     this.#announcement = this.#doc.createElement('div')
     this.#announcement.className = 'wos-wm-announcement'
     this.#announcement.setAttribute('aria-live', 'polite')
-    this.#targets = new FrameTargets(layer, actions.takeActivation)
+    this.#targets = new FrameTargets(
+      layer,
+      (event, hit) => this.hit(hit.element) === hit && actions.takeActivation(event, hit),
+    )
     this.#marks = this.#doc.createElement('div')
     this.#marks.className = 'wos-wm-marks'
     this.#marks.inert = true
@@ -631,12 +636,12 @@ export class FrameView {
     }
     this.#placing = pass
     if (prev !== output && this.#applyOutput(output, prev)) pass.reportLayout = true
-    for (const id of output.windowIds) {
+    for (const id of output.liveWindowIds) {
       const view = frame.windows.get(id)
       if (view) this.#applyWindow(view, pass)
       if (this.#placing !== pass) return
     }
-    this.#removeStale(new Set(output.windowIds), pass)
+    this.#removeStale(new Set(output.liveWindowIds), pass)
     if (this.#placing !== pass) return
     this.#drag?.update(frame)
     if (this.#placing !== pass) return
@@ -872,7 +877,10 @@ export class FrameView {
     const hit = this.#targets.hit(target)
     if (!hit) return null
     const nodes = this.#frames.get(hit.windowId)
-    return nodes && !nodes.retired && nodes.mount === this.#mounts.get(hit.windowId) ? hit : null
+    if (!nodes?.view?.visible || nodes.retired || nodes.mount !== this.#mounts.get(hit.windowId))
+      return null
+    const current = this.#actions.currentWindow(hit.windowId)
+    return current?.visible && current.output === this.#outputId ? hit : null
   }
 
   #onClick(event: MouseEvent): void {

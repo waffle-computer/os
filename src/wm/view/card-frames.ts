@@ -196,9 +196,18 @@ export class CardFrames {
     return true
   }
 
-  /** Drops what was kept for windows that are gone. */
-  forget(live: ReadonlySet<string>): void {
-    for (const id of this.#posed) if (!live.has(id)) this.#posed.delete(id)
+  /** A departing card can be a live frame on another workspace. Release the strip's overrides. */
+  forget(previous: readonly string[], live: ReadonlySet<string>): void {
+    for (const id of previous) {
+      if (live.has(id)) continue
+      this.#posed.delete(id)
+      const el = this.#frame(id)
+      if (!el) continue
+      el.inert = false
+      expectFrame(el, false)
+      clearPose(el)
+      setHidden(el, true)
+    }
   }
 
   /** Puts every frame back as itself, shown where the engine shows it. */

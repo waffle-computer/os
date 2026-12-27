@@ -412,7 +412,7 @@ export class PhoneView {
     const reordered = !sameIds(prev, this.#order)
     const brought = this.#recent[0] !== fallback
     if (!reordered && !brought) return
-    if (reordered) this.#forget(new Set(this.#order))
+    if (reordered) this.#forget(prev, new Set(this.#order))
     if (this.#overview && reordered) this.#keepCentred(prev)
     if (!this.#overview) this.#followApp(prev, this.#carriesOn(front, brought))
     this.#regrip()
@@ -458,7 +458,7 @@ export class PhoneView {
    */
   #arrive(prev: readonly string[]): void {
     const id = this.#recent[0]!
-    this.#forget(new Set(this.#order))
+    this.#forget(prev, new Set(this.#order))
     if (this.#drawnAsCards) this.#arriveAsCard(id, prev)
     else this.#arriveBeside(id, prev)
     this.#settle(this.#appRest, null, null, SpringPreset.AppSwitch)
@@ -584,12 +584,12 @@ export class PhoneView {
   }
 
   /** Drops what was kept for windows that are gone. */
-  #forget(live: ReadonlySet<string>): void {
+  #forget(previous: readonly string[], live: ReadonlySet<string>): void {
     // Delivery can remove the frame before the old mount is unregistered.
     const drag = this.#drag
     if (drag?.kind === DragKind.Lift && drag.id !== null && !live.has(drag.id))
       this.#deckSensor.cancel()
-    this.#surface.frames.forget(live)
+    this.#surface.frames.forget(previous, live)
     for (const id of Array.from(this.#flicked.keys())) {
       if (!live.has(id)) this.#flicked.delete(id)
     }

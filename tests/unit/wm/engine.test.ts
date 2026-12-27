@@ -266,7 +266,16 @@ describe('Configure solver', () => {
         value: true,
       },
     ])
-    expect(h.log.configures).toEqual([])
+    // Losing focus removes activation, without forcing a reply or changing the size.
+    expect(h.log.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 1280,
+        height: 720,
+        states: [WindowStateFlag.Maximized, WindowStateFlag.Fullscreen],
+        force: false,
+      },
+    ])
     expect(h.engine.get('wl-1')!.requested.minimized).toBe(true)
   })
 

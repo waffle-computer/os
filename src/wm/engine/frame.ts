@@ -5,7 +5,7 @@ import type {
   WindowKindValue,
   WindowRect,
 } from '../contract'
-import { sameRect, type FormFactorValue } from './geometry'
+import { formFactorOf, sameRect, type FormFactorValue } from './geometry'
 import { titleHeight } from './layout-fill'
 import type { LayerEntry } from './layers'
 import {
@@ -17,12 +17,15 @@ import {
   type WmWindow,
 } from './model'
 import { sameIds } from './order'
+import type { OutputState } from './outputs'
 
 /** What a view needs to draw one window; unchanged windows keep the same object across frames. */
 export interface WindowView {
   readonly id: string
   readonly kind: WindowKindValue
   readonly output: string
+  readonly workspaceId: string
+  readonly minimized: boolean
   readonly label: string
   readonly appId: string
   readonly rect: WindowRect
@@ -44,6 +47,12 @@ export interface WindowView {
   readonly interacting: boolean
 }
 
+export interface WorkspaceView {
+  readonly id: string
+  /** Members in window order, including minimized windows. */
+  readonly windowIds: readonly string[]
+}
+
 export interface OutputView {
   readonly id: string
   readonly layout: LayoutModeValue
@@ -62,9 +71,14 @@ export interface OutputView {
    * leaves, so the user cannot scroll away from it.
    */
   readonly scrollPinned: boolean
-  /** Windows on this output, in window order. */
+  readonly activeWorkspaceId: string
+  /** Workspaces in switcher order. */
+  readonly workspaces: readonly WorkspaceView[]
+  /** Every live mount on this output, in workspace and window order. */
+  readonly liveWindowIds: readonly string[]
+  /** Unminimized windows on the selected workspace, in window order. */
   readonly windowIds: readonly string[]
-  /** Windows on this output, most recently focused first. */
+  /** The same windows, most recently focused first. */
   readonly recentIds: readonly string[]
 }
 
@@ -95,6 +109,8 @@ function sameChrome(a: WindowView, b: WindowView): boolean {
   return (
     a.kind === b.kind &&
     a.output === b.output &&
+    a.workspaceId === b.workspaceId &&
+    a.minimized === b.minimized &&
     a.label === b.label &&
     a.appId === b.appId &&
     a.borderless === b.borderless &&
@@ -141,6 +157,8 @@ function sameOutputView(a: OutputView, b: OutputView): boolean {
     a.presentation === b.presentation &&
     sameOptionalRect(a.appRect, b.appRect) &&
     a.activeId === b.activeId &&
+    a.activeWorkspaceId === b.activeWorkspaceId &&
+    a.workspaces === b.workspaces &&
     sameScroll(a, b) &&
     sameIds(a.windowIds, b.windowIds) &&
     sameIds(a.recentIds, b.recentIds)
@@ -159,6 +177,8 @@ export function buildWindowView(
     id: win.id,
     kind: win.kind,
     output: win.output,
+    workspaceId: win.workspaceId,
+    minimized: win.requested.minimized,
     label: windowLabel(win),
     appId: win.appId,
     rect: placement.rect,
@@ -183,34 +203,42 @@ function scrollPinned(result: PolicyResult): boolean {
   return false
 }
 
-/** What an output's view is built from, besides its policy's result. */
-export interface OutputViewInput {
-  readonly id: string
-  readonly layout: LayoutModeValue
-  readonly formFactor: FormFactorValue
-  readonly viewport: ViewportMetrics
-  readonly windowIds: readonly string[]
-  readonly recentIds: readonly string[]
+function workspaceViews(output: OutputState, prev?: OutputView): readonly WorkspaceView[] {
+  const { workspaces } = output
+  const previous = prev?.workspaces
+  if (
+    previous?.length === workspaces.length &&
+    workspaces.every(
+      (space, i) => space.id === previous[i]!.id && space.windowIds === previous[i]!.windowIds,
+    )
+  )
+    return previous
+  return workspaces.map(({ id, windowIds }) => ({ id, windowIds }))
 }
 
 export function buildOutputView(
-  input: OutputViewInput,
+  output: OutputState,
+  windowIds: readonly string[],
   result: PolicyResult,
   prev: OutputView | undefined,
 ): OutputView {
+  const workspaces = workspaceViews(output, prev)
   const next: OutputView = {
-    id: input.id,
-    layout: input.layout,
-    formFactor: input.formFactor,
-    viewport: input.viewport,
+    id: output.id,
+    layout: output.layout,
+    formFactor: formFactorOf(output.viewport),
+    viewport: output.viewport,
+    activeWorkspaceId: output.selected.id,
+    workspaces,
+    liveWindowIds: workspaces === prev?.workspaces ? prev.liveWindowIds : output.liveWindowIds,
     presentation: result.presentation,
     appRect: result.appRect,
     activeId: result.activeId,
     scrollLeft: result.scrollLeft,
     stripWidth: result.stripWidth,
     scrollPinned: scrollPinned(result),
-    windowIds: input.windowIds,
-    recentIds: input.recentIds,
+    windowIds,
+    recentIds: output.recent,
   }
   return prev && sameOutputView(prev, next) ? prev : next
 }

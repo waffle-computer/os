@@ -40,6 +40,11 @@ export const WmCommandKind = {
   DismissLayer: 'dismiss-layer',
   LayerEscape: 'layer-escape',
   LayerOutsidePress: 'layer-outside-press',
+  CreateWorkspace: 'create-workspace',
+  SelectWorkspace: 'select-workspace',
+  RemoveWorkspace: 'remove-workspace',
+  MoveToWorkspace: 'move-to-workspace',
+  ReorderWorkspace: 'reorder-workspace',
   AttachOutput: 'attach-output',
   DetachOutput: 'detach-output',
   MoveToOutput: 'move-to-output',
@@ -180,7 +185,30 @@ export interface BeginResizeCommand {
   readonly edge: ResizeEdgeValue
 }
 
+/** Workspace identities are local to an output. Creation selects the new desktop. Only an
+ * empty workspace with a surviving neighbour can be removed. */
+export type WorkspaceCommand = {
+  readonly output: string
+  readonly workspaceId: string
+} & (
+  | { readonly kind: typeof WmCommandKind.CreateWorkspace }
+  | { readonly kind: typeof WmCommandKind.SelectWorkspace }
+  | { readonly kind: typeof WmCommandKind.RemoveWorkspace }
+  | {
+      readonly kind: typeof WmCommandKind.ReorderWorkspace
+      /** Final position in the switcher, from zero. */
+      readonly index: number
+    }
+)
+
 export type WmCommand =
+  | WorkspaceCommand
+  | {
+      /** Move within the window's output, leaving the current workspace selected. */
+      readonly kind: typeof WmCommandKind.MoveToWorkspace
+      readonly windowId: string
+      readonly workspaceId: string
+    }
   | AddWindowCommand
   | UpdateWindowCommand
   | {
@@ -199,7 +227,8 @@ export type WmCommand =
     }
   | { readonly kind: typeof WmCommandKind.RemoveWindow; readonly id: string }
   | {
-      /** A window comes to the front. One that opens by itself asks with `AddWindow.focus`. */
+      /** Bring a window on the selected workspace to the front, restoring it if minimized.
+       * To activate a window elsewhere, select its workspace first. */
       readonly kind: typeof WmCommandKind.Focus
       readonly id: string
       /** The user did not pick it just now, so what is open above the windows stays. */

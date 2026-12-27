@@ -38,6 +38,7 @@ export interface WmWindow {
   readonly id: string
   readonly kind: WindowKindValue
   readonly output: string
+  readonly workspaceId: string
   /** Stable identity across reloads, or `null` when the window has none. */
   readonly restoreKey: string | null
   readonly parentId: string | null

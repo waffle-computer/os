@@ -15,7 +15,7 @@ import {
 } from './geometry'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
 import { MAIN_OUTPUT, ShellMode, type ShellModeValue, type WmWindow } from './model'
-import { createOutputState, joinOutput, leaveOutput, type OutputState } from './outputs'
+import { OutputState, type WorkspaceState } from './outputs'
 
 /**
  * What the window manager is about: every window, the outputs they are on, and which of those has
@@ -43,10 +43,7 @@ export class WmState {
     validateTitleBarHeight(titleBarHeightPx)
     this.titleBarHeightPx = titleBarHeightPx
     this.shell = shell
-    this.outputs.set(
-      MAIN_OUTPUT,
-      createOutputState(MAIN_OUTPUT, viewport, titleBarHeightPx, layout),
-    )
+    this.outputs.set(MAIN_OUTPUT, new OutputState(MAIN_OUTPUT, viewport, titleBarHeightPx, layout))
   }
 
   /** Every solve can raise and clamp windows, including on the other floating outputs. */
@@ -61,11 +58,7 @@ export class WmState {
     for (const [id, output] of this.outputs) {
       if (output.layout !== LayoutMode.Floating || output.tiling.root || this.single(output))
         return null
-      staged.outputs.set(id, {
-        ...output,
-        floating: output.floating.fork(),
-        scroll: new Map(output.scroll),
-      })
+      staged.outputs.set(id, output.forkFloating())
     }
     staged.windows = new Map(this.windows)
     staged.activeId = this.activeId
@@ -89,6 +82,7 @@ export class WmState {
       id: command.id,
       kind: command.windowKind,
       output: output.id,
+      workspaceId: output.selected.id,
       restoreKey: command.restoreKey ?? null,
       parentId: command.parentId ?? null,
       title: command.title ?? '',
@@ -99,13 +93,13 @@ export class WmState {
       requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
       pendingStateReply: command.stateReply ?? false,
     }
-    if (output.tiling.root !== null) {
+    if (!win.requested.minimized && output.tiling.root !== null) {
       output.tiling.insert(win.id, output.recent[0] ?? null, computeWorkArea(output.viewport))
     }
     output.scroll.set(win.id, DEFAULT_SCROLL_FRACTION)
     this.windows.set(win.id, win)
-    const focus = command.focus ?? true
-    joinOutput(output, win.id, focus)
+    const focus = !win.requested.minimized && (command.focus ?? true)
+    output.selected.join(win.id, win.requested.minimized, focus)
     if (focus) {
       this.activeId = output.id
       this.consoleActive = false
@@ -124,7 +118,7 @@ export class WmState {
   /** The output that keyboard focus is on: the last one used, or another once that has no window. */
   get active(): OutputState {
     const last = this.outputs.get(this.activeId)
-    if (last && last.recent.length > 0) return last
+    if (last && (this.outputs.size === 1 || last.recent.length > 0)) return last
     const outputs = Array.from(this.outputs.values())
     return outputs.find((output) => output.recent.length > 0) ?? outputs[0]!
   }
@@ -136,19 +130,27 @@ export class WmState {
 
   /** Window ids in window order, output by output. */
   get windowIds(): readonly string[] {
-    return Array.from(this.outputs.values()).flatMap((output) => output.order)
+    if (this.outputs.size === 1) return this.main.liveWindowIds
+    return Array.from(this.outputs.values()).flatMap((output) => output.liveWindowIds)
   }
 
-  /** Every window, the ones of the output with keyboard focus first, then most recently used. */
+  /** Restore focus on selected workspaces first, then the front of each inactive one. */
   get recentIds(): readonly string[] {
     const { active } = this
     const others = Array.from(this.outputs.values()).filter((output) => output !== active)
-    return active.recent.concat(others.flatMap((output) => output.recent))
+    const selected = active.recent.concat(others.flatMap((output) => output.recent))
+    const hidden = Array.from(this.outputs.values()).flatMap((output) =>
+      output.workspaces
+        .filter((space) => space !== output.selected)
+        .flatMap((space) => space.recent),
+    )
+    return selected.concat(hidden)
   }
 
   /** `/dev/console` is in front in Console mode: no client has focus or is presented. */
   get kioskConsole(): boolean {
-    return this.shell === ShellMode.Console && this.consoleActive
+    if (this.shell !== ShellMode.Console || !this.consoleAvailable) return false
+    return this.consoleActive || this.frontId === null
   }
 
   windowsOf(ids: readonly string[]): WmWindow[] {
@@ -159,6 +161,14 @@ export class WmState {
     return this.outputs.get(win.output)!
   }
 
+  workspaceOf(win: WmWindow): WorkspaceState {
+    return this.outputOf(win).workspace(win.workspaceId)!
+  }
+
+  presented(win: WmWindow): boolean {
+    return !win.requested.minimized && win.workspaceId === this.outputOf(win).selected.id
+  }
+
   /** Desktop mode on a phone draws one app at a time. */
   single(output: OutputState): boolean {
     return this.shell === ShellMode.Desktop && formFactorOf(output.viewport) === FormFactor.Mobile
@@ -166,7 +176,7 @@ export class WmState {
 
   /** The output that `win` floats free on, or `null` where a layout, a phone or a kiosk places it. */
   floatingDesktop(win: WmWindow): OutputState | null {
-    if (this.shell !== ShellMode.Desktop) return null
+    if (this.shell !== ShellMode.Desktop || !this.presented(win)) return null
     const output = this.outputOf(win)
     const floating = output.layout === LayoutMode.Floating && !this.single(output)
     return floating ? output : null
@@ -175,23 +185,24 @@ export class WmState {
   /** Puts `win` in front on its output, which keyboard focus goes to. */
   raise(win: WmWindow): void {
     const output = this.outputOf(win)
-    output.recent = [win.id].concat(output.recent.filter((other) => other !== win.id))
+    output.selected.raise(win.id)
     this.activeId = output.id
   }
 
-  /** Moves `win` to another output, keeping its floating size, and keyboard focus if it has that. */
-  relocate(win: WmWindow, to: OutputState): void {
-    const from = this.outputOf(win)
+  /** Output transfers carry focus and size. A move within an output also keeps the position,
+   * and leaves the selected workspace alone. */
+  relocate(win: WmWindow, to: OutputState, space = to.selected): void {
+    const from = this.workspaceOf(win)
     const rect = from.floating.getRect(win.id)
     const fraction = from.scroll.get(win.id) ?? DEFAULT_SCROLL_FRACTION
     const inFront = this.frontId === win.id
-    leaveOutput(from, win.id)
-    joinOutput(to, win.id, inFront)
-    if (inFront) this.activeId = to.id
-    this.windows.set(win.id, { ...win, output: to.id })
-    to.scroll.set(win.id, fraction)
+    from.leave(win.id)
+    space.join(win.id, win.requested.minimized, inFront)
+    if (inFront && space === to.selected) this.activeId = to.id
+    this.windows.set(win.id, { ...win, output: to.id, workspaceId: space.id })
+    space.scroll.set(win.id, fraction)
     if (!rect) return
-    const size = { width: rect.width, height: rect.height }
-    to.floating.ensureWindow(win.id, computeWorkArea(to.viewport), win.constraints, size)
+    if (win.output === to.id) return space.floating.setRect(win.id, rect)
+    space.floating.ensureWindow(win.id, computeWorkArea(to.viewport), win.constraints, rect)
   }
 }
