@@ -181,6 +181,7 @@ describe('public WM entries', () => {
     ['tests/consumers/solid.ts', "void import('solid-js/web')", false],
     ['tests/consumers/probe.ts', "void import('@solidjs/web')", false],
     ['src/ui/desktop.ts', "import type { Accessor } from 'solid-js'", false],
+    ['tests/unit/desktop/probe.ts', "import { createRoot } from 'solid-js'", false],
     ['src/desktop/test.tsx', "import { createSignal } from 'solid-js'", true],
     ['desktop-preview/main.tsx', "import { render } from '@solidjs/web'", true],
     ['desktop-preview/files-consumer.tsx', "import '@solidjs/diagnostics/browser'", true],

@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
-import { createMemo, createRenderEffect, createRoot, flush } from 'solid-js'
+import { observeTaskbar } from '../../../desktop-preview/taskbar-observer'
 import type { CompositorHost } from '../../../src/compositor/host'
 import { Workspaces } from '../../../src/desktop/actions'
-import { activateTask, tasks, type Task } from '../../../src/desktop/tasks'
+import { activateTask } from '../../../src/desktop/tasks'
 import type { View } from '../../../src/terminal/terminal'
 import { DesktopOutputs } from '../../../src/ui/shell/outputs'
 import { TerminalTransfers, type TerminalClient } from '../../../src/ui/terminal-transfer'
@@ -20,23 +20,6 @@ const id = 'returning'
 
 function unexpectedLaunch(): never {
   throw new Error('Unexpected launch')
-}
-
-/** Observe exactly what the mounted taskbar last rendered, without polling tasks() on click. */
-function taskbar(spaces: Workspaces) {
-  let displayed: readonly Task[] = []
-  const dispose = createRoot((release) => {
-    const items = createMemo(() => tasks(spaces, () => false))
-    createRenderEffect(items, (next) => {
-      displayed = next
-    })
-    return release
-  })
-  function task() {
-    flush()
-    return displayed.find((item) => item.windows.some(({ view }) => view.id === id))!
-  }
-  return { task, dispose }
 }
 
 function recovery(kind: WindowKindValue) {
@@ -92,7 +75,7 @@ function recovery(kind: WindowKindValue) {
     },
     abort.signal,
   )
-  const bar = taskbar(spaces)
+  const bar = observeTaskbar(spaces)
   views.registerMount(id, mount)
   const to = { output: output.id }
   const add =
@@ -107,26 +90,26 @@ for (const kind of [WindowKind.Terminal, WindowKind.Wayland]) {
   test('task after delayed recovery of ' + kind, async () => {
     const { h, spaces, bar, secondary, held, release } = recovery(kind)
     try {
-      expect(bar.task()).toBeUndefined()
+      expect(bar.task(id)).toBeUndefined()
       secondary.close()
       await held.promise
       const frame = spaces.currentFrame()
       expect(frame.focusedId).toBe(id)
-      const old = bar.task().windows[0]!.target
+      const old = bar.task(id)!.windows[0]!.target
       if (kind === WindowKind.Terminal)
         expect(h.views.mountOf(id)?.className).toBe('wos-terminal-recovery')
       else expect(h.views.mountOf(id)).toBeUndefined()
       release.resolve()
       await nextMacrotask()
       expect(spaces.currentFrame()).toBe(frame)
-      const task = bar.task()
+      const task = bar.task(id)!
       expect(old.current()).toBe(false)
       expect(task.windows[0]!.target.current()).toBe(true)
       spaces.close(old)
       expect(h.log.closes).toHaveLength(0)
       activateTask(spaces, task, unexpectedLaunch, false)
       expect(spaces.currentFrame().windows.get(id)?.minimized).toBe(true)
-      activateTask(spaces, bar.task(), unexpectedLaunch, false)
+      activateTask(spaces, bar.task(id)!, unexpectedLaunch, false)
       expect(spaces.currentFrame().focusedId).toBe(id)
     } finally {
       release.resolve()
