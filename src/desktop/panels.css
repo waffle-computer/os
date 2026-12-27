@@ -43,8 +43,7 @@
 }
 .desktop-menu {
   position: absolute;
-  top: calc(var(--bar-h) + 6px);
-  min-width: 254px;
+  width: 254px;
   max-width: calc(100% - 16px);
   padding: 7px;
   font-size: 13px;
@@ -56,11 +55,11 @@
   & button {
     justify-content: flex-start;
     padding: 9px 10px;
+    min-height: var(--bar-target, 34px);
     gap: 10px;
     width: 100%;
   }
-  & kbd,
-  & button > svg:last-child {
+  & kbd {
     margin-left: auto;
   }
   & hr {
@@ -71,14 +70,16 @@
   }
 }
 .system-menu {
+  --menu-top: calc(var(--top-bar-h) + var(--menu-inset, 0px) + 6px);
+  top: var(--menu-top);
   left: 8px;
-}
-.layout-menu {
-  right: 8px;
+  max-height: calc(100% - var(--menu-top) - 6px);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .desktop-notice {
   position: absolute;
-  bottom: calc(var(--bar-h) + 14px);
+  bottom: calc(var(--taskbar-h) + 14px);
   left: 50%;
   translate: -50%;
   z-index: 10;
@@ -255,10 +256,8 @@
 }
 @media (max-width: 719px) {
   .desktop-menu {
-    top: 54px;
     width: calc(100vw - 16px);
   }
-  .desktop-menu button,
   .spaces button {
     min-height: 44px;
   }
@@ -306,7 +305,6 @@
 .desktop-menu.context-menu {
   pointer-events: auto;
   width: 266px;
-  min-width: 0;
   max-height: calc(100% - 16px);
   overflow: auto;
   overscroll-behavior: contain;

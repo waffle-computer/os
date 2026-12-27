@@ -13,20 +13,19 @@ main.waffle-desktop.desktop-surface {
 
   & .desktop-strip {
     flex: none;
-    height: var(--bar-h);
     padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
   }
 
   & .desktop-top {
     order: -1;
     padding-top: env(safe-area-inset-top);
-    height: calc(var(--bar-h) + env(safe-area-inset-top));
+    height: calc(var(--top-bar-h) + env(safe-area-inset-top));
   }
 
   & .desktop-bottom {
     order: 1;
     padding-bottom: env(safe-area-inset-bottom);
-    height: calc(var(--bar-h) + env(safe-area-inset-bottom));
+    height: calc(var(--taskbar-h) + env(safe-area-inset-bottom));
   }
 
   & .wos-terminal-mount {
@@ -37,21 +36,12 @@ main.waffle-desktop.desktop-surface {
 
   & .desktop-layer {
     z-index: 240;
-  }
-
-  & .desktop-menu {
-    max-height: calc(100% - var(--bar-h) - 12px - env(safe-area-inset-top));
-    overflow: auto;
-  }
-
-  & :is(.system-menu, .layout-menu) {
-    top: calc(var(--bar-h) + 6px + env(safe-area-inset-top));
+    --menu-inset: env(safe-area-inset-top);
   }
 }
 
 @media (max-width: 719px) {
   main.waffle-desktop.desktop-surface {
-    --bar-h: 48px;
     & .desktop-strip {
       padding-inline: max(5px, env(safe-area-inset-left)) max(5px, env(safe-area-inset-right));
     }

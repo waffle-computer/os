@@ -27,11 +27,11 @@ Waffle OS runs in one tab at a time. When another tab takes over, it restarts Wa
 
 The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the URL to switch; the browser remembers the last choice.
 
-**Desktop mode.** Terminal 1 opens in a window under a top bar. The Waffle OS menu opens new terminals and switches layouts (Float, Scroll, Tile); it also reboots and powers off. Windows have maximize, full screen (terminals only) and close buttons, and a double-click on a title bar maximizes. Closing the last window leaves an empty desktop with the machine still running. Boot messages show on the desktop until Terminal 1 opens, and again when the system stops. Errors show in the message bar.
+**Desktop mode.** Terminal 1 opens between the top bar and the taskbar. Click the Waffle logo to open a terminal, change themes, lock the screen, reboot or power off. Choose Floating, Scrolling or Tiling in **Settings → Desktop** or the command bar. Double-click a title bar to maximize or restore a window. Closing the last window leaves the machine running. Boot messages show on the desktop until Terminal 1 opens, and again when the system stops. Errors show in the message bar.
 
 **Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
 
-**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu and a pill with the front app's title and window count. Apps stay in the order you opened them, or the one you put them in. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. Tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
+**On a phone.** A touch screen narrower than 720 px shows one app at a time. Tap the workspace button beside the Waffle logo to switch desktops. Swipe the handle sideways to switch apps, or swipe up to see every app as a card. You can also open the cards from the right end of the taskbar. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
 
 **Moving windows.** Drag a window by its title bar, or hold Alt+Shift and drag it from anywhere inside. With a finger, hold the title bar until the window lifts, then drag. In Floating, the window stays where you let go. In the other two layouts it shrinks while you hold it, and the other windows keep their places until you let go. Escape puts it back.
 
@@ -40,7 +40,7 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 ### Keyboard shortcuts
 
-Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the browser and plain Alt stays with the terminal. Button tooltips show the same chords, as `⌥ ⇧ ↵` on macOS.
+Open the command bar with Command+P on Mac or Alt+Shift+K elsewhere. Search for an app, a theme, a layout or a window action. **Settings → Shortcuts** lists the keys for your platform.
 
 On a Mac, Option+Shift also types characters, and which ones depends on the keyboard layout. A key that types an ASCII character this way, such as `]` on a French layout or `{` on an Italian one, types it and runs no shortcut.
 

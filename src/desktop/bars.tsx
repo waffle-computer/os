@@ -1,18 +1,8 @@
 import { createMemo, For, Show } from 'solid-js'
-import {
-  PanelsTopLeft,
-  LayoutDashboard,
-  Columns3,
-  ChevronDown,
-  LockKeyhole,
-  Palette,
-  Layers,
-  ClipboardCopy,
-  Shrink,
-} from '@lucide/solid'
-import { LayoutMode, WmShortcut } from '../wm'
+import { PanelsTopLeft, Layers, ClipboardCopy, Shrink } from '@lucide/solid'
+import { WmShortcut } from '../wm'
 import { App, matchesApp, Panel, pinned, type AppName } from './contracts'
-import { desktopNumber, layoutTitles } from './actions'
+import { desktopNumber } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
@@ -20,17 +10,11 @@ import { appIcons } from './icons'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
-const diagrams = {
-  [LayoutMode.Floating]: PanelsTopLeft,
-  [LayoutMode.Tiling]: LayoutDashboard,
-  [LayoutMode.Scrolling]: Columns3,
-}
-
 function Clock({ desktop: d }: { desktop: Desktop }) {
   const date = now()
   const time = () => formatTime(date(), d.prefs().clock24)
   return (
-    <div class='desktop-time flex min-w-0 items-center'>
+    <div class='desktop-time flex items-center'>
       <span class='desktop-day'>{today(date())}</span>
       <span>{time()}</span>
     </div>
@@ -39,29 +23,24 @@ function Clock({ desktop: d }: { desktop: Desktop }) {
 
 export function TopBar({ desktop: d }: { desktop: Desktop }) {
   const output = () => d.spaces.output()
-  const compact = () => d.spaces.compact()
   const fullScreen = () => {
     const { windows, focusedId } = d.spaces.frame()
     return focusedId && windows.get(focusedId)?.fullscreen ? focusedId : undefined
   }
-  const Diagram = () => {
-    const Icon = diagrams[output().layout]
-    return <Icon size={16} />
-  }
   return (
     <header class='desktop-strip desktop-top'>
-      <div class='bar-group flex min-w-0 items-center'>
-        <button class='brand' aria-label='Waffle OS menu' onClick={() => d.show(Panel.System)}>
-          <WaffleMark size={20} />
+      <div class='flex min-w-0 items-center'>
+        <button aria-label='Waffle OS menu' onClick={() => d.show(Panel.System)}>
+          <WaffleMark size={18} />
         </button>
         <button
           aria-label='All workspaces'
           title='All workspaces'
           onClick={() => d.show(Panel.Workspaces)}
         >
-          <PanelsTopLeft size={17} />
+          <PanelsTopLeft size={16} />
         </button>
-        <Show when={!compact()}>
+        <Show when={!d.spaces.compact()}>
           <div class='space-tabs flex min-w-0 items-center'>
             <For each={output().workspaces.map((s) => s.id)}>
               {(id, index) => (
@@ -77,8 +56,7 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
           </div>
         </Show>
       </div>
-      <Clock desktop={d} />
-      <div class='bar-group flex min-w-0 items-center'>
+      <div class='flex items-center'>
         <Show when={d.services.system?.clipboardPending()}>
           <button
             aria-label='Copy to clipboard'
@@ -99,23 +77,7 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
             </button>
           )}
         </Show>
-        <Show when={!compact()}>
-          <button
-            aria-label='Window layout'
-            title='Window layout'
-            onClick={() => d.show(Panel.Layout)}
-          >
-            {Diagram()}
-            {layoutTitles[output().layout]}
-            <ChevronDown size={13} />
-          </button>
-        </Show>
-        <button aria-label='Themes' title='Themes' onClick={() => d.appearance()}>
-          <Palette size={17} />
-        </button>
-        <button aria-label='Lock screen' title='Lock screen' onClick={() => d.show(Panel.Lock)}>
-          <LockKeyhole size={16} />
-        </button>
+        <Clock desktop={d} />
       </div>
     </header>
   )

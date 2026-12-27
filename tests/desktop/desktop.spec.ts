@@ -35,15 +35,30 @@ async function rect(locator: Locator) {
   return box
 }
 
-test('one shell uses the full area between equal bars for every layout', async ({ page }) => {
+async function expectClockAtRight(page: Page) {
+  const clock = topBar(page).locator('.desktop-time')
+  await expect(clock).toBeInViewport({ ratio: 1 })
+  const box = await rect(clock)
+  expect(page.viewportSize()!.width - box.x - box.width).toBeLessThanOrEqual(20)
+}
+
+async function expectTouchTargets(...targets: Locator[]) {
+  for (const target of targets) {
+    const { width, height } = await rect(target)
+    expect(Math.min(width, height)).toBeGreaterThanOrEqual(44)
+  }
+}
+
+test('one shell maximizes between the compact top bar and taskbar in every layout', async ({
+  page,
+}) => {
   const viewport = page.viewportSize()!
   const top = await rect(topBar(page)),
     bottom = await rect(bottomBar(page))
-  expect(top.width).toBe(viewport.width)
-  expect(top.y).toBe(0)
-  expect(bottom).toEqual({ ...top, y: viewport.height - top.height })
+  expect(top).toEqual({ x: 0, y: 0, width: viewport.width, height: 28 })
+  expect(bottom).toEqual({ x: 0, y: viewport.height - 36, width: viewport.width, height: 36 })
   await expect(page.locator('.wos-win')).toHaveCount(1)
-  await expect(button(page, 'Window layout')).toContainText('Floating')
+  await expect(terminalScreen(page)).toContainText('Layout Floating')
   const rows = terminalScreen(page).getByRole('listitem')
   await expect(rows.filter({ hasText: /[▀▄]/ })).toHaveCount(5)
   await expect(rows.nth(3)).toHaveText(/▀{12}\s+OS\s+Waffle OS/)
@@ -53,9 +68,8 @@ test('one shell uses the full area between equal bars for every layout', async (
   await terminal(page).press('Control+p')
   await expect(promptLine(page)).toHaveText(/❯ echo my project$/)
   for (const name of ['Floating', 'Tiling', 'Scrolling']) {
-    await button(page, 'Window layout').click()
-    await button(page, name).click()
-    await expect(button(page, 'Window layout')).toContainText(name)
+    await pick(page, 'layout', name)
+    await expect(terminalScreen(page)).toContainText('Layout ' + name)
     await button(page, 'Maximize').click()
     await expect
       .poll(() => rect(page.locator('.wos-win')))
@@ -65,9 +79,26 @@ test('one shell uses the full area between equal bars for every layout', async (
   }
 })
 
+test('only the logo and workspaces stay beside the clock after full screen', async ({ page }) => {
+  const top = topBar(page)
+  await expect(top.getByRole('button')).toHaveCount(5)
+  await expect(top.getByRole('button', { name: /layout|themes|lock|command|search/i })).toHaveCount(
+    0,
+  )
+  await expectClockAtRight(page)
+  await terminal(page).press('Alt+Shift+f')
+  const exit = top.getByRole('button', { name: 'Exit full screen' })
+  await expect(exit).toBeVisible()
+  await expectClockAtRight(page)
+  await exit.click()
+  await expect(exit).toHaveCount(0)
+  await expect(button(page, 'Maximize')).toBeVisible()
+  await expectClockAtRight(page)
+})
+
 test('the taskbar shows icons and reveals labels on hover and focus', async ({ page }) => {
   await expect(page.locator('.fixture-terminal')).toHaveCSS('padding', '0px')
-  await expect(topBar(page).locator('.brand')).toHaveText('')
+  await expect(button(page, 'Waffle OS menu')).toHaveText('')
   await expect(bottomBar(page).getByRole('button')).toHaveCount(5)
   await expect(bottomBar(page).locator('img')).toHaveCount(5)
   await expect(bottomBar(page).getByRole('tooltip')).toHaveCount(0)
@@ -222,10 +253,25 @@ test('dragging snaps, and moving in overview preserves the same terminal input',
 
 test('change the theme, lock and unlock without running background commands', async ({ page }) => {
   await task(page, 'Settings').click()
+  await button(page, 'Desktop').click()
+  const logo = await rect(button(page, 'Waffle OS menu'))
+  await page.mouse.click(logo.x + logo.width / 2, 0)
+  const menu = page.getByRole('region', { name: 'Waffle OS menu' })
+  const bounds = await rect(menu)
+  expect(bounds.y).toBe((await rect(topBar(page))).height + 6)
+  expect(bounds.width).toBeLessThan(page.viewportSize()!.width / 3)
+  await expect(menu.getByRole('button', { name: /layout|floating|tiling|scrolling/i })).toHaveCount(
+    0,
+  )
+  await menu.getByRole('button', { name: 'Themes' }).click()
+  await expect(menu).toBeHidden()
+  await expect(page.getByRole('region', { name: 'Appearance' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Settings' })).toHaveCount(1)
   await button(page, 'Everforest').click()
   await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
   await expect(terminalScreen(page)).toContainText('Theme Everforest')
-  await button(page, 'Lock screen').click()
+  await pick(page, 'lock', 'Lock screen')
+  await expect(page.getByRole('dialog', { name: 'Locked' })).toBeFocused()
   await page.keyboard.press('Alt+Shift+Enter')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Alt+Shift+Space')
@@ -234,9 +280,26 @@ test('change the theme, lock and unlock without running background commands', as
   await expect(button(page, 'Unlock')).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.locator('.wos-win')).toHaveCount(2)
-  await expect(button(page, 'Window layout')).toContainText('Floating')
+  await button(page, 'Desktop').click()
+  await expect(button(page, 'Floating')).toHaveAttribute('aria-pressed', 'true')
   await page.reload()
   await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
+})
+
+test('Settings, the layout shortcut and the command bar share one selection', async ({ page }) => {
+  await task(page, 'Settings').click()
+  await button(page, 'Desktop').click()
+  await button(page, 'Scrolling').click()
+  await expect(button(page, 'Scrolling')).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Alt+Shift+Space')
+  await expect(button(page, 'Tiling')).toHaveAttribute('aria-pressed', 'true')
+  await task(page, 'Command bar').click()
+  await commandSearch(page).fill('layout')
+  await expect(result(page, 'Tiling')).toHaveAccessibleDescription('Current')
+  await result(page, 'Floating').click()
+  await expect(button(page, 'Floating')).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: /^Lock screen/ }).click()
+  await expect(page.getByRole('dialog', { name: 'Locked' })).toBeVisible()
 })
 
 test.describe('touch', () => {
@@ -246,15 +309,18 @@ test.describe('touch', () => {
   }) => {
     await task(page, 'Files').tap()
     await expect(button(page, 'New file')).toBeVisible()
-    for (const target of [
+    await expectClockAtRight(page)
+    await expectTouchTargets(
       task(page, 'Command bar'),
       button(page, 'New file'),
-      button(page, 'Lock screen'),
-    ]) {
-      const size = await rect(target)
-      expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44)
-    }
+      button(page, 'Waffle OS menu'),
+      button(page, 'All workspaces'),
+    )
     await task(page, 'Settings').tap()
+    await button(page, 'Desktop').tap()
+    await button(page, 'Waffle OS menu').tap()
+    await expectTouchTargets(button(page, 'Themes'), button(page, 'Lock screen'))
+    await button(page, 'Themes').tap()
     await expect(button(page, 'Nord')).toBeVisible()
     await expect(page.locator('.wos-win:visible')).toHaveCount(1)
     await task(page, 'App overview').tap()
@@ -265,10 +331,27 @@ test.describe('touch', () => {
     await commandSearch(page).fill('Tokyo Night')
     await result(page, 'Tokyo Night').tap()
     await expect(page.locator('.desktop-layer')).toBeHidden()
+    await button(page, 'Waffle OS menu').tap()
     await button(page, 'Lock screen').tap()
     await page.locator('.lock-clock').tap()
     await button(page, 'Unlock').tap()
     await expect(task(page, 'Settings')).toHaveAttribute('aria-current', 'true')
+  })
+
+  test('wide touch screens keep full-size workspace and menu targets', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await expect(button(page, 'Desktop 2')).toBeVisible()
+    await expectTouchTargets(
+      button(page, 'Waffle OS menu'),
+      button(page, 'All workspaces'),
+      button(page, 'Desktop 2'),
+      task(page, 'Command bar'),
+    )
+    await button(page, 'Desktop 2').tap()
+    await expect(button(page, 'Desktop 2')).toHaveAttribute('aria-current', 'true')
+    await expectClockAtRight(page)
+    await button(page, 'Waffle OS menu').tap()
+    await expectTouchTargets(button(page, 'Themes'), button(page, 'Lock screen'))
   })
 })
 

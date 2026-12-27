@@ -1,9 +1,8 @@
-import { createSignal, For, Show, Switch, Match, onSettled } from 'solid-js'
+import { createSignal, Show, Switch, Match, onSettled } from 'solid-js'
 import {
   ArrowRight,
-  Check,
-  Keyboard,
   LockKeyhole,
+  Palette,
   PanelsTopLeft,
   Power,
   RotateCw,
@@ -12,9 +11,7 @@ import {
   SquareTerminal,
 } from '@lucide/solid'
 import { CommandPanel } from './commands'
-import { layouts, layoutTitles } from './actions'
 import { App, Panel } from './contracts'
-import { SettingsPage } from './settings'
 import { Overview } from './overview'
 import { ContextMenu } from './context-menu'
 import { now, today } from './clock'
@@ -105,38 +102,6 @@ function Lock({ desktop: d }: { desktop: Desktop }) {
   )
 }
 
-function LayoutMenu({ desktop: d }: { desktop: Desktop }) {
-  return (
-    <section class='desktop-menu layout-menu' aria-label='Layout'>
-      <h3>Window layout</h3>
-      <For each={layouts}>
-        {(mode) => (
-          <button
-            onClick={() => {
-              d.dismiss()
-              d.wm.setLayout(mode)
-            }}
-          >
-            {layoutTitles[mode]}
-            <Show when={mode === d.spaces.output().layout}>
-              <Check size={16} />
-            </Show>
-          </button>
-        )}
-      </For>
-      <hr />
-      <button
-        onClick={() => {
-          d.dismiss()
-          d.clients.openSettings(SettingsPage.Shortcuts)
-        }}
-      >
-        <Keyboard size={16} />
-        Keyboard shortcuts
-      </button>
-    </section>
-  )
-}
 function SystemMenu({ desktop: d }: { desktop: Desktop }) {
   function run(action: () => void) {
     d.dismiss()
@@ -158,6 +123,15 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
       <button onClick={() => d.show(Panel.Workspaces)}>
         <PanelsTopLeft size={16} />
         Workspaces
+      </button>
+      <button
+        onClick={() => {
+          d.dismiss()
+          d.appearance()
+        }}
+      >
+        <Palette size={16} />
+        Themes
       </button>
       <button
         onClick={() => {
@@ -212,9 +186,6 @@ export function Panels({ desktop: d }: { desktop: Desktop }) {
       </Match>
       <Match when={d.panel() === Panel.System}>
         <SystemMenu desktop={d} />
-      </Match>
-      <Match when={d.panel() === Panel.Layout}>
-        <LayoutMenu desktop={d} />
       </Match>
       <Match when={d.panel() === Panel.Workspaces}>
         <Overview desktop={d} />

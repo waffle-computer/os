@@ -23,7 +23,6 @@ export function matchesApp(window: Pick<WindowView, 'kind' | 'appId'>, app: AppN
 export const Panel = {
   Context: 'context-menu',
   System: 'system-menu',
-  Layout: 'layout-menu',
   Workspaces: 'workspaces',
   Commands: 'commands',
   Lock: 'lock',

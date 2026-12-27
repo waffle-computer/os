@@ -52,6 +52,7 @@ test('a new terminal is blank until the guest supplies bytes and lock preserves 
   const pid = await shellPid(page)
   expect(pid).not.toBe(first)
 
+  await page.getByRole('button', { name: 'Waffle OS menu' }).click()
   await page.getByRole('button', { name: 'Lock screen', exact: true }).click()
   const locked = page.getByRole('dialog', { name: 'Locked' })
   await expect(locked).toBeVisible()
