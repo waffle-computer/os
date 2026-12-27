@@ -1,13 +1,31 @@
-import { expect, test as base, type Page } from '@playwright/test'
+import { expect, test as base, type ConsoleMessage, type Page } from '@playwright/test'
 import { expectNoDiagnostics, expectNoSilentHolds, serializeArtifact } from '@solidjs/diagnostics'
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright'
 import type { FilesPage } from '../../desktop-preview/files-consumer'
 
+// The preview needs resizes-content to keep the taskbar above Android's keyboard.
+// Some WebKit parsers report the unknown key as an error, with no console arguments.
+function viewportNotice(message: ConsoleMessage, previewURL: string) {
+  return (
+    message.type() === 'error' &&
+    message.text() === 'Viewport argument key "interactive-widget" not recognized and ignored.' &&
+    message.args().length === 0 &&
+    message.location().url === previewURL
+  )
+}
+
 const test = base.extend({
-  page: async ({ page }, use) => {
+  page: async ({ page, browserName, baseURL }, use, info) => {
     const diagnostics: string[] = []
+    const previewURL = new URL('/', baseURL).href
+    let checkViewport = browserName === 'webkit'
     page.on('pageerror', (error) => diagnostics.push(error.stack ?? error.message))
     page.on('console', (message) => {
+      if (checkViewport && viewportNotice(message, previewURL)) {
+        checkViewport = false
+        info.annotations.push({ type: 'WebKit viewport', description: message.text() })
+        return
+      }
       const solidWarning =
         message.type() === 'warning' && /^\[[A-Z][A-Z0-9_]+\]/.test(message.text())
       if (message.type() === 'error' || solidWarning) diagnostics.push(message.text())
