@@ -120,9 +120,6 @@ export function buildRawTarEntry(
 
 export const VALID_ENTRIES: readonly (readonly [string, string])[] = [
   ['usr/local/lib/python3.15/os.py', 'name = "posix"\n'],
-  [
-    'usr/local/lib/python3.15/lib-dynload/_sysconfigdata__wasi.py',
-    'build_time_vars = {}\n',
-  ],
+  ['usr/local/lib/python3.15/lib-dynload/_sysconfigdata__wasi.py', 'build_time_vars = {}\n'],
   ['usr/local/lib/python3.15/lib-dynload/_sysconfig_vars__wasi.json', '{}\n'],
 ]

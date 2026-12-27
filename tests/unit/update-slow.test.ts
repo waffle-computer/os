@@ -107,7 +107,9 @@ test('a kernel script error needs a confirmed same-origin build change', async (
   using request = spyOn(globalThis, 'fetch')
   request.mockImplementation(fakeFetch(async (url) => missingFrom(url)))
   const signal = new AbortController().signal
-  const error = Object.assign(new Error('Missing kernel script'), { url: origin + '/assets/machine-AbCdEf12.js' })
+  const error = Object.assign(new Error('Missing kernel script'), {
+    url: origin + '/assets/machine-AbCdEf12.js',
+  })
   const failure = requiredLoad.file(error, signal)
   expect(failure?.error).toBe(error)
   expect(await failure?.verified).toBe(true)

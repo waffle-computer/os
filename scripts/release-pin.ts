@@ -266,7 +266,10 @@ export function forkFiles(family: CatalogFamily, program: CatalogProgram): Catal
     assert.equal(wasm, id + COPY_SUFFIXES[index], `${id}: unexpected fork file`)
     const file = requireArtifact(family, wasm)
     assert.equal(file.mediaType, WASM_MEDIA_TYPE, wasm)
-    assert(Number.isSafeInteger(file.bytes) && file.bytes > 0 && SHA256_PATTERN.test(file.sha256), wasm)
+    assert(
+      Number.isSafeInteger(file.bytes) && file.bytes > 0 && SHA256_PATTERN.test(file.sha256),
+      wasm,
+    )
     return file
   })
 }

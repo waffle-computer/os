@@ -1,12 +1,5 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
-import {
-  CONTROL,
-  CURRENT,
-  IMAGES,
-  imagePath,
-  Mode,
-  type Manifest,
-} from './catalog'
+import { CONTROL, CURRENT, IMAGES, imagePath, Mode, type Manifest } from './catalog'
 import {
   COMMITTED,
   conflict,
@@ -81,7 +74,10 @@ export async function selectedManifest(root: RootedFilesystem, id: string) {
 export async function pin(root: RootedFilesystem, record?: Manifest) {
   const current = await selection(root)
   if (current.id !== record?.generation) throw conflict(CURRENT)
-  if (current.id && JSON.stringify(await selectedManifest(root, current.id)) !== JSON.stringify(record))
+  if (
+    current.id &&
+    JSON.stringify(await selectedManifest(root, current.id)) !== JSON.stringify(record)
+  )
     throw conflict(CURRENT)
   return current
 }

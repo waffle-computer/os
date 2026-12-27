@@ -320,7 +320,9 @@ test('the desktop reports why PID 1 could not start', () => {
 
 test('a refused graphics session stops boot and releases the runtime', async () => {
   const { session, runtime, events, boots } = fixture()
-  runtime.display = async () => { throw new Error('Display unavailable') }
+  runtime.display = async () => {
+    throw new Error('Display unavailable')
+  }
   await session.open()
   expect(session.state.phase).toBe(Phase.Failed)
   expect(session.state.message).toContain('Display unavailable')

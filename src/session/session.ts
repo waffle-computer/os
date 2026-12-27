@@ -1149,7 +1149,8 @@ export class Session {
   }
 
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
-    const download = cause instanceof RuntimeFileError && this.observeLoad?.file?.(cause, attempt.signal)
+    const download =
+      cause instanceof RuntimeFileError && this.observeLoad?.file?.(cause, attempt.signal)
     const load = cause instanceof FailedLoad ? cause : download || undefined
     const error = load ? load.error : cause
     this.services.failBootContext(error)

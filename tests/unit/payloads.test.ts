@@ -600,7 +600,9 @@ test('concurrent hydration of two families sharing python/stdlib downloads the s
         [BLENDER_RESOURCES_KEY]: base.resources.descriptor.sha256,
       })
       const genBase = imagePath(status.generation)
-      expect(decode((await root.readFile(genBase + '/usr/local/lib/python3.15/os.py')).bytes)).toBe('name = "posix"\n')
+      expect(decode((await root.readFile(genBase + '/usr/local/lib/python3.15/os.py')).bytes)).toBe(
+        'name = "posix"\n',
+      )
       expect(decode((await root.readFile(genBase + BLENDER_CONFIG_PATH)).bytes)).toBe(
         'ocio_profile_version: 2\n',
       )
@@ -676,7 +678,11 @@ test('upgrades reuse unchanged payloads independently in both directions without
     })
     platform.image = v3.image
     await session.open()
-    expect(lazyCalls[2]!.spec.prefixes).toEqual(['/run/waffle-demos/', '/usr/local/lib/python3.15/', `/${CURRENT}/usr/local/lib/python3.15/`])
+    expect(lazyCalls[2]!.spec.prefixes).toEqual([
+      '/run/waffle-demos/',
+      '/usr/local/lib/python3.15/',
+      `/${CURRENT}/usr/local/lib/python3.15/`,
+    ])
     const afterBootV3 = await session.status()
     expect(afterBootV3).toMatchObject({ installed: 0, pending: 2, failed: 0 })
     await rooted(await disk, async (root) => {
@@ -692,7 +698,9 @@ test('upgrades reuse unchanged payloads independently in both directions without
     await rooted(await disk, async (root) => {
       const base = imagePath(gen3)
       expect((await root.stat(base + BLENDER_CONFIG_PATH)).ino).toBe(gen2Inodes.ocio)
-      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/v3.py')).bytes)).toBe('v3 = True\n')
+      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/v3.py')).bytes)).toBe(
+        'v3 = True\n',
+      )
     })
   } finally {
     await session.close()
@@ -745,7 +753,9 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
       expect(decode((await root.readFile(base + BLENDER_CONFIG_PATH)).bytes)).toBe(
         'ocio_profile_version: 2\n',
       )
-      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/os.py')).bytes)).toBe('name = "posix"\n')
+      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/os.py')).bytes)).toBe(
+        'name = "posix"\n',
+      )
     })
     await session.close()
 

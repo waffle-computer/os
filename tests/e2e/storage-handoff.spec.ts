@@ -74,7 +74,7 @@ async function expectNoOtherTabBlamed(page: Page) {
 // page's storage worker can after its lock is gone.
 async function holdHandle(helper: Page, missing?: string) {
   await navigate(helper, MISSING)
-  const file = missing ?? await volumePath(helper)
+  const file = missing ?? (await volumePath(helper))
   const result = await helper.evaluate(
     ({ file, reply, command, key, contention }) => {
       const source = `

@@ -38,7 +38,9 @@ export async function homeDisk() {
   const disk = await createTestFilesystem({ storage: 'disk' })
   let lost = false
   const fs: Pick<RuntimeFilesystem, 'root' | 'ownershipLost' | 'mkdirp' | 'writeFile'> = {
-    get ownershipLost() { return lost },
+    get ownershipLost() {
+      return lost
+    },
     async root(path, options) {
       const root = await disk.root(path, options)
       const read = root.stat.bind(root)
@@ -59,7 +61,13 @@ export async function homeDisk() {
   try {
     for (const name of initialEntries) await fs.mkdirp('/' + name)
     await fs.mkdirp('/home/user')
-    return { fs: fs as RuntimeFilesystem, dispose: disk.dispose, lose: () => { lost = true } }
+    return {
+      fs: fs as RuntimeFilesystem,
+      dispose: disk.dispose,
+      lose: () => {
+        lost = true
+      },
+    }
   } catch (error) {
     await disk.dispose()
     throw error

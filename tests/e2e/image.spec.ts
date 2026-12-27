@@ -74,11 +74,7 @@ test('warm OPFS remount needs no executable or archive requests, even after clea
   const [a, b] = sha.stdout.trim().split('\n')
   expect(a?.slice(0, 64)).toBe(b?.slice(0, 64))
   await command(next, './copy', 'copy  sentinel')
-  for (const path of [
-    '/usr/bin/python',
-    '/usr/bin/python3',
-    '/bin/python3',
-  ]) {
+  for (const path of ['/usr/bin/python', '/usr/bin/python3', '/bin/python3']) {
     const out = await runShellCapture(
       next,
       `${path} -c 'import sys,os; os.execv(sys.executable,[sys.executable,"-c","import json,sysconfig;print(42)"])'`,

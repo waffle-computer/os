@@ -342,10 +342,13 @@ test('a page whose system was stopped before the clear runs one again', async ({
 async function clearUnderHandle(context: BrowserContext, page: Page, types: string) {
   const helper = await context.newPage()
   await navigate(helper, QUIET_PAGE)
-  const stale = await helper.evaluateHandle(async (path) => {
-    const root = await navigator.storage.getDirectory()
-    return root.getFileHandle(path)
-  }, await volumePath(helper))
+  const stale = await helper.evaluateHandle(
+    async (path) => {
+      const root = await navigator.storage.getDirectory()
+      return root.getFileHandle(path)
+    },
+    await volumePath(helper),
+  )
   await navigate(page, 'about:blank')
   await clearOnce(context, helper, types)
   const result = await stale.evaluate((handle) =>

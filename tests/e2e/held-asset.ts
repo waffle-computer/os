@@ -28,10 +28,7 @@ function watchBoot(page: Page) {
 
 async function attachBoot(page: Page, glob: string) {
   const read = (work: Promise<unknown>) => capped(work, READ_TIMEOUT_MS, 'No answer').catch(String)
-  const [session, locks] = await Promise.all([
-    read(sessionState(page)),
-    read(pageLocks(page)),
-  ])
+  const [session, locks] = await Promise.all([read(sessionState(page)), read(pageLocks(page))])
   const body = JSON.stringify({ glob, session, locks, packages: packages.get(page) })
   await test.info().attach('boot.json', { contentType: 'application/json', body })
   return body

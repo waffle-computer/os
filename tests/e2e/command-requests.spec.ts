@@ -98,7 +98,10 @@ test('a repeated external command makes no network requests', async ({ page, bas
   expect(elsewhere).toEqual([])
 })
 
-test('a warm command reuses the kernel workers even without HTTP caching', async ({ page, baseURL }) => {
+test('a warm command reuses the kernel workers even without HTTP caching', async ({
+  page,
+  baseURL,
+}) => {
   test.setTimeout(180_000)
   await using server = await recordRequests(baseURL!, { 'cache-control': 'no-store' })
   await open(page, server.origin)

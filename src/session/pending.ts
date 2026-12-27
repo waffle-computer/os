@@ -1,11 +1,5 @@
 import type { PendingFile, PendingIdentity, RootedFilesystem } from '@waffle-os/runtime'
-import {
-  BOOT_CRITICAL_FAMILIES,
-  imagePath,
-  type Image,
-  type Manifest,
-  type Unit,
-} from './catalog'
+import { BOOT_CRITICAL_FAMILIES, imagePath, type Image, type Manifest, type Unit } from './catalog'
 import { DURABLE, Kind, owned, stat } from './disk'
 
 export interface Target {

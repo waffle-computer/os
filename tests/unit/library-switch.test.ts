@@ -88,7 +88,8 @@ function editDuringSwitch(app: App, outcome: Switch) {
       return result
     }
     root.open = async (name, options) => {
-      if (outcome === Switch.Writes && String(name).endsWith('/usr/local/lib/python3.15/os.py')) await replaceGrep(app)
+      if (outcome === Switch.Writes && String(name).endsWith('/usr/local/lib/python3.15/os.py'))
+        await replaceGrep(app)
       return create(name, options)
     }
     root.replaceSymlink = async (...args) => {

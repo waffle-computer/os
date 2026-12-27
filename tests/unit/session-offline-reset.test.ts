@@ -443,8 +443,7 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
   // Only root/home/mounts are guest-owned; .waffle, /etc and image dirs stay root-owned as in the kernel.
   const origRoot = blank.fs.root.bind(blank.fs)
   const guestPaths = new Set(['.', 'home', 'home/user'])
-  const isGuestPath = (entry: string) =>
-    guestPaths.has(entry) || entry.startsWith('home/user/')
+  const isGuestPath = (entry: string) => guestPaths.has(entry) || entry.startsWith('home/user/')
   bootApp.fs.root = async (path, opts) => {
     const root = await origRoot(path, opts as { symlinks: 'reject' })
     const wrappedStat = root.stat.bind(root)

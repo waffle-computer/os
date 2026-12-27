@@ -116,10 +116,7 @@ export function member(unit: Unit, path: string) {
   return unit.file.path === path || unit.links.some((link) => link.path === path)
 }
 
-export function dirs(
-  files: readonly FileRecord[],
-  links: readonly Alias[],
-): string[] {
+export function dirs(files: readonly FileRecord[], links: readonly Alias[]): string[] {
   const set = new Set(DIRECTORIES.map((path) => '/' + path))
   const addParents = (path: string) => {
     let parent = path.slice(0, path.lastIndexOf('/'))
@@ -155,7 +152,8 @@ export function validImagePaths(files: readonly FileRecord[], links: readonly Al
     programs.add(file.path)
   }
   for (const alias of links) {
-    if (!isSafeImagePath(alias.path) || !inTree(alias.path) || !programs.has(alias.target)) return false
+    if (!isSafeImagePath(alias.path) || !inTree(alias.path) || !programs.has(alias.target))
+      return false
   }
   const paths = files
     .map((file) => file.path)

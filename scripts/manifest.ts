@@ -183,7 +183,9 @@ export async function buildImage(
     payloads: payloadContent,
   }
   // Delivery URLs can change without replacing a saved generation.
-  const id = sha256Hex(JSON.stringify(content, (key, value) => key === 'copies' ? undefined : value))
+  const id = sha256Hex(
+    JSON.stringify(content, (key, value) => (key === 'copies' ? undefined : value)),
+  )
   const image: Image = { ...content, id, payloads, urls }
   if (!btop) return image
   const homeDefault = await buildHomeDefault(catalog, btop, fetchImpl)

@@ -37,7 +37,8 @@ function formatInitExit(
 ): string {
   const { exit } = outcome
   if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
-  if (exit.kind === ProcessExitKind.StartFailed) return `could not start ${INIT_EXECUTABLE} (${exit.error})`
+  if (exit.kind === ProcessExitKind.StartFailed)
+    return `could not start ${INIT_EXECUTABLE} (${exit.error})`
   return `signal ${exit.code}`
 }
 

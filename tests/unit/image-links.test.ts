@@ -14,13 +14,14 @@ test('time zones survive installation, image switch, cleanup and home reset', as
     await root.mkdir(ZONES, { mode: Mode.Executable, recursive: true })
     await write(root, marker, encode('zones'), Mode.Data, signal)
   })
-  const check = () => rooted(fs, async (root) => {
-    expect((await root.stat('usr', { follow: false })).kind).toBe(Kind.Directory)
-    expect(decode((await root.readFile(marker)).bytes)).toBe('zones')
-    for (const path of TREES) {
-      expect(decode(await root.readlink(path))).toBe('/' + CURRENT + '/' + path)
-    }
-  })
+  const check = () =>
+    rooted(fs, async (root) => {
+      expect((await root.stat('usr', { follow: false })).kind).toBe(Kind.Directory)
+      expect(decode((await root.readFile(marker)).bytes)).toBe('zones')
+      for (const path of TREES) {
+        expect(decode(await root.readlink(path))).toBe('/' + CURRENT + '/' + path)
+      }
+    })
   try {
     await session.open()
     const first = await session.status()

@@ -19,7 +19,9 @@ test('readPayloadArchive unpacks a valid archive and rejects tampered digest or 
   const { compressed, descriptor } = buildTar(VALID_ENTRIES)
   const members = await readPayloadArchive(compressed, descriptor, new AbortController().signal)
   expect(members.size).toBe(VALID_ENTRIES.length)
-  expect(new TextDecoder().decode(members.get('/usr/local/lib/python3.15/os.py'))).toBe('name = "posix"\n')
+  expect(new TextDecoder().decode(members.get('/usr/local/lib/python3.15/os.py'))).toBe(
+    'name = "posix"\n',
+  )
 
   const tampered = new Uint8Array(compressed)
   tampered[tampered.length - 1] = (tampered[tampered.length - 1]! + 1) & 0xff
@@ -27,7 +29,9 @@ test('readPayloadArchive unpacks a valid archive and rejects tampered digest or 
     readPayloadArchive(tampered, descriptor, new AbortController().signal),
   ).rejects.toThrow('Payload archive SHA-256 mismatch')
 
-  const traversal = buildTar(VALID_ENTRIES.concat([['usr/local/lib/python3.15/../escape.py', 'bad']]))
+  const traversal = buildTar(
+    VALID_ENTRIES.concat([['usr/local/lib/python3.15/../escape.py', 'bad']]),
+  )
   await expect(
     readPayloadArchive(traversal.compressed, traversal.descriptor, new AbortController().signal),
   ).rejects.toThrow('Unsafe payload tar path')

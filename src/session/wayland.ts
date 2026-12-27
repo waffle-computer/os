@@ -257,10 +257,10 @@ export async function openWaylandRuntime(
     const network = await openNetwork(runtime, signal, observeLoad, prefetched?.network)
     signal.throwIfAborted()
     listener = await network.listenLocal({
-        directory: lease.handle,
-        name: WAYLAND_SOCKET_NAME,
-        credentials: COMPOSITOR_CREDENTIALS,
-      })
+      directory: lease.handle,
+      name: WAYLAND_SOCKET_NAME,
+      credentials: COMPOSITOR_CREDENTIALS,
+    })
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()
     signal.throwIfAborted()

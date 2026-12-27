@@ -371,7 +371,10 @@ test('a full disk after library publication leaves Python pending and reuses the
       platform.image.payloads[PYTHON_STDLIB_KEY]!.sha256,
     )
     expect(
-      decode((await root.readFile(imagePath(before.generation) + '/usr/local/lib/python3.15/os.py')).bytes),
+      decode(
+        (await root.readFile(imagePath(before.generation) + '/usr/local/lib/python3.15/os.py'))
+          .bytes,
+      ),
     ).toContain('posix')
     return root.stat(path)
   })
@@ -397,7 +400,9 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   await session.open()
   await session.installProgram(PYTHON)
   await session.close()
-  const upgrade = pythonImage(VALID_ENTRIES.concat([['usr/local/lib/python3.15/new.py', 'value = 42']]))
+  const upgrade = pythonImage(
+    VALID_ENTRIES.concat([['usr/local/lib/python3.15/new.py', 'value = 42']]),
+  )
   upgrade.id = '8'.repeat(64)
   const archiveUrl = upgrade.payloads[PYTHON_STDLIB_KEY]!.url
   setPayloadUrl(upgrade, PYTHON_STDLIB_KEY, 'data:,broken')
@@ -430,7 +435,9 @@ test('both library prefixes wait for the new archive while the unchanged Python 
     const entry = await root.stat(base + PYTHON_PATH)
     expect(entry.ino).toBe(original.ino)
     expect(entry.pending).toBeUndefined()
-    expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/new.py')).bytes)).toBe('value = 42')
+    expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/new.py')).bytes)).toBe(
+      'value = 42',
+    )
   })
   await session.close()
 })

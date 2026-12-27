@@ -332,7 +332,6 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
 })
 
-
 test('the first external command retries a dropped Bash fork file and the next command reuses it', async ({
   page,
   context,

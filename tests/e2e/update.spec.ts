@@ -110,7 +110,12 @@ test('an old network import survives the cutover with retained files', async ({ 
 
 const networkIsolated: readonly string[] = [Target.NetworkDependency]
 const isolated: readonly string[] = [
-  'terminal-io', Target.Network, 'machine', 'system', 'first', 'terminals',
+  'terminal-io',
+  Target.Network,
+  'machine',
+  'system',
+  'first',
+  'terminals',
 ].concat(networkIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {

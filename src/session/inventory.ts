@@ -26,10 +26,7 @@ function validPayloadsMap(payloads: unknown): payloads is Readonly<Record<string
   return true
 }
 
-function validFile(
-  file: FileRecord,
-  payloads: Readonly<Record<string, string>>,
-): boolean {
+function validFile(file: FileRecord, payloads: Readonly<Record<string, string>>): boolean {
   if (
     file === null ||
     typeof file !== 'object' ||
@@ -46,7 +43,10 @@ function validFile(
 }
 
 const validLink = (link: Alias) =>
-  link !== null && typeof link === 'object' && typeof link.path === 'string' && typeof link.target === 'string'
+  link !== null &&
+  typeof link === 'object' &&
+  typeof link.path === 'string' &&
+  typeof link.target === 'string'
 
 export async function readManifest(root: RootedFilesystem, id: string) {
   const path = imagePath(id) + '/' + STAMP
@@ -197,8 +197,7 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
     changes.add(alias.path)
     // A surviving hard link can still supply the original inode. Keep the change
     // in the hold fingerprint and only use a source inside the recorded image.
-    if (pending.has(alias.target) || verified.has(alias.target))
-      continue
+    if (pending.has(alias.target) || verified.has(alias.target)) continue
     const file = record.files.find((file) => file.path === alias.target)
     if (!file) continue
     const source = { ...file, path: alias.path }
