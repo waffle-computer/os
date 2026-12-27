@@ -1,0 +1,45 @@
+name: Desktop
+on:
+  push:
+    branches: [main]
+    paths: &desktop-paths
+      - .github/workflows/desktop.yml
+      - .github/actions/**
+      - package.json
+      - bun.lock
+      - bunfig.toml
+      - tsconfig.json
+      - desktop.config.ts
+      - desktop.playwright.config.ts
+      - desktop-preview/**
+      - scripts/desktop-server.ts
+      - scripts/preview-build.ts
+      - scripts/preview-contract.ts
+      - scripts/preview-server.ts
+      - src/desktop/**
+      - src/session/**
+      - src/terminal/**
+      - src/ui/**
+      - src/update/**
+      - src/wm/**
+      - src/tokens.css
+      - src/waffle.svg
+      - tests/desktop/**
+      - tests/mac-keyboard.ts
+  pull_request:
+    paths: *desktop-paths
+permissions:
+  contents: read
+jobs:
+  desktop-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - run: bun run desktop:build
+      - uses: ./.github/actions/playwright
+        with:
+          browsers: chromium webkit
+      - run: bun run desktop:e2e
+      - run: bun run desktop:smoke

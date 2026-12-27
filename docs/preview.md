@@ -57,6 +57,8 @@ The `waffle-build` meta element carries the ID. Both `/` and `/index.html` reval
 
 The [desktop shell](architecture/desktop.md) has a separate test entry that runs without booting the OS. Run `bun run desktop:build` and then `bun run desktop:e2e` to test it in Chromium and WebKit, including touch. Vite writes the fixtures to `desktop-preview/dist`, outside the root `dist` directory that `preview:stage` copies.
 
+CI also runs `bun run desktop:smoke` against the development server in Chromium to catch Solid warnings and errors.
+
 Use `bun run desktop:dev` during development or `bun run desktop:serve` to inspect the built test page locally.
 
 The preview opens one terminal. Use Command+P on Mac or Alt+Shift+K on Linux and Windows to find apps, settings, themes, files and window actions. Shift-click Terminal to open another window. Drag a title bar to an edge or corner to snap it. In the workspace overview, drag a window name between desktops or drag a desktop heading to reorder it. On phones, the button at the right of the taskbar opens the app cards.

@@ -1,0 +1,34 @@
+name: Set up Playwright
+description: Cache and install Playwright browsers and their system dependencies.
+inputs:
+  browsers:
+    description: Space-separated Playwright browser names.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read Playwright version
+      id: pw
+      shell: bash
+      run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ inputs.browsers }}-${{ runner.os }}-${{ steps.pw.outputs.version }}
+    - name: Install Playwright browsers and system packages
+      shell: bash
+      env:
+        BROWSER_NAMES: ${{ inputs.browsers }}
+      run: |
+        set -euo pipefail
+        read -r -a browsers <<< "$BROWSER_NAMES"
+        bun run playwright install "${browsers[@]}"
+        probe_config=$(mktemp "$RUNNER_TEMP/playwright-apt.XXXXXX")
+        trap 'rm -f "$probe_config"' EXIT
+        echo 'APT::Get::Upgrade "false";' > "$probe_config"
+        sudo apt-get update || echo "::warning::apt-get update left some indexes stale; installing from the ones it loaded"
+        mapfile -t missing < <(APT_CONFIG="$probe_config" bun run playwright install-deps --dry-run "${browsers[@]}" | sed -n 's/^  \([^ ]\+\)$/\1/p')
+        if ((${#missing[@]})); then
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade --no-install-recommends "${missing[@]}"
+        fi
+        APT_CONFIG="$probe_config" bun run playwright install-deps --dry-run "${browsers[@]}"
