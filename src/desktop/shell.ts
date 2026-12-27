@@ -164,6 +164,8 @@ export class Desktop {
   }
   #focusOrigin() {
     const active = this.doc.activeElement
+    // The outgoing menu can still be mounted under the host until Solid commits its replacement.
+    if (this.#layer.contains(active)) return
     if (!(active instanceof this.doc.defaultView!.HTMLElement) || !this.#surface.contains(active))
       return
     const id = this.wm.engine.focusedId
