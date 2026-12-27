@@ -73,7 +73,7 @@ function firstWindowSize(workArea: WindowRect, preferred: FloatingPreferred | un
  * window's own client chose. Other layouts leave it alone, so a window comes back to it.
  */
 export class FloatingLayoutState {
-  readonly #rects = new Map<string, WindowRect>()
+  readonly #rects = new Map<string, { readonly rect: WindowRect; readonly placedIn?: WindowRect }>()
   readonly #zOrder: string[] = []
   #front: { readonly id: string; readonly zIndex: number } | null = null
   #cascadeIndex = 0
@@ -109,7 +109,12 @@ export class FloatingLayoutState {
   }
 
   getRect(id: string): WindowRect | undefined {
-    return this.#rects.get(id)
+    return this.#rects.get(id)?.rect
+  }
+
+  /** The work area of an explicit placement, which may leave part of an app offscreen. */
+  placedIn(id: string): WindowRect | undefined {
+    return this.#rects.get(id)?.placedIn
   }
 
   getZOrder(): readonly string[] {
@@ -122,7 +127,7 @@ export class FloatingLayoutState {
     constraints: WindowConstraints,
     preferred?: FloatingPreferred,
   ): WindowRect {
-    const existing = this.#rects.get(id)
+    const existing = this.getRect(id)
     if (existing) return existing
     const size = this.#initialSize(workArea, constraints, preferred)
     const rect =
@@ -137,7 +142,7 @@ export class FloatingLayoutState {
   /** As after relocation and Place, without advancing the cascade or joining this output. */
   preview(win: WmWindow, previous: Size | undefined, work: WindowRect, corner: Point): WindowRect {
     const preferred = previous ?? preferredFor(win, this.titleBarHeightPx)
-    const size = this.#initialSize(work, win.constraints, preferred)
+    const size = this.#initialSize(work, floatingLimits(win, work), preferred)
     return clampPosition({ ...corner, ...size }, work, this.titleBarHeightPx)
   }
 
@@ -176,7 +181,7 @@ export class FloatingLayoutState {
     const maxX = Math.max(workArea.x, workArea.x + workArea.width - size.width)
     const maxY = Math.max(workArea.y, workArea.y + workArea.height - size.height)
     const topId = this.#zOrder.at(-1)
-    const top = topId === undefined ? undefined : this.#rects.get(topId)
+    const top = topId === undefined ? undefined : this.getRect(topId)
     if (top && top.x + step <= maxX && top.y + step <= maxY) {
       return { x: top.x + step, y: top.y + step }
     }
@@ -195,16 +200,18 @@ export class FloatingLayoutState {
     const existing = this.#rects.get(id)
     if (!existing) return
     const size = clampSizeToConstraints(wanted.width, wanted.height, constraints)
-    this.#store(id, { x: existing.x, y: existing.y, width: size.width, height: size.height })
+    if (sameSize(existing.rect, size)) return
+    const { x, y } = existing.rect
+    this.#store(id, { x, y, ...size }, existing.placedIn)
   }
 
-  setRect(id: string, rect: WindowRect): void {
-    this.#store(id, rect)
+  setRect(id: string, rect: WindowRect, placedIn?: WindowRect): void {
+    this.#store(id, rect, placedIn)
     if (!this.#zOrder.includes(id)) this.#zOrder.push(id)
   }
 
   setPosition(id: string, x: number, y: number): void {
-    const rect = this.#rects.get(id)
+    const rect = this.getRect(id)
     if (!rect) return
     this.#store(id, { x: Math.round(x), y: Math.round(y), width: rect.width, height: rect.height })
   }
@@ -223,10 +230,10 @@ export class FloatingLayoutState {
     constraints: WindowConstraints,
     workArea: WindowRect,
   ): WindowRect | undefined {
-    const rect = this.#rects.get(id)
+    const rect = this.getRect(id)
     if (!rect) return undefined
     const next = resizedRect(rect, by, constraints, workArea, this.titleBarHeightPx)
-    this.#store(id, next)
+    this.#store(id, next, workArea)
     return next
   }
 
@@ -243,7 +250,7 @@ export class FloatingLayoutState {
       constraints,
     )
     const sized: WindowRect = { x: rect.x, y: rect.y, width: size.width, height: size.height }
-    this.setRect(id, clampPosition(sized, workArea, this.titleBarHeightPx))
+    this.setRect(id, clampPosition(sized, workArea, this.titleBarHeightPx), workArea)
   }
 
   remove(id: string): void {
@@ -254,10 +261,13 @@ export class FloatingLayoutState {
     this.#revision++
   }
 
-  #store(id: string, rect: WindowRect): void {
+  #store(id: string, rect: WindowRect, placedIn?: WindowRect): void {
     const prev = this.#rects.get(id)
-    if (prev && sameRect(prev, rect)) return
-    this.#rects.set(id, rect)
+    if (prev && sameRect(prev.rect, rect)) {
+      if (placedIn) this.#rects.set(id, { rect: prev.rect, placedIn })
+      return
+    }
+    this.#rects.set(id, { rect, placedIn })
     this.#revision++
   }
 }
@@ -348,6 +358,42 @@ function preferredFor(win: WmWindow, titleBarHeightPx: number): FloatingPreferre
   return { width, height: frameHeight(height, titleBarHeightPx) }
 }
 
+/** Local apps can reflow at the desktop's size. Use the same limits for drawing and resizing. */
+export function floatingLimits(win: WmWindow, work: WindowRect): WindowConstraints {
+  const limits = win.constraints
+  if (win.kind !== WindowKind.App) return limits
+  return {
+    ...limits,
+    maxWidth: Math.min(limits.maxWidth || work.width, work.width),
+    maxHeight: Math.min(limits.maxHeight || work.height, work.height),
+  }
+}
+
+/** A frame that takes the whole axis starts at the work area's edge. */
+function fitStart(at: number, size: number, start: number, span: number): number {
+  return Math.max(start, Math.min(at, start + span - size))
+}
+
+/** Keep an app inside the work area on each axis the user left fully visible. */
+function fitApp(
+  rect: WindowRect,
+  work: WindowRect,
+  win: WmWindow,
+  placedIn?: WindowRect,
+): WindowRect {
+  const { x, y, width, height } = rect
+  const left = fitStart(x, width, work.x, work.width)
+  const top = fitStart(y, height, work.y, work.height)
+  if (left === x && top === y && width <= work.width && height <= work.height) return rect
+  const freeX = placedIn && fitStart(x, width, placedIn.x, placedIn.width) !== x
+  const freeY = placedIn && fitStart(y, height, placedIn.y, placedIn.height) !== y
+  return {
+    x: freeX ? x : left,
+    y: freeY ? y : top,
+    ...clampSizeToConstraints(width, height, floatingLimits(win, work)),
+  }
+}
+
 /**
  * The frame a floating window renders. Terminals take the stored rect (Ghostty refits through a
  * `ResizeObserver`); Wayland frames show the size the client committed, positioned against a
@@ -388,7 +434,10 @@ export function drawnFloatingRect(
     win.constraints,
     preferredFor(win, state.titleBarHeightPx),
   )
-  const drawn = renderedFloatingRect(win, stored, anchor, state.titleBarHeightPx)
+  const drawn =
+    win.kind === WindowKind.App
+      ? fitApp(stored, workArea, win, state.placedIn(win.id))
+      : renderedFloatingRect(win, stored, anchor, state.titleBarHeightPx)
   return clampPosition(drawn, workArea, state.titleBarHeightPx)
 }
 
@@ -477,19 +526,20 @@ export function sizedFrame(
   { drawn, stored, titleBarHeightPx }: FloatingFrame,
   axis: SplitAxisValue,
   delta: -1 | 1,
-  constraints: WindowConstraints,
+  win: WmWindow,
   workArea: WindowRect,
 ): WindowRect | null {
   const { x, y } = drawn
-  const { width, height } = stored
+  const { width, height } = win.kind === WindowKind.App ? drawn : stored
   const from = { x, y, width, height }
+  const constraints = floatingLimits(win, workArea)
   const step = delta * FLOATING_STEP_PX
   const wide = axis === SplitAxis.Horizontal
   const dx = wide ? stepWithin(step, x + width, workArea.x + workArea.width) : 0
   const dy = wide ? 0 : stepWithin(step, y + height, workArea.y + workArea.height)
   const edge = wide ? ResizeEdge.Right : ResizeEdge.Bottom
   const next = resizedRect(from, { from, edge, dx, dy }, constraints, workArea, titleBarHeightPx)
-  return sameSize(next, stored) ? null : next
+  return sameSize(next, from) ? null : next
 }
 
 /** A filled window covers the work area at its place in the stack; others are drawn at their rect. */

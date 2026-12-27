@@ -194,6 +194,7 @@ export class WmState {
   relocate(win: WmWindow, to: OutputState, space = to.selected): void {
     const from = this.workspaceOf(win)
     const rect = from.floating.getRect(win.id)
+    const placedIn = from.floating.placedIn(win.id)
     const fraction = from.scroll.get(win.id) ?? DEFAULT_SCROLL_FRACTION
     const inFront = this.frontId === win.id
     from.leave(win.id)
@@ -202,7 +203,7 @@ export class WmState {
     this.windows.set(win.id, { ...win, output: to.id, workspaceId: space.id })
     space.scroll.set(win.id, fraction)
     if (!rect) return
-    if (win.output === to.id) return space.floating.setRect(win.id, rect)
+    if (win.output === to.id) return space.floating.setRect(win.id, rect, placedIn)
     space.floating.ensureWindow(win.id, computeWorkArea(to.viewport), win.constraints, rect)
   }
 }

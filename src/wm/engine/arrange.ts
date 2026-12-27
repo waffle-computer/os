@@ -349,13 +349,13 @@ function placeFloating(group: ArrangeGroup, win: WmWindow, { x, y }: Point): Arr
 }
 
 function moveFloating(
-  { output }: ArrangeGroup,
+  { output, work }: ArrangeGroup,
   win: WmWindow,
   next: WindowRect,
   direction: DirectionValue | null,
 ): ArrangePlan {
   return plan({ kind: ArrangeResultKind.Moved, direction }, () =>
-    output.floating.setRect(win.id, next),
+    output.floating.setRect(win.id, next, work),
   )
 }
 
@@ -365,9 +365,9 @@ function sizeFloating(
   { axis, delta }: SizeCommand,
 ): ArrangePlan {
   const { output, work } = group
-  const next = sizedFrame(group.floating(win), axis, delta, win.constraints, work)
+  const next = sizedFrame(group.floating(win), axis, delta, win, work)
   if (next === null) return refuse(Refusal.AtLimit)
   return plan({ kind: ArrangeResultKind.Sized, axis, share: shareOf(next, work, axis) }, () =>
-    output.floating.setRect(win.id, next),
+    output.floating.setRect(win.id, next, work),
   )
 }

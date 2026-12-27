@@ -2,7 +2,12 @@ import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '.
 import type { BeginResizeCommand } from './commands'
 import { computeWorkArea, type Size } from './geometry'
 import { frameHeight, requestedFill } from './layout-fill'
-import { drawnFloatingRect, renderedFloatingRect, type EdgeMove } from './layout-floating'
+import {
+  drawnFloatingRect,
+  floatingLimits,
+  renderedFloatingRect,
+  type EdgeMove,
+} from './layout-floating'
 import { WindowFill, type ResizeAnchor, type WmWindow } from './model'
 import type { OutputState } from './outputs'
 import type { WmState } from './state'
@@ -51,8 +56,11 @@ export class FloatingResize {
   }
 
   /** Where `win` floats on `output` as it is drawn. */
-  drawnRect(win: WmWindow, output: OutputState): WindowRect {
-    const work = computeWorkArea(output.viewport)
+  drawnRect(
+    win: WmWindow,
+    output: OutputState,
+    work = computeWorkArea(output.viewport),
+  ): WindowRect {
     return drawnFloatingRect(win, output.floating, this.#anchor, work)
   }
 
@@ -64,9 +72,10 @@ export class FloatingResize {
     if (!win || !output || edge === ResizeEdge.None) return false
     if (requestedFill(win) !== WindowFill.None) return false
     this.bake()
-    const drawn = this.drawnRect(win, output)
+    const work = computeWorkArea(output.viewport)
+    const drawn = this.drawnRect(win, output, work)
     this.#held = { press, edge, from: drawn, dx: 0, dy: 0 }
-    output.floating.setRect(id, drawn)
+    output.floating.setRect(id, drawn, work)
     this.#arm(win, edge, drawn)
     return true
   }
@@ -80,7 +89,7 @@ export class FloatingResize {
     const work = computeWorkArea(output.viewport)
     // Count from the press so rounding and size limits never discard pointer travel.
     this.#held = { ...held, dx: held.dx + dx, dy: held.dy + dy }
-    output.floating.resize(win.id, this.#held, win.constraints, work)
+    output.floating.resize(win.id, this.#held, floatingLimits(win, work), work)
     return true
   }
 
