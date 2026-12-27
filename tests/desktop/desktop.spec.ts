@@ -112,6 +112,41 @@ test('rooted Files and command search see the same create, rename and delete', a
   await expect(page.getByRole('option', { name: 'brunch.txt' })).toHaveCount(0)
 })
 
+test('free drops keep their position when mouse capture ends before release', async ({ page }) => {
+  await task(page, 'Settings').click()
+  await task(page, 'Files').click()
+  await task(page, 'Editor').click()
+  const editor = page.locator('.wos-win[data-app-id="Editor"]')
+  const bar = editor.locator('.wos-win-bar')
+  for (const [dx, dy] of [
+    [-67, -28],
+    [-35, -17],
+    [90, 38],
+  ] as const) {
+    const before = await rect(editor)
+    const grip = await rect(bar)
+    const x = Math.round(grip.x + grip.width / 2)
+    const y = Math.round(grip.y + grip.height / 2)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 6 })
+    await expect(editor).toHaveClass(/is-held/)
+    // Blink can signal capture loss on the last motion before the real pointerup.
+    await page.evaluate(() => {
+      window.addEventListener(
+        'pointerup',
+        (up) => {
+          up.target!.dispatchEvent(new PointerEvent('lostpointercapture', up))
+        },
+        { capture: true, once: true },
+      )
+    })
+    await page.mouse.up()
+    await expect(editor).not.toHaveClass(/is-held/)
+    await expect.poll(() => rect(editor)).toEqual({ ...before, x: before.x + dx, y: before.y + dy })
+  }
+})
+
 test('dragging snaps, and moving in overview preserves the same terminal input', async ({
   page,
 }) => {
