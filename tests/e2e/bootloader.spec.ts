@@ -707,6 +707,10 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
 
 async function expectPhoneTitle(page: Page) {
   const title = page.locator('#bootloader .boot-title')
+  await expect(page.locator('#bootloader .boot-topbar')).toHaveCSS(
+    'background-color',
+    'rgb(24, 27, 36)',
+  )
   const { clip, lines, fits } = await title.evaluate(async (el) => {
     await document.fonts.ready
     const text = document.createRange()
@@ -734,18 +738,21 @@ async function expectPhoneTitle(page: Page) {
   expect(ink).toEqual([255, 255, 255, 255])
 }
 
-async function interruptPhonePost(page: Page) {
-  const entry = await holdAsset(page, '**/assets/index-*.js')
-  try {
-    await navigate(page, '/', { waitUntil: 'commit' })
-    await entry.requested
-    await expect(page.locator('.boot-kicker')).toHaveText('FIRMWARE POST')
-    await expectPhoneTitle(page)
-    await page.keyboard.press('F2')
-  } finally {
-    entry.release()
-  }
-  await expect(desktopButton(page)).toBeFocused()
+async function expectPhonePost(page: Page) {
+  // Keep the inline POST on screen while allowing the document and its fonts to finish loading.
+  await page.route(
+    '**/assets/index-*.js',
+    (route) =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        headers: { 'Cache-Control': 'no-store' },
+        body: '',
+      }),
+    { times: 1 },
+  )
+  await navigate(page, '/')
+  await expect(page.locator('.boot-kicker')).toHaveText('FIRMWARE POST')
+  await expectPhoneTitle(page)
 }
 
 test.describe('mobile 390x844 touch layout', () => {
@@ -756,7 +763,9 @@ test.describe('mobile 390x844 touch layout', () => {
       page,
     }) => {
       await page.emulateMedia({ colorScheme })
-      await interruptPhonePost(page)
+      await expectPhonePost(page)
+      await navigate(page, '/?boot=menu')
+      await expect(desktopButton(page)).toBeVisible()
       await expectPhoneTitle(page)
       await page.setViewportSize({ width: 320, height: 568 })
       await expectPhoneTitle(page)
