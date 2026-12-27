@@ -10,6 +10,7 @@
     <title>Waffle OS</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/src/waffle.svg?inline" />
     <!--wos-tokens-->
+    <!--wos-actions-->
     <style id="wos-boot-style">
       #bootloader {
         position: fixed;
@@ -130,73 +131,6 @@
         background: var(--theme-background-modal);
         box-shadow: inset 0 2px 0 0 var(--theme-border);
       }
-      #bootloader button.wos-tui-ab {
-        display: inline-flex;
-        align-items: stretch;
-        justify-content: space-between;
-        flex-shrink: 0;
-        box-sizing: border-box;
-        margin: 0;
-        padding: 0;
-        border: 0;
-        border-radius: 0;
-        outline: 0;
-        background: transparent;
-        color: var(--theme-text);
-        font: inherit;
-        cursor: pointer;
-        appearance: none;
-      }
-      #bootloader button.wos-tui-ab .wos-tui-ab-hotkey {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        padding: 0 1ch;
-        background: var(--theme-button-foreground);
-        color: var(--theme-text);
-        font-weight: 400;
-        text-indent: 0;
-        user-select: none;
-      }
-      #bootloader button.wos-tui-ab .wos-tui-ab-content {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        padding: 0 1ch;
-        background: var(--theme-button-background);
-        color: var(--theme-text);
-        box-shadow: inset 0 0 0 2px var(--theme-button-foreground);
-        font-weight: 400;
-        text-indent: 0;
-        text-transform: uppercase;
-        user-select: none;
-      }
-      #bootloader button.wos-tui-ab:focus-visible {
-        outline: 1px solid var(--theme-focused-foreground);
-        outline-offset: 2px;
-      }
-      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-hotkey,
-      #bootloader button.wos-tui-ab:active .wos-tui-ab-hotkey {
-        background: var(--theme-focused-foreground);
-        color: var(--theme-focused-text);
-      }
-      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-content,
-      #bootloader button.wos-tui-ab:active .wos-tui-ab-content {
-        box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
-      }
-      #bootloader button.wos-tui-ab:disabled {
-        cursor: wait;
-        opacity: 0.6;
-      }
-      @media (hover: hover) and (pointer: fine) {
-        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-hotkey {
-          background: var(--theme-focused-foreground);
-          color: var(--theme-focused-text);
-        }
-        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-content {
-          box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
-        }
-      }
       @media (max-width: 480px) {
         #bootloader .boot-topbar,
         #bootloader .boot-main,
@@ -208,17 +142,6 @@
       @media (max-width: 320px) {
         #bootloader .boot-meta {
           display: none;
-        }
-      }
-      @media (any-pointer: coarse), (max-width: 520px) {
-        #bootloader button.wos-tui-ab {
-          min-height: 44px;
-          touch-action: manipulation;
-          -webkit-tap-highlight-color: transparent;
-        }
-        #bootloader button.wos-tui-ab .wos-tui-ab-hotkey,
-        #bootloader button.wos-tui-ab .wos-tui-ab-content {
-          padding: 0 1.25ch;
         }
       }
       @media (prefers-reduced-motion: reduce) {

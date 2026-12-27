@@ -365,8 +365,13 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
     await expect(frame.locator('.boot-title')).toHaveCSS('background-image', inlineSvg, {
       pseudo: 'before',
     })
+    const trigger = frame.locator('[data-boot-trigger]')
+    await page.keyboard.press('Tab')
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toHaveCSS('outline-style', 'solid')
     await page.keyboard.press('F2')
     await expect(frame).toContainText('Loading firmware menu')
+    await expect(trigger).toBeDisabled()
   } finally {
     entry.release()
   }
@@ -692,6 +697,33 @@ test.describe('mobile 390x844 touch layout', () => {
     page,
   }) => {
     await interruptRetry(page, true)
+  })
+
+  test('the first POST touch target stays in place through the menu handoff', async ({ page }) => {
+    const entry = await holdAsset(page, '**/assets/index-*.js')
+    const presentation = await holdAsset(page, '**' + PRESENTATION)
+    try {
+      await navigate(page, '/', { waitUntil: 'commit' })
+      await entry.requested
+      const trigger = page.locator('[data-boot-trigger]')
+      await expect(trigger).toBeVisible()
+      const first = (await trigger.boundingBox())!
+      expect(first.height).toBeGreaterThanOrEqual(44)
+      entry.release()
+      await presentation.requested
+      const desktop = desktopButton(page)
+      await expect(desktop).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => {}))
+      expect(await trigger.boundingBox()).toMatchObject({ y: first.y, height: first.height })
+      const row = (await desktop.boundingBox())!
+      await page.touchscreen.tap(first.x + first.width / 2, first.y + 2)
+      await expect(desktop).toBeFocused()
+      await expect(trigger).toHaveCount(0)
+      expect((await desktop.boundingBox())!.y).toBe(row.y)
+    } finally {
+      entry.release()
+      presentation.release()
+    }
   })
 
   test('a tap near the edge of a POST row still opens that target', async ({ page }) => {

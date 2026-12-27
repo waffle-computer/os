@@ -1,6 +1,5 @@
 export {
   ButtonTheme,
-  createActionBar,
   createActionButton,
   createActionListItem,
   createButton,
@@ -14,11 +13,9 @@ export {
 export {
   CardMode,
   createCard,
-  createCardDouble,
   createDivider,
   createRowSpaceBetween,
   type CardChild,
-  type CardDoubleOptions,
   type CardElements,
   type CardModeValue,
   type CardOptions,

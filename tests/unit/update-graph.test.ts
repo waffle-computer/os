@@ -113,6 +113,19 @@ test('index.html preloads only the Latin font and emits zero static modulepreloa
   )
 })
 
+test('POST owns the action button styles and leaves the list and cards in the menu', () => {
+  const button = '.wos-tui-ab'
+  const styles = Array.from(html.matchAll(/<style\b[^>]*>([^]*?)<\/style>/g), (match) => match[1]!)
+  expect(styles.filter((css) => css.includes(button))).toHaveLength(1)
+  for (const selector of ['.wos-tui-ali-label', '.wos-tui-card-body']) {
+    expect(html).not.toContain(selector)
+    expect(graph(PageLoad.Bootloader)).toContain(stylesheet(selector))
+  }
+  for (const file of files.filter((name) => name.endsWith('.css'))) {
+    expect(readFileSync('dist/assets/' + file, 'utf8')).not.toContain(button)
+  }
+})
+
 test('firmware and Console stay independent of the Solid desktop', () => {
   const indexCode = readFileSync('dist' + asset('index'), 'utf8')
   expect(indexCode).not.toContain('CorruptDisk')

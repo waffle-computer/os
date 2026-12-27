@@ -15,8 +15,10 @@ const CACHE_CONTROL = 'Cache-Control'
 const FIRMWARE_MODULE = 'virtual:waffle-firmware'
 const RUNTIME_PACKAGE = '@waffle-os/runtime'
 const GHOSTTY_PACKAGE = 'ghostty-webgpu'
-const TOKENS_FILE = 'src/tokens.css'
-const TOKENS_MARKER = '<!--wos-tokens-->'
+const INLINE_STYLES = {
+  'wos-tokens': 'src/tokens.css',
+  'wos-actions': 'src/bootloader/wos/critical-actions.css',
+} as const
 const NON_PAGE = /\/(?:tests|desktop-preview|node_modules\/(?:react|react-dom|vue|svelte))\//
 const PRESENTATION =
   /\/(?:src\/desktop|node_modules\/(?:@solidjs|solid-js|@kobalte|@lucide\/solid))\//
@@ -87,18 +89,21 @@ function firmwareInfo(): Plugin {
   }
 }
 
-function inlineTokens(): Plugin {
-  return {
-    name: 'waffle-inline-tokens',
-    transformIndexHtml: {
-      order: 'pre',
-      handler(html) {
-        if (!html.includes(TOKENS_MARKER)) return html
-        const css = readFileSync(TOKENS_FILE, 'utf8').trim()
-        return html.replace(TOKENS_MARKER, () => `<style id="wos-tokens">\n${css}\n    </style>`)
-      },
+const inlineStyles: Plugin = {
+  name: 'waffle-inline-styles',
+  transformIndexHtml: {
+    order: 'pre',
+    handler(html) {
+      let page = html
+      for (const [id, file] of Object.entries(INLINE_STYLES)) {
+        page = page.replace(`<!--${id}-->`, () => {
+          const css = readFileSync(file, 'utf8').trim()
+          return `<style id="${id}">\n${css}\n    </style>`
+        })
+      }
+      return page
     },
-  }
+  },
 }
 
 const previewCache: Connect.NextHandleFunction = (request, response, next) => {
@@ -118,7 +123,7 @@ export default defineConfig({
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
     solid(),
     tailwind(),
-    inlineTokens(),
+    inlineStyles,
     firmwareInfo(),
     programImage(),
     updateRecovery(),

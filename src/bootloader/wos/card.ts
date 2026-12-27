@@ -12,14 +12,6 @@ export interface CardElements {
   readonly body: HTMLElement
 }
 
-export interface CardDoubleOptions {
-  readonly title?: string
-  readonly mode?: CardModeValue
-  readonly meta?: Node | string
-  readonly metaClass?: string
-  readonly children?: readonly CardChild[] | CardChild
-}
-
 export interface CardOptions {
   readonly title?: string
   readonly mode?: CardModeValue
@@ -27,16 +19,6 @@ export interface CardOptions {
 }
 
 const CardClass = {
-  DoubleRoot: 'wos-tui-card-double',
-  DoubleHead: 'wos-tui-cd-head',
-  DoubleLeft: 'wos-tui-cd-left',
-  DoubleLeftCorner: 'wos-tui-cd-left-corner',
-  DoubleRight: 'wos-tui-cd-right',
-  DoubleRightCorner: 'wos-tui-cd-right-corner',
-  DoubleRule: 'wos-tui-cd-rule',
-  DoubleTitle: 'wos-tui-cd-title',
-  DoubleMeta: 'wos-tui-cd-meta',
-  DoubleBody: 'wos-tui-cd-body',
   Root: 'wos-tui-card',
   Head: 'wos-tui-card-head',
   Left: 'wos-tui-card-left',
@@ -55,11 +37,6 @@ const ARIA_HIDDEN = 'aria-hidden'
 const ARIA_TRUE = 'true'
 const ROLE_ATTR = 'role'
 const ROLE_SEPARATOR = 'separator'
-const ELEMENT_NODE = 1
-
-function isElement(node: Node): node is Element {
-  return node.nodeType === ELEMENT_NODE && 'classList' in node
-}
 
 function createDecorativeRule(doc: Document, className: string): HTMLDivElement {
   const rule = doc.createElement('div')
@@ -68,99 +45,14 @@ function createDecorativeRule(doc: Document, className: string): HTMLDivElement 
   return rule
 }
 
-function createTitle(doc: Document, className: string, title: string): HTMLHeadingElement {
+function createTitle(doc: Document, title: string): HTMLHeadingElement {
   const heading = doc.createElement('h2')
-  heading.className = className
+  heading.className = CardClass.Title
   heading.textContent = title
   return heading
 }
 
-function addClasses(element: Element, classes?: string): void {
-  const trimmed = classes?.trim()
-  if (!trimmed) return
-  for (const token of trimmed.split(/\s+/)) {
-    element.classList.add(token)
-  }
-}
-
-function buildDoubleMeta(doc: Document, meta: Node | string, metaClass?: string): Element {
-  if (typeof meta !== 'string' && isElement(meta)) {
-    meta.classList.add(CardClass.DoubleMeta)
-    addClasses(meta, metaClass)
-    return meta
-  }
-  const span = doc.createElement('span')
-  span.className = CardClass.DoubleMeta
-  addClasses(span, metaClass)
-  if (typeof meta === 'string') {
-    span.textContent = meta
-    return span
-  }
-  span.append(meta)
-  return span
-}
-
-function hasMeta(meta?: Node | string): meta is Node | string {
-  if (meta === undefined) return false
-  if (typeof meta === 'string') return meta.length > 0
-  return true
-}
-
-function buildHeadlessDoubleBar(doc: Document, metaEl: Element | null): readonly Node[] {
-  if (metaEl === null) {
-    return [
-      createDecorativeRule(doc, CardClass.DoubleLeft),
-      createDecorativeRule(doc, CardClass.DoubleRight),
-    ]
-  }
-  return [
-    createDecorativeRule(doc, CardClass.DoubleLeft),
-    metaEl,
-    createDecorativeRule(doc, CardClass.DoubleRightCorner),
-  ]
-}
-
-function buildDoubleHead(
-  doc: Document,
-  mode: CardModeValue,
-  title?: string,
-  meta?: Node | string,
-  metaClass?: string,
-): HTMLDivElement {
-  const head = doc.createElement('div')
-  head.className = CardClass.DoubleHead
-
-  const titleEl =
-    title !== undefined && title.length > 0 ? createTitle(doc, CardClass.DoubleTitle, title) : null
-  const metaEl = hasMeta(meta) ? buildDoubleMeta(doc, meta, metaClass) : null
-
-  if (titleEl === null) {
-    head.append(...buildHeadlessDoubleBar(doc, metaEl))
-    return head
-  }
-
-  const leftClass = mode === CardMode.Left ? CardClass.DoubleLeftCorner : CardClass.DoubleLeft
-  if (metaEl === null) {
-    const rightClass = mode === CardMode.Right ? CardClass.DoubleRightCorner : CardClass.DoubleRight
-    head.append(
-      createDecorativeRule(doc, leftClass),
-      titleEl,
-      createDecorativeRule(doc, rightClass),
-    )
-    return head
-  }
-
-  head.append(
-    createDecorativeRule(doc, leftClass),
-    titleEl,
-    createDecorativeRule(doc, CardClass.DoubleRule),
-    metaEl,
-    createDecorativeRule(doc, CardClass.DoubleRightCorner),
-  )
-  return head
-}
-
-function buildSingleHead(doc: Document, mode: CardModeValue, title?: string): HTMLDivElement {
+function buildHead(doc: Document, mode: CardModeValue, title?: string): HTMLDivElement {
   const head = doc.createElement('div')
   head.className = CardClass.Head
 
@@ -176,7 +68,7 @@ function buildSingleHead(doc: Document, mode: CardModeValue, title?: string): HT
   const rightClass = mode === CardMode.Right ? CardClass.RightCorner : CardClass.Right
   head.append(
     createDecorativeRule(doc, leftClass),
-    createTitle(doc, CardClass.Title, title),
+    createTitle(doc, title),
     createDecorativeRule(doc, rightClass),
   )
   return head
@@ -208,28 +100,13 @@ function toRowChild(doc: Document, content: Node | string): Node {
   return span
 }
 
-/** Create an WOS double-bordered card frame with a split top bar and optional right-hand meta. */
-export function createCardDouble(doc: Document, options: CardDoubleOptions = {}): CardElements {
-  const mode = options.mode ?? CardMode.Center
-  const root = doc.createElement('article')
-  root.className = CardClass.DoubleRoot
-
-  const head = buildDoubleHead(doc, mode, options.title, options.meta, options.metaClass)
-  const body = doc.createElement('section')
-  body.className = CardClass.DoubleBody
-  appendChildren(body, options.children)
-
-  root.append(head, body)
-  return { root, body }
-}
-
 /** Create an WOS single-line 2px inset card frame with a split top bar. */
 export function createCard(doc: Document, options: CardOptions = {}): CardElements {
   const mode = options.mode ?? CardMode.Center
   const root = doc.createElement('article')
   root.className = CardClass.Root
 
-  const head = buildSingleHead(doc, mode, options.title)
+  const head = buildHead(doc, mode, options.title)
   const body = doc.createElement('section')
   body.className = CardClass.Body
   appendChildren(body, options.children)

@@ -15,7 +15,6 @@ const WosActionClass = {
   ActionButtonStatic: 'wos-tui-ab-static',
   ActionButtonHotkey: 'wos-tui-ab-hotkey',
   ActionButtonContent: 'wos-tui-ab-content',
-  ActionBar: 'wos-tui-action-bar',
   Button: 'wos-tui-btn',
   ButtonPrimary: 'wos-tui-btn-primary',
   ButtonSecondary: 'wos-tui-btn-secondary',
@@ -137,16 +136,6 @@ function createActionButtonRoot(
     button.addEventListener('click', onClick)
   }
   return button
-}
-
-/** Create an WOS ActionBar container holding ActionButton or custom nodes. */
-export function createActionBar(doc: Document, items: readonly Node[]): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = WosActionClass.ActionBar
-  for (const item of items) {
-    bar.append(item)
-  }
-  return bar
 }
 
 /** Create an WOS Button with primary, secondary, or danger styling. */

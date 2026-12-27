@@ -167,17 +167,7 @@
   #bootloader .boot-touch-hint {
     display: flex;
     align-items: center;
-    min-height: 45px;
-  }
-}
-
-@media (any-pointer: coarse), (max-width: 520px) {
-  #bootloader button.wos-tui-ali,
-  #bootloader button.wos-tui-ab,
-  #bootloader button.wos-tui-ab .wos-tui-ab-hotkey,
-  #bootloader button.wos-tui-ab .wos-tui-ab-content,
-  #bootloader button.wos-tui-btn {
-    min-height: 45px;
+    min-height: var(--theme-touch-target);
   }
 }
 
@@ -198,15 +188,12 @@
     gap: 1ch;
   }
 
-  #bootloader .wos-tui-cd-rule,
-  #bootloader .wos-tui-cd-right,
   #bootloader .wos-tui-card-right {
     flex: 1 1 1ch;
     width: auto;
     min-width: 1ch;
   }
 
-  #bootloader .wos-tui-cd-title,
   #bootloader .wos-tui-card-title {
     flex: 0 1 auto;
     min-width: 0;
