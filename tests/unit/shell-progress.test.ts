@@ -76,6 +76,7 @@ function context(shell: ShellModeValue, phone = false) {
     touchKeys: touchKeys as unknown as HTMLElement,
     wm: wm as unknown as ShellWm,
     terminals: terminals as unknown as Terminals,
+    waylandTransfers: { choice: () => undefined },
     bar: new ConfirmBar({ open: () => {}, close: () => {} }),
     signal: h.abort.signal,
     session: () => undefined,

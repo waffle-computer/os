@@ -1,12 +1,20 @@
-import { expect, mock, test } from 'bun:test'
-import { Panel } from '../../../src/desktop/contracts'
+import { expect, mock, spyOn, test } from 'bun:test'
+import { overrideCompositorLoadersForTest } from '../../../src/compositor/host'
+import { LocalOp } from '../../../src/compositor/local-port'
+import { RuntimeCompositorHost } from '../../../src/compositor/tree/runtime-host'
+import { WorkerOutType, type WorkerOutMessage } from '../../../src/compositor/worker-protocol'
+import { App, Panel, type Windows } from '../../../src/desktop/contracts'
+import type { WaylandRuntimePort } from '../../../src/session/wayland'
 import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
+  WindowKind,
   WmCommandKind as Op,
   WmShortcut,
 } from '../../../src/wm'
+import { commitOf, makeRegistration, makeShmCommit, WINDOW_ID } from '../compositor/host-harness'
+import { createTestCompositorChannels } from '../compositor/multi-output-helpers'
 import { openFakeTerminal, setFakeTerminalOpener } from '../fixtures/desktop'
 import { nextMacrotask, stubDesktopWindowApis } from '../ui/desktop-test-helpers'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
@@ -40,7 +48,7 @@ function popup(parent: FakeDocument) {
   return { child, doc, focus }
 }
 
-async function setup() {
+async function setup(wayland?: WaylandRuntimePort) {
   const h = desktop()
   const parent = h.page.roots.main.ownerDocument as unknown as FakeDocument
   const { requestAnimationFrame } = parent.defaultView as unknown as Window
@@ -65,7 +73,7 @@ async function setup() {
     }
   })
   try {
-    await h.start()
+    await h.start(wayland)
   } catch (error) {
     await shutdown()
     throw error
@@ -95,15 +103,7 @@ test('browser desktops need an active gesture and a current windowed presentatio
     activation.isActive = false
     request()
     activation.isActive = true
-    primary.wm.openLayer({
-      id: Panel.Lock,
-      kind: LayerKind.Launcher,
-      parentId: null,
-      connectionGen: null,
-      holdsFocus: true,
-      dismissOnEscape: false,
-      dismissOnOutside: false,
-    })
+    openPanel(primary.wm, Panel.Lock)
     request()
     primary.wm.closeLayer(Panel.Lock)
     const viewport = { ...primary.spaces.current().viewport, width: 390, coarsePointer: true }
@@ -156,6 +156,19 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
   }
 })
 
+function openPanel(wm: Windows, id: typeof Panel.System | typeof Panel.Lock) {
+  wm.openLayer({
+    id,
+    kind: LayerKind.Launcher,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: true,
+    dismissOnEscape: id !== Panel.Lock,
+    dismissOnOutside: id !== Panel.Lock,
+  })
+  expect(wm.engine.focusedId).toBeNull()
+}
+
 test('the menu can offer a move while holding focus, then the live mount returns when the phone takes over', async () => {
   const { h, attach, primary, desktops, focus, child, shutdown } = await setup()
   try {
@@ -163,25 +176,17 @@ test('the menu can offer a move while holding focus, then the live mount returns
     const { wm } = primary
     const id = wm.engine.focusedId!
     const original = wm.views.mountOf(id)
-    wm.openLayer({
-      id: Panel.System,
-      kind: LayerKind.Launcher,
-      parentId: null,
-      connectionGen: null,
-      holdsFocus: true,
-      dismissOnEscape: true,
-      dismissOnOutside: true,
-    })
-    expect(wm.engine.focusedId).toBeNull()
+    openPanel(wm, Panel.System)
     const [link] = desktops.links(id)
     expect(link?.name).toBe('Desktop 2')
+    expect(link?.moveLabel).toBe('Move terminal to Desktop 2')
     expect(link?.move).toBeDefined()
-    link!.move!()
+    await link!.move!()
     expect(wm.views.mountOf(id)).toBe(original)
     wm.closeLayer(Panel.System)
     link!.focus()
     expect(focus).toHaveBeenCalledTimes(1)
-    link!.move!()
+    await link!.move!()
     await nextMacrotask()
     expect(side.spaces.current().windowIds).toEqual([id])
     // The explicit switch and the transfer's own caret handoff each focus this document.
@@ -195,7 +200,7 @@ test('the menu can offer a move while holding focus, then the live mount returns
     expect(primary.spaces.current().windowIds).toEqual([id])
     expect(desktops.links(id)).toHaveLength(0)
     link!.focus()
-    link!.move!()
+    await link!.move!()
     expect(focus).toHaveBeenCalledTimes(2)
     expect(wm.views.mountOf(id)?.ownerDocument).toBe(h.page.roots.main.ownerDocument)
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
@@ -234,7 +239,7 @@ test('a replaced document is neither focused nor closed when its desktop is reti
     const link = desktops.links(id)[0]!
     Object.assign(child, { document: new FakeDocument() })
     link.focus()
-    link.move!()
+    expect(link.move!()).toBeUndefined()
     expect(side.signal.aborted).toBe(true)
     expect(focus).not.toHaveBeenCalled()
     await nextMacrotask()
@@ -338,5 +343,199 @@ test('a remount during focus cannot turn an old full screen exit into a toggle',
     expect(spaces.currentFrame().windows.get(id)?.fullscreen).toBe(false)
   } finally {
     await app.shutdown()
+  }
+})
+
+/** PageHost starts its real lazy compositor. Only the worker transport and display are in memory. */
+async function guestDesktop() {
+  const { worker, display, wayland, closeChannels } = createTestCompositorChannels()
+  class Runtime extends RuntimeCompositorHost {
+    constructor(...[options, activation]: ConstructorParameters<typeof RuntimeCompositorHost>) {
+      super({ ...options, createWorker: () => worker }, activation)
+    }
+  }
+  const restore = overrideCompositorLoadersForTest({
+    loadRuntime: async () => ({ RuntimeCompositorHost: Runtime }),
+  })
+  const receive = (data: WorkerOutMessage) =>
+    worker.onmessage!({ data } as MessageEvent<WorkerOutMessage>)
+  let app: Awaited<ReturnType<typeof setup>> | undefined
+  async function shutdown() {
+    restore()
+    closeChannels()
+    await app?.shutdown()
+  }
+  try {
+    app = await setup(wayland)
+    wayland.listenerPort.onmessage!(new MessageEvent('message', { data: { op: LocalOp.Accepted } }))
+    await nextMacrotask()
+    receive({
+      type: WorkerOutType.ToplevelRegistered,
+      registration: makeRegistration({ appId: App.Files }),
+    })
+    receive(commitOf(makeShmCommit(240, 180)))
+    await nextMacrotask()
+    const { wm } = app.primary
+    wm.engine.frame.flush()
+    expect(wm.engine.focusedId).toBe(WINDOW_ID)
+    const mount = wm.views.mountOf(WINDOW_ID)!
+    expect(wm.views.registered(WINDOW_ID, mount)).toBe(MAIN_OUTPUT)
+    return { ...app, wm, mount, display, shutdown }
+  } catch (error) {
+    await shutdown()
+    throw error
+  }
+}
+
+test('the system menu moves a mapped guest in both directions through the page compositor', async () => {
+  const { desktops, wm, attach, mount, display, shutdown } = await guestDesktop()
+  try {
+    expect(desktops.links(WINDOW_ID)).toHaveLength(0)
+    const side = await attach()
+    const main = mount.ownerDocument
+    openPanel(wm, Panel.System)
+    const link = desktops.links(WINDOW_ID)[0]!
+    expect(link.moveLabel).toBe('Move window to Desktop 2')
+    expect(link.move!()).toBeUndefined()
+    expect(display.rebinds).toHaveLength(0)
+    wm.closeLayer(Panel.System)
+    expect(await link.move!()).toBe(true)
+    expect(wm.views.registered(WINDOW_ID, mount)).toBe(SECOND)
+    expect(display.rebinds[0]?.canvas.ownerDocument).toBe(mount.ownerDocument)
+    expect(mount.ownerDocument).not.toBe(main)
+    openPanel(wm, Panel.System)
+    const back = side.services.desktops!.links(WINDOW_ID)[0]!
+    expect(back.moveLabel).toBe('Move window to Main desktop')
+    wm.closeLayer(Panel.System)
+    expect(await back.move!()).toBe(true)
+    expect(wm.views.registered(WINDOW_ID, mount)).toBe(MAIN_OUTPUT)
+    expect(mount.ownerDocument).toBe(main)
+    expect(link.move!()).toBeUndefined()
+    expect(display.rebinds).toHaveLength(2)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('the system menu cannot take a guest from an unfocused, locked or retired desktop', async () => {
+  const { h, desktops, wm, attach, display, shutdown } = await guestDesktop()
+  try {
+    const side = await attach()
+    const move = desktops.links(WINDOW_ID)[0]!.move!
+    side.services.newTerminal()
+    await Promise.all(side.pending)
+    expect(wm.engine.focusedId).not.toBe(WINDOW_ID)
+    openPanel(wm, Panel.System)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    wm.closeLayer(Panel.System)
+    expect(move()).toBeUndefined()
+    wm.engine.run([{ kind: Op.Focus, id: WINDOW_ID }])
+    openPanel(wm, Panel.Lock)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    expect(move()).toBeUndefined()
+    wm.closeLayer(Panel.Lock)
+    const current = desktops.links(WINDOW_ID)[0]!.move!
+    h.view.dispose()
+    expect(current()).toBeUndefined()
+    expect(side.signal.aborted).toBe(true)
+    expect(display.rebinds).toHaveLength(0)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('only a front top level with its compositor mount gets a window move', async () => {
+  const { desktops, wm, attach, mount, display, shutdown } = await guestDesktop()
+  try {
+    await attach()
+    const move = desktops.links(WINDOW_ID)[0]!.move!
+    for (const appId of [App.Files, App.Settings]) {
+      const root = document.createElement('div')
+      wm.views.registerMount(appId, root)
+      wm.engine.run([{ kind: Op.AddWindow, id: appId, appId, windowKind: WindowKind.App }])
+      expect(desktops.links(appId)[0]?.move).toBeUndefined()
+      expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+      expect(move()).toBeUndefined()
+      wm.removeWindow(appId, root)
+    }
+    expect(wm.views.unregisterMount(WINDOW_ID, mount)).toBe(true)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    const other = document.createElement('div')
+    wm.views.registerMount(WINDOW_ID, other)
+    expect(wm.views.refreshMount(WINDOW_ID, other)).toBe(true)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    expect(move()).toBeUndefined()
+    expect(wm.views.unregisterMount(WINDOW_ID, other)).toBe(true)
+    wm.views.registerMount(WINDOW_ID, mount)
+    expect(wm.views.refreshMount(WINDOW_ID, mount)).toBe(true)
+    openPanel(wm, Panel.System)
+    const captured = desktops.links(WINDOW_ID)[0]!.move!
+    expect(wm.views.unregisterMount(WINDOW_ID, mount)).toBe(true)
+    wm.views.registerMount(WINDOW_ID, mount)
+    expect(wm.views.refreshMount(WINDOW_ID, mount)).toBe(true)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    wm.closeLayer(Panel.System)
+    expect(captured()).toBeUndefined()
+    expect(move()).toBeUndefined()
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeDefined()
+    expect(display.rebinds).toHaveLength(0)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('a captured move cannot outlive the boot, input permission or target document', async () => {
+  const { h, desktops, wm, attach, child, display, shutdown } = await guestDesktop()
+  try {
+    const side = await attach()
+    const move = desktops.links(WINDOW_ID)[0]!.move!
+    using session = spyOn(h.context(), 'session')
+    session.mockReturnValueOnce(undefined)
+    expect(move()).toBeUndefined()
+    wm.views.setExclusiveInput(h.page.roots.main)
+    expect(move()).toBeUndefined()
+    wm.views.setExclusiveInput(null)
+    wm.openLayer({
+      id: 'power',
+      kind: LayerKind.Confirm,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: false,
+      dismissOnEscape: true,
+      dismissOnOutside: false,
+    })
+    expect(wm.engine.focusedId).toBe(WINDOW_ID)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    expect(move()).toBeUndefined()
+    wm.closeLayer('power')
+    Object.assign(child, { document: new FakeDocument() })
+    expect(move()).toBeUndefined()
+    expect(side.signal.aborted).toBe(true)
+    await nextMacrotask()
+    expect(display.rebinds).toHaveLength(0)
+    expect(wm.engine.get(WINDOW_ID)?.output).toBe(MAIN_OUTPUT)
+  } finally {
+    await shutdown()
+  }
+})
+
+test('a failed menu move reports failure and only the restored registration can retry', async () => {
+  const { desktops, wm, attach, mount, display, shutdown } = await guestDesktop()
+  try {
+    await attach()
+    const move = desktops.links(WINDOW_ID)[0]!.move!
+    display.holdRebind = true
+    const result = move()
+    expect(display.inFlightRebinds).toBe(1)
+    expect(desktops.links(WINDOW_ID)[0]?.move).toBeUndefined()
+    display.holdRebind = false
+    display.failRebinds(new Error('Lost destination'))
+    expect(await result).toBe(false)
+    expect(wm.views.registered(WINDOW_ID, mount)).toBe(MAIN_OUTPUT)
+    expect(move()).toBeUndefined()
+    expect(await desktops.links(WINDOW_ID)[0]!.move!()).toBe(true)
+    expect(wm.views.registered(WINDOW_ID, mount)).toBe(SECOND)
+  } finally {
+    await shutdown()
   }
 })

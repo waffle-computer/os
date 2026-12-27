@@ -7,11 +7,18 @@ import type { Desktop } from './shell'
 export function DesktopActions(props: { desktop: Desktop }) {
   const desktops = () => props.desktop.services.desktops
   const links = createMemo(() => desktops()?.links(props.desktop.spaces.output().recentIds[0]))
-  function run(action: () => void) {
+  function run(action: () => void | Promise<boolean>) {
     const d = props.desktop
     if (d.signal.aborted || d.activePanel() !== Panel.System) return
     d.dismiss(false)
-    if (!d.signal.aborted && !d.activePanel() && !d.spaces.phone()) action()
+    if (d.signal.aborted || d.activePanel() || d.spaces.phone()) return
+    const transfer = action()
+    if (transfer)
+      d.perform(
+        transfer.then((moved) => {
+          if (!moved) d.notice('Could not move window.')
+        }),
+      )
   }
   return (
     <Show when={desktops() && !props.desktop.spaces.phone()}>
@@ -40,7 +47,7 @@ export function DesktopActions(props: { desktop: Desktop }) {
               {(move) => (
                 <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => run(move)}>
                   <SendHorizontal size={16} />
-                  Move terminal to {link().name}
+                  {link().moveLabel}
                 </button>
               )}
             </Show>

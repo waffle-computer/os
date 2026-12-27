@@ -139,8 +139,9 @@ export class LiveDesktop implements ShellUi {
     this.#owner = owner
     const { signal } = owner
     const [files, setFiles] = createSignal<FilesModel>()
-    const services = this.#services(signal, session, files)
+    const { services, local } = this.#services(signal, session, files)
     const desktops = browserDesktops(ctx, signal, {
+      local,
       dismissPanels: () => this.#dismissPanels(),
       attach: (child, navigation) => this.#attach(child, navigation, services),
     })
@@ -186,7 +187,7 @@ export class LiveDesktop implements ShellUi {
     signal: AbortSignal,
     session: Session | undefined,
     files: () => FilesModel | undefined,
-  ): DesktopHost {
+  ) {
     const { ctx } = this
     const { views } = ctx.wm
     const settings = new Settings()
@@ -195,12 +196,15 @@ export class LiveDesktop implements ShellUi {
     views.onNewTerminalAvailabilityChange(() => update(views.newTerminalAvailable), signal)
     const boot = session?.state.bootId
     const local = () =>
-      !signal.aborted && session && session === ctx.session() && session.state.bootId === boot
+      !signal.aborted &&
+      session !== undefined &&
+      session === ctx.session() &&
+      session.state.bootId === boot
     const canOpenTerminal = () => Boolean(local() && available() && session?.canRequestTerminal)
     const power = (mode: PowerModeValue) => {
       if (ctx.active() && canOpenTerminal()) ctx.power(mode, true)
     }
-    return {
+    const services: DesktopHost = {
       settings,
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
@@ -236,6 +240,7 @@ export class LiveDesktop implements ShellUi {
         reboot: () => power(PowerMode.Reboot),
       },
     }
+    return { services, local }
   }
 
   newTerminal(output = MAIN_OUTPUT) {

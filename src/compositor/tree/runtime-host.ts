@@ -409,14 +409,24 @@ export class RuntimeCompositorHost {
     )
   }
 
+  #liveMount(windowId: string): HTMLElement | undefined {
+    if (this.#disposed || !this.#inputEnabled) return
+    const win = this.#windowById.get(windowId)
+    if (!win?.mapped) return
+    const doc = win.surfaceHost.ownerDocument
+    if (this.#docs.isLive(doc) && this.#retiredHosts.get(win.surfaceHost) !== doc)
+      return win.surfaceHost
+  }
+
+  /** Only ordinary top levels have display sinks that can follow the mount to another document. */
+  canMoveWindow(windowId: string, mount: HTMLElement): boolean {
+    return !this.#stationary && this.#liveMount(windowId) === mount
+  }
+
   /** Whether `target` is the sole live IME field owned by `windowId` in its current live document. */
   ownsImeField(windowId: string, target: EventTarget | null): boolean {
-    if (this.#disposed || !this.#inputEnabled) return false
-    const win = this.#windowById.get(windowId)
-    if (!win || !win.mapped) return false
-    const doc = win.surfaceHost.ownerDocument
-    if (!this.#docs.isLive(doc) || this.#retiredHosts.get(win.surfaceHost) === doc) return false
-    return this.#ime.ownsField(windowId, target, doc)
+    const mount = this.#liveMount(windowId)
+    return mount !== undefined && this.#ime.ownsField(windowId, target, mount.ownerDocument)
   }
 
   get focusedWindowId(): string | null {

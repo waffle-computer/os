@@ -261,6 +261,10 @@ export class CompositorHost {
     this.#runtime?.handleBlur()
   }
 
+  canMoveWindow(windowId: string, mount: HTMLElement): boolean {
+    return this.#runtime?.canMoveWindow(windowId, mount) ?? false
+  }
+
   moveWindowToDocument(windowId: string, targetDoc: Document): Promise<boolean> {
     if (!this.#runtime) return Promise.resolve(false)
     return this.#runtime.moveWindowToDocument(windowId, targetDoc)

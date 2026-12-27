@@ -3,14 +3,15 @@ import type { SecondaryDesktopDocument } from '../ui/desktop-document'
 import { DesktopWindows, type DesktopChoices } from '../ui/shell/desktop-windows'
 import type { DesktopOutput } from '../ui/shell/outputs'
 import type { ShellUiContext } from '../ui/shell/ui'
-import { MAIN_OUTPUT, Presentation, WmCommandKind } from '../wm'
+import { MAIN_OUTPUT, Presentation, WindowKind, WmCommandKind } from '../wm'
 import { Panel } from './contracts'
 
 interface DesktopLink {
   readonly id: string
   readonly name: string
   focus(): void
-  move?: () => void
+  readonly moveLabel?: string
+  move?: () => void | Promise<boolean>
 }
 
 export interface BrowserDesktops {
@@ -22,6 +23,7 @@ export interface BrowserDesktops {
 }
 
 interface Host {
+  local(): boolean
   dismissPanels(): void
   attach(child: SecondaryDesktopDocument, desktops: BrowserDesktops): void
 }
@@ -35,6 +37,8 @@ export function browserDesktops(
   const { wm, main } = ctx
   const [revision, refresh] = createSignal(undefined, { equals: false })
   const active = () => !signal.aborted && ctx.active() && !wm.isOpen(Panel.Lock)
+  const local = () =>
+    active() && host.local() && wm.engine.layers.every((layer) => layer.id === Panel.System)
   const group = new DesktopWindows(
     { ...ctx, signal, active },
     () => refresh(undefined),
@@ -42,8 +46,16 @@ export function browserDesktops(
       host.attach(child, { ...navigation(output, () => choices), controls: child.controls })
     },
   )
+  // Opening the menu clears keyboard focus on every output. Remember which guest had it.
+  let focused = wm.engine.focusedId
   wm.engine.frame.subscribe((frame) => {
+    if (!wm.isOpen(Panel.System)) focused = frame.focusedId
     if (frame.outputs.get(MAIN_OUTPUT)?.presentation !== Presentation.Windows) group.close()
+  }, signal)
+  wm.views.onMountChange((id) => {
+    if (id !== focused || !wm.isOpen(Panel.System)) return
+    focused = null
+    refresh(undefined)
   }, signal)
 
   function focus(source: DesktopOutput, target: DesktopOutput) {
@@ -52,6 +64,21 @@ export function browserDesktops(
     if (!active() || !target.current()) return
     const id = wm.engine.frame.get().outputs.get(target.id)?.recentIds[0]
     if (id) wm.engine.run([{ kind: WmCommandKind.Focus, id }])
+  }
+
+  function linkTo(
+    source: DesktopOutput,
+    target: DesktopOutput,
+    front: string | undefined,
+    moveTerminal?: () => void,
+  ): DesktopLink {
+    const { id, name } = target
+    const link = { id, name, focus: () => focus(source, target) }
+    if (moveTerminal) return { ...link, move: moveTerminal, moveLabel: 'Move terminal to ' + name }
+    if (!front || front !== focused || wm.engine.get(front)?.kind !== WindowKind.Wayland)
+      return link
+    const move = ctx.waylandTransfers.choice(front, source, target, local)
+    return move ? { ...link, move, moveLabel: 'Move window to ' + name } : link
   }
 
   function navigation(
@@ -63,12 +90,7 @@ export function browserDesktops(
       const choices = get()
       if (!choices || source.lifetime.aborted) return []
       const { targets, moves } = choices.links(front)
-      return targets.map((target, index) => ({
-        id: target.id,
-        name: target.name,
-        move: moves?.[index]?.move,
-        focus: () => focus(source, target),
-      }))
+      return targets.map((target, index) => linkTo(source, target, front, moves?.[index]?.move))
     }
     return { id: source.id, links, dismissPanels: host.dismissPanels }
   }

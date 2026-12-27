@@ -6,6 +6,7 @@ import { desktopParts } from '../../../src/desktop/decoration'
 import { LiveDesktop } from '../../../src/desktop/live'
 import { onRelease } from '../../../src/desktop/lifetime'
 import { Phase } from '../../../src/session/state'
+import type { WaylandRuntimePort } from '../../../src/session/wayland'
 import { defaultParts } from '../../../src/ui/defaults'
 import { createShellHost } from '../../../src/ui/page-host'
 import { SessionStart } from '../../../src/ui/session-start'
@@ -99,16 +100,16 @@ export function desktop() {
   const attach = () => host.attach(slots, defaultParts)
   const view = attach()
 
-  async function start() {
+  async function start(wayland?: WaylandRuntimePort) {
     const open = SessionStart.prototype.open
     using load = spyOn(SessionStart.prototype, 'open').mockImplementation(function (
       this: SessionStart,
     ) {
       return open.call(this, async () => app.session)
     })
-    using compositor = spyOn(app.session, 'openWayland').mockRejectedValue(
-      new Error('No browser Worker'),
-    )
+    using compositor = spyOn(app.session, 'openWayland')
+    if (wayland) compositor.mockResolvedValue(wayland)
+    else compositor.mockRejectedValue(new Error('No browser Worker'))
     using boot = spyOn(app.session, 'open')
     const starting = host.start()
     expect(views).toEqual([])

@@ -229,6 +229,14 @@ async function moveWindow(
   expect(await tryMoveWindow(desktop, windowId, outputId)).toBe(true)
 }
 
+async function moveFromMenu(page: Page, destination: string) {
+  await page.bringToFront()
+  const menu = await openSystemMenu(page)
+  await expect(systemItem(page, 'Move terminal to ' + destination)).toHaveCount(0)
+  await systemItem(page, 'Move window to ' + destination).click()
+  await expect(menu).toBeHidden()
+}
+
 async function verifyCrossDesktopRoundTrip(
   page: Page,
   desktop: DesktopHandle,
@@ -263,6 +271,13 @@ async function verifyCrossDesktopRoundTrip(
   await moveWindow(desktop, windowId, MAIN_OUTPUT)
   await expectWaylandColor(page, windowId, surfaceId, expectedRgb, second)
   expect(await page.locator(CANVAS_SELECTOR).first().getAttribute('data-rebind-tag')).toBeNull()
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(expectedGpuBindings)
+
+  // The production menu must move the same live guest, including from the secondary document.
+  await moveFromMenu(page, 'Desktop 2')
+  await expectWaylandColor(second, windowId, surfaceId, expectedRgb, page)
+  await moveFromMenu(second, 'Main desktop')
+  await expectWaylandColor(page, windowId, surfaceId, expectedRgb, second)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(expectedGpuBindings)
 
   // Move A -> B again, then abruptly close B -> automatic recovery back to Main with pixels intact.

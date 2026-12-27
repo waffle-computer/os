@@ -6,6 +6,7 @@ import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
 import type { ShellParts, TerminalAppearance } from '../host'
 import type { Terminals } from '../terminals'
+import type { WaylandTransfers } from '../wayland-transfer'
 import type { ShellWm } from './wm'
 
 type SessionPowerMode = Parameters<Session['requestPowerAction']>[0]
@@ -43,6 +44,7 @@ export interface ShellUiContext {
   readonly touchKeys: HTMLElement
   readonly wm: ShellWm
   readonly terminals: Terminals
+  readonly waylandTransfers: Pick<WaylandTransfers, 'choice'>
   readonly bar: ConfirmBar
   readonly signal: AbortSignal
   /** The current local boot only. Detached presenters and followers have no workspace. */

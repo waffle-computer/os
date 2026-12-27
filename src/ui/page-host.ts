@@ -498,6 +498,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       touchKeys: view.slots.touchKeys,
       wm: this.#wm,
       terminals: this.#terminals,
+      waylandTransfers: this.#waylandTransfers,
       bar: this.#bar,
       signal,
       session: () => {

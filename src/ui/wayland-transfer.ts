@@ -1,9 +1,10 @@
 import type { CompositorHost } from '../compositor/host'
-import { MAIN_OUTPUT, WindowKind, WmCommandKind } from '../wm'
-import type {
-  DesktopOutput,
-  OutputRetirementFallback,
-  OutputRetirementParticipant,
+import { MAIN_OUTPUT, Presentation, WindowKind, WmCommandKind } from '../wm'
+import {
+  isSelectedOnOutput,
+  type DesktopOutput,
+  type OutputRetirementFallback,
+  type OutputRetirementParticipant,
 } from './shell/outputs'
 import type { ShellWm } from './shell/wm'
 
@@ -46,6 +47,40 @@ export class WaylandTransfers implements OutputRetirementParticipant {
       },
       { once: true },
     )
+  }
+
+  /** The menu holds focus while drawing. Its action belongs to one registration on one boot. */
+  choice(id: string, source: DesktopOutput, target: DesktopOutput, active: () => boolean) {
+    const { engine, views, outputs } = this.#wm
+    const compositor = this.#compositor()
+    const mount = views.mountOf(id)
+    const key = views.mountKey(id)
+    if (!compositor || !mount || !key || source === target) return
+    const current = () => {
+      // Either document read can synchronously retire an output.
+      if (!source.current() || !target.current() || !active()) return false
+      if (outputs.get(source.id) !== source || outputs.get(target.id) !== target) return false
+      return (
+        engine.frame.get().outputs.get(target.id)?.presentation === Presentation.Windows &&
+        isSelectedOnOutput(engine, source.id, id) &&
+        engine.get(id)?.kind === WindowKind.Wayland &&
+        views.mountKey(id) === key &&
+        views.registered(id, mount) === source.id &&
+        source.stage.contains(mount) &&
+        this.#compositor() === compositor &&
+        compositor.canMoveWindow(id, mount)
+      )
+    }
+    if (!current()) return
+    return () => {
+      if (!current() || engine.layers.length || engine.focusedId !== id) return
+      if (
+        !views.canExecuteCommand(mount.ownerDocument) ||
+        !views.canExecuteCommand(target.stage.ownerDocument)
+      )
+        return
+      return this.move(id, target.id)
+    }
   }
 
   /** Moves a live Wayland window to `outputId`, rebinding its surface canvases cleanly. */
