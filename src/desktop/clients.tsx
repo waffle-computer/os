@@ -61,7 +61,10 @@ export class Clients {
     if (app !== App.Terminal || services.canOpenTerminal()) return true
     // A follower can still switch to a shared terminal.
     const { windows } = spaces.frame()
-    return spaces.output().liveWindowIds.some((id) => windows.get(id)?.kind === WindowKind.Terminal)
+    return spaces.output().liveWindowIds.some((id) => {
+      const window = windows.get(id)
+      return window && matchesApp(window, app)
+    })
   }
 
   openSettings(page: SettingsPageValue) {

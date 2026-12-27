@@ -22,14 +22,13 @@ import {
 import {
   ARRANGE_ENTRIES,
   ArrangeAction,
-  WindowKind,
   WmCommandKind,
   WmShortcut,
   type ArrangeActionValue,
   type CatalogueEntry,
   type WindowView,
 } from '../wm'
-import { App, Panel, type AppName } from './contracts'
+import { App, matchesApp, Panel, type AppName } from './contracts'
 import { desktopNumber } from './actions'
 import type { Desktop } from './shell'
 
@@ -41,12 +40,6 @@ export interface Choice {
   separate?: boolean
 }
 export type Row = Choice | { halves: Choice[] }
-
-/** Shell terminals need no app id. A guest's self-reported id never makes it a pinned app. */
-export function matchesApp(w: Pick<WindowView, 'kind' | 'appId'>, app: AppName) {
-  if (app === App.Terminal) return w.kind === WindowKind.Terminal
-  return w.kind === WindowKind.App && w.appId === app
-}
 
 function command(
   d: Desktop,
@@ -65,12 +58,21 @@ function command(
 
 function launchChoices(d: Desktop, app: AppName, separate = false): Choice[] {
   if (app === App.Terminal) {
-    if (!d.wm.views.newTerminalAvailable) return []
+    if (!d.services.canOpenTerminal()) return []
     const entry = command(d, null, WmShortcut.NewTerminal, 'New terminal', SquareTerminal)
-    return [{ ...entry, separate }]
+    const run = () => {
+      if (d.services.canOpenTerminal()) entry.run()
+    }
+    return [{ ...entry, separate, run }]
+  }
+  const files = app === App.Files ? d.services.files() : undefined
+  if (app === App.Files ? !files : !d.clients.available(app)) return []
+  const run = () => {
+    if (files && files !== d.services.files()) return
+    d.clients.open(app)
   }
   const icon = app === App.Files ? Folder : AppWindow
-  return [{ title: 'Open ' + app, icon, run: () => d.clients.open(app) }]
+  return [{ title: 'Open ' + app, icon, run }]
 }
 
 export function desktopChoices(d: Desktop): Choice[] {

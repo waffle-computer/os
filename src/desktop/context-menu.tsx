@@ -1,14 +1,7 @@
 import { For, Show, onSettled } from 'solid-js'
 import { WindowKind, WmCommandKind } from '../wm'
-import { Panel, pinned, type AppName } from './contracts'
-import {
-  appChoices,
-  desktopChoices,
-  matchesApp,
-  windowChoices,
-  type Choice,
-  type Row,
-} from './context-actions'
+import { matchesApp, Panel, pinned, type AppName } from './contracts'
+import { appChoices, desktopChoices, windowChoices, type Choice, type Row } from './context-actions'
 import { appIcons } from './icons'
 import type { Desktop } from './shell'
 
