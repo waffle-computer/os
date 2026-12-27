@@ -137,6 +137,34 @@
     background: var(--muted);
   }
 
+  &:is([data-layout='stacked'], [data-layout='side-by-side'], [data-layout='overlap']) {
+    --spacing: 30%;
+    & span {
+      inset: 12% auto 12% 37%;
+      width: 26%;
+    }
+    & span:first-child {
+      left: calc(37% - var(--spacing));
+    }
+    & span:last-child {
+      left: calc(37% + var(--spacing));
+    }
+  }
+
+  &[data-layout='stacked'] {
+    --spacing: 9%;
+    & span:first-child {
+      inset-block: 24%;
+    }
+    & span:nth-child(2) {
+      inset-block: 18%;
+    }
+  }
+
+  &[data-layout='overlap'] {
+    --spacing: 20%;
+  }
+
   &[data-layout='floating'] span:last-child {
     display: none;
   }

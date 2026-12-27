@@ -19,7 +19,16 @@ import { createShellHost } from '../../../src/ui/page-host'
 import { SessionStart } from '../../../src/ui/session-start'
 import { PowerMode, type DesktopPresentation, type ShellUiContext } from '../../../src/ui/shell/ui'
 import { ShellWm } from '../../../src/ui/shell/wm'
-import { LayoutMode, ShellMode, WindowKind, WmCommandKind as Op, WmShortcut } from '../../../src/wm'
+import {
+  CardLook,
+  type CardLookValue,
+  LayoutMode,
+  MAIN_OUTPUT,
+  ShellMode,
+  WindowKind,
+  WmCommandKind as Op,
+  WmShortcut,
+} from '../../../src/wm'
 import { fixture } from '../fixture'
 import {
   desktopPage,
@@ -48,6 +57,7 @@ function desktop() {
   const { roots, slots } = page
   Object.assign(roots.main.style, { getPropertyPriority: () => '' })
   const views: Installed[] = []
+  const onCardLookChange = mock((_look: CardLookValue) => {})
   const close = mock((_id: string) => {})
   const focus = mock((_id: string | null) => {})
   const overview = mock(() => true)
@@ -94,7 +104,13 @@ function desktop() {
     },
   }
   const host = createShellHost(
-    { roots, mode: ShellMode.Desktop, pageKeys: true, onPresentationError: failure },
+    {
+      roots,
+      mode: ShellMode.Desktop,
+      pageKeys: true,
+      onPresentationError: failure,
+      onCardLookChange,
+    },
     { presentation },
   )
   const attach = () => host.attach(slots, defaultParts)
@@ -132,6 +148,7 @@ function desktop() {
     start,
     views,
     close,
+    onCardLookChange,
     focus,
     overview,
     dismissed,
@@ -418,6 +435,33 @@ test('a late Home cannot publish into the replacement view or start a watch', as
     expect(current.wm.engine.windowIds).toHaveLength(1)
   } finally {
     release.resolve()
+    await h.shutdown()
+  }
+})
+
+test('only a current phone presentation can change the live picker and persist it', async () => {
+  const h = desktop()
+  try {
+    await h.start()
+    const { spaces, services, wm } = h.views[0]!
+    const { cards } = services
+    cards.choose(CardLook.SideBySide)
+    expect(cards.current()).toBe(CardLook.Stacked)
+    expect(h.onCardLookChange).not.toHaveBeenCalled()
+    const viewport = { ...spaces.current().viewport, coarsePointer: true, width: 390 }
+    spaces.run({ kind: Op.SetViewport, output: MAIN_OUTPUT, viewport })
+    expect(wm.toggleOverview()).toBe(true)
+    cards.choose(CardLook.SideBySide)
+    expect(wm.views.cardLook).toBe(CardLook.SideBySide)
+    expect(cards.current()).toBe(CardLook.SideBySide)
+    expect(h.host.controller().snapshot().overviewOpen).toBe(true)
+    h.view.dispose()
+    cards.choose(CardLook.Overlap)
+    h.attach()
+    await Promise.all(h.views[1]!.pending)
+    expect(h.views[1]!.services.cards.current()).toBe(CardLook.SideBySide)
+    expect(h.onCardLookChange.mock.calls).toEqual([[CardLook.SideBySide]])
+  } finally {
     await h.shutdown()
   }
 })

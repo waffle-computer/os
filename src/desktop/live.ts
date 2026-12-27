@@ -14,6 +14,7 @@ import {
 import type { ShellAvailability } from '../ui/shell/parts'
 import { MAIN_OUTPUT, OVERVIEW_LAYER, WindowKind, type LayerEntry, type WmFrame } from '../wm'
 import { Panel, type DesktopHost } from './contracts'
+import { cardPicker } from './card-picker'
 import { FilesModel } from './files/model'
 import { onRelease } from './lifetime'
 import { Settings } from './preferences'
@@ -167,6 +168,7 @@ export class LiveDesktop implements ShellUi {
     }
     return {
       settings,
+      cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
       canOpenTerminal,
       newTerminal: () => {

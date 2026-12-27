@@ -1,6 +1,7 @@
 import type { Component } from 'solid-js'
 import { WmCommandKind } from '../wm'
 import { App, Panel, TITLE_HEIGHT, type ClientProps, type DesktopServices } from './contracts'
+import { cardPicker } from './card-picker'
 import { desktopParts } from './decoration'
 import type { Desktop } from './shell'
 import '../wm/wm.css'
@@ -77,6 +78,7 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
       signal,
     )
     const host = {
+      cards: cardPicker(wm, signal),
       settings: services.settings,
       setTerminalAppearance: services.setTerminalAppearance,
       files: () => services.files,

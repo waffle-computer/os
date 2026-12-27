@@ -2,6 +2,7 @@ import { Button } from '@kobalte/core/button'
 import { ALargeSmall, Keyboard, Palette, PanelsTopLeft, Terminal } from '@lucide/solid'
 import { createEffect, createSignal, For, Show } from 'solid-js'
 import type { LayoutModeValue } from '../../wm'
+import type { CardPicker } from '../card-picker'
 import type { shortcuts } from '../keys'
 import { ranges, type Settings } from '../preferences'
 import { Appearance } from './appearance'
@@ -22,6 +23,7 @@ export type SettingsPageValue = (typeof SettingsPage)[keyof typeof SettingsPage]
 
 interface SettingsProps {
   model: Settings
+  cards: CardPicker
   page: SettingsPageValue
   layout: (layout: LayoutModeValue) => void
   lock: () => void
@@ -51,6 +53,7 @@ export function SettingsApp(props: SettingsProps) {
         model={props.model}
         prefs={prefs()}
         phone={props.phone}
+        cards={props.cards}
         layout={props.layout}
         lock={props.lock}
       />

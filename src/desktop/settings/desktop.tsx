@@ -1,8 +1,10 @@
 import { Button } from '@kobalte/core/button'
 import { Clock, Lock, Wind } from '@lucide/solid'
-import { For, Show } from 'solid-js'
-import { LayoutMode, type LayoutModeValue } from '../../wm'
+import { For } from 'solid-js'
+import { CARD_LOOK_LABELS, CARD_LOOKS_TITLE } from '../../ui/shell/card-look'
+import { CardLook, LayoutMode, type LayoutModeValue } from '../../wm'
 import { layouts, layoutTitles } from '../actions'
+import type { CardPicker } from '../card-picker'
 import { formatTime, now } from '../clock'
 import { Heading, Toggle, type SettingsView } from './controls'
 import { TipButton } from './tip'
@@ -12,41 +14,54 @@ const hints = {
   [LayoutMode.Tiling]: 'Drag a title bar onto another window to swap them',
   [LayoutMode.Scrolling]: 'Scroll sideways between windows',
 }
-const phoneHint = 'Phones show one app at a time.'
 
 interface DesktopProps extends SettingsView {
   layout: (layout: LayoutModeValue) => void
   phone: boolean
+  cards: CardPicker
   lock: () => void
 }
 
 export function Desktop(props: DesktopProps) {
   const date = now()
+  const modes = layouts.map((id) => ({
+    id,
+    name: layoutTitles[id],
+    tip: hints[id],
+    choose: () => props.layout(id),
+  }))
+  const cards = Object.values(CardLook).map((id) => ({
+    id,
+    name: CARD_LOOK_LABELS[id],
+    tip: undefined,
+    choose: () => props.cards.choose(id),
+  }))
+  const selected = () => (props.phone ? props.cards.current() : props.prefs.layout)
   return (
     <>
-      <Heading title='Window layout' detail={props.phone ? 'On desktop' : 'All workspaces'} />
+      <Heading
+        title={props.phone ? CARD_LOOKS_TITLE : 'Window layout'}
+        detail={props.phone ? 'App overview' : 'All workspaces'}
+      />
       <div class='settings-layouts'>
-        <For each={layouts}>
+        <For each={props.phone ? cards : modes}>
           {(mode) => (
             <TipButton
-              name={layoutTitles[mode]}
-              selected={mode === props.prefs.layout}
-              action={() => props.layout(mode)}
-              tip={props.phone ? phoneHint : hints[mode]}
+              name={mode.name}
+              selected={mode.id === selected()}
+              action={mode.choose}
+              tip={mode.tip}
             >
-              <span class='settings-preview' data-layout={mode} aria-hidden='true'>
+              <span class='settings-preview' data-layout={mode.id} aria-hidden='true'>
                 <span />
                 <span />
                 <span />
               </span>
-              {layoutTitles[mode]}
+              {mode.name}
             </TipButton>
           )}
         </For>
       </div>
-      <Show when={props.phone}>
-        <p>{phoneHint}</p>
-      </Show>
       <div class='settings-options'>
         <Toggle
           label='24-hour clock'

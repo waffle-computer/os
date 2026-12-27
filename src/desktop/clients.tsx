@@ -101,6 +101,7 @@ export class Clients {
     this.mount(App.Settings, () => (
       <SettingsApp
         model={services.settings}
+        cards={services.cards}
         page={this.#page[0]()}
         lock={lock}
         shortcuts={shortcuts(wm.keys, services.canOpenTerminal())}

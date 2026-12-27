@@ -1,3 +1,4 @@
+import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'
 import {
   commandList,
@@ -11,7 +12,7 @@ import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
-import { ARRANGE_ENTRIES, WmShortcut } from '../wm'
+import { ARRANGE_ENTRIES, CardLook, WmShortcut } from '../wm'
 import type { FilesModel } from './files/model'
 import { type FileEntry, Kind } from '../session/home/files'
 
@@ -80,6 +81,14 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       run: () => clients.openSettings(page),
       keywords: page === SettingsPage.Appearance ? 'wallpaper opacity blur' : '',
     })),
+    cards: spaces.phone()
+      ? Object.values(CardLook).map((look) => ({
+          title: CARD_LOOK_LABELS[look],
+          keywords: 'phone cards app overview',
+          hint: d.services.cards.current() === look ? 'Current' : '',
+          run: () => d.services.cards.choose(look),
+        }))
+      : undefined,
     layouts: layouts.map((layout) => ({
       title: layoutTitles[layout],
       hint: output.layout === layout ? 'Current' : '',

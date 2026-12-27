@@ -178,10 +178,7 @@ export function Panels({ desktop: d }: { desktop: Desktop }) {
           items={d.commands()}
           shortcut={d.shortcut}
           onDismiss={() => d.dismiss()}
-          onPick={(item) => {
-            d.dismiss()
-            if (!d.signal.aborted && !d.activePanel()) item.run()
-          }}
+          onPick={(item) => d.pickCommand(item)}
         />
       </Match>
       <Match when={d.panel() === Panel.System}>

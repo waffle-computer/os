@@ -7,7 +7,7 @@ import { onRelease } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
 import { followFileItems, menuItems } from './menu-items'
 import type { Preferences } from './preferences'
-import type { Command } from './commands/list'
+import { CommandGroup, type Command } from './commands/list'
 import { SettingsPage } from './settings'
 import type { Context } from './context-menu'
 import type { Choice } from './context-actions'
@@ -145,11 +145,13 @@ export class Desktop {
     if (this.signal.aborted || this.activePanel() === Panel.Lock) return
     const original = this.#returnTo
     this.dismiss(false)
-    if (this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
+    const overview = this.wm.isOpen(OVERVIEW_LAYER.id)
+    const overCards = overview && name === Panel.Commands
+    if (overview && !overCards) this.wm.toggleOverview()
     if (name === Panel.Commands) this.#search()
     const lock = name === Panel.Lock
     this.#context = context
-    if (context) this.#returnTo = this.#focusOrigin() ?? original
+    if (context || overCards) this.#returnTo = this.#focusOrigin() ?? original
     if (lock) this.wm.views.setExclusiveInput(this.#layer)
     this.#layer.hidden = false
     this.#owned = {
@@ -239,6 +241,14 @@ export class Desktop {
     this.wm.closeLayer(panel.id)
     this.wm.engine.frame.flush()
     this.#restore(restoreFocus)
+  }
+  pickCommand(item: Command) {
+    if (this.activePanel() !== Panel.Commands) return
+    this.dismiss()
+    if (this.signal.aborted || this.activePanel()) return
+    if (item.group !== CommandGroup.Cards && this.wm.isOpen(OVERVIEW_LAYER.id))
+      this.wm.toggleOverview()
+    if (!this.signal.aborted && !this.activePanel()) item.run()
   }
   hasContext(context: Context) {
     return !this.signal.aborted && this.#context === context && this.wm.isOpen(Panel.Context)

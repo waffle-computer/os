@@ -1,4 +1,5 @@
 import fuzzysort from 'fuzzysort'
+import { CARD_LOOKS_TITLE } from '../../ui/shell/card-look'
 import {
   ARRANGE_ENTRIES,
   WM_CATALOGUE,
@@ -39,6 +40,7 @@ export const CommandGroup = {
   Workspaces: 'Workspaces',
   Window: 'Window',
   Layout: 'Layout',
+  Cards: CARD_LOOKS_TITLE,
   Files: 'Files',
 } as const
 type GroupName = (typeof CommandGroup)[keyof typeof CommandGroup]
@@ -68,6 +70,7 @@ export interface CommandProviders {
   readonly files?: readonly CommandItem[]
   readonly settings?: readonly CommandItem[]
   readonly layouts?: readonly CommandItem[]
+  readonly cards?: readonly CommandItem[]
   readonly themes?: readonly CommandItem[]
   readonly workspaces?: readonly CommandItem[]
   readonly windows?: readonly CommandItem[]
@@ -129,7 +132,8 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   add(CommandGroup.Windows, CommandIcon.Window, providers.windows)
   add(CommandGroup.Workspaces, CommandIcon.Workspace, providers.workspaces)
   add(CommandGroup.Window, CommandIcon.Window)
-  add(CommandGroup.Layout, CommandIcon.Layout, providers.layouts)
+  if (providers.cards) add(CommandGroup.Cards, CommandIcon.Overview, providers.cards)
+  else add(CommandGroup.Layout, CommandIcon.Layout, providers.layouts)
   add(CommandGroup.Files, CommandIcon.File, providers.files)
   return list
 }
