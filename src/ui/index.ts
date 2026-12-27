@@ -33,3 +33,4 @@ export type {
   TerminalAppearance,
   TerminalPalette,
 } from './host'
+export { ShellWm, type ShellWmCallbacks } from './shell/wm'

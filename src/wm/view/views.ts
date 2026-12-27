@@ -570,8 +570,7 @@ export class WmViews {
     const mount = this.#mounts.get(id)
     if (!mount || mount.inert || mount.ownerDocument !== doc || !view.mounted(id, mount))
       return null
-    if (win.kind === WindowKind.Terminal) return mount.contains(field) ? id : null
-    if (win.kind !== WindowKind.Wayland) return null
+    if (win.kind !== WindowKind.Wayland) return mount.contains(field) ? id : null
     if (mount.contains(field)) return id
     if (!field.isConnected || field.ownerDocument !== doc) return null
     const client = this.#options.client()

@@ -27,6 +27,7 @@ const NO_WILL_CHANGE = ''
 
 /** Kind classes mark live windows only; a closing frame drops its class. */
 const KIND_CLASSES: Readonly<Record<WindowKindValue, string>> = {
+  [WindowKind.App]: 'wos-app-window',
   [WindowKind.Wayland]: 'wayland-window',
   [WindowKind.Terminal]: 'wos-terminal-window',
 }

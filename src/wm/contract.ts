@@ -6,6 +6,7 @@ export const ShellMode = {
 export type ShellModeValue = (typeof ShellMode)[keyof typeof ShellMode]
 
 export const WindowKind = {
+  App: 'app',
   Wayland: 'wayland',
   Terminal: 'terminal',
 } as const
