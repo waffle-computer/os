@@ -338,27 +338,23 @@ test('a page whose system was stopped before the clear runs one again', async ({
   await expectUsable(page)
 })
 
-/** Clear `types`, then create a file through a directory handle from before. */
+/** A file handle retained across a site clear no longer resolves to the old volume. */
 async function clearUnderHandle(context: BrowserContext, page: Page, types: string) {
   const helper = await context.newPage()
   await navigate(helper, QUIET_PAGE)
-  const stale = await helper.evaluateHandle(
-    async (path) => {
-      let directory = await navigator.storage.getDirectory()
-      for (const name of path) directory = await directory.getDirectoryHandle(name)
-      return directory
-    },
-    await volumePath(helper),
-  )
+  const stale = await helper.evaluateHandle(async (path) => {
+    const root = await navigator.storage.getDirectory()
+    return root.getFileHandle(path)
+  }, await volumePath(helper))
   await navigate(page, 'about:blank')
   await clearOnce(context, helper, types)
-  const created = await stale.evaluate((directory) =>
-    directory.getFileHandle('probe', { create: true }).then(
-      () => 'created',
+  const result = await stale.evaluate((handle) =>
+    handle.getFile().then(
+      () => 'still present',
       (error: unknown) => (error as DOMException).name,
     ),
   )
-  return { helper, created }
+  return { helper, result }
 }
 
 async function expectUnavailable(page: Page) {
@@ -404,8 +400,8 @@ test.describe('Chromium DevTools storage selection', () => {
     await save(page, OLD_FILE, 'old')
     const marker = 'test:before-files-only-clear'
     await page.evaluate((key) => localStorage.setItem(key, 'kept'), marker)
-    const { helper, created } = await clearUnderHandle(context, page, ONLY_FILES)
-    expect(created).toBe('NotFoundError')
+    const { helper, result } = await clearUnderHandle(context, page, ONLY_FILES)
+    expect(result).toBe('NotFoundError')
     expect(await helper.evaluate((key) => localStorage.getItem(key), marker)).toBe('kept')
     await open(page)
     await expectUsable(page)
@@ -517,7 +513,7 @@ async function failedStart(page: Page, failures: number) {
   return { saved, opens }
 }
 
-async function expectIntact(page: Page, volume: readonly string[]) {
+async function expectIntact(page: Page, volume: string) {
   expect(await volumePath(page)).toEqual(volume)
   expect(await readFile(page, OLD_FILE)).toBe('old')
   expect(await page.evaluate((key) => localStorage.getItem(key), MARKER)).toBe('kept')

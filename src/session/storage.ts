@@ -19,7 +19,7 @@ import { checkContext, describe, Remedy, sentences, Wait, type State } from './s
 
 export { checkContext, describe, sentences }
 
-export const WORKSPACE = 'waffle-os'
+export const WORKSPACE = 'waffle-os-home'
 export const OPFS = 'opfs'
 export const DIRECTORY = 'dir'
 export const HOME = `/${HOME_ENTRY}`
@@ -216,11 +216,10 @@ export async function prepare(
   onReady?.()
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
-  if (exists) return
-  const settings = initial()
-  if (settings && (await initializeHome(filesystem, settings, signal))) return
+  if (!exists) await filesystem.mkdirp(HOME)
   signal.throwIfAborted()
-  await filesystem.mkdirp(HOME)
+  const settings = initial()
+  if (settings) await initializeHome(filesystem, settings, signal)
 }
 
 async function checkHome(root: RootedFilesystem) {

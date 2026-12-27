@@ -29,7 +29,7 @@ const HALT_UNCONFIRMED = 'The system did not power off cleanly. Waffle did not r
 
 const ProcessExitKind = {
   Exited: 'exited',
-  Signaled: 'signaled',
+  StartFailed: 'start-failed',
 } as const
 
 function formatInitExit(
@@ -37,8 +37,8 @@ function formatInitExit(
 ): string {
   const { exit } = outcome
   if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
-  if (exit.kind === ProcessExitKind.Signaled) return `signal ${exit.code}`
-  return `status ${exit.status}`
+  if (exit.kind === ProcessExitKind.StartFailed) return `could not start ${INIT_EXECUTABLE} (${exit.error})`
+  return `signal ${exit.code}`
 }
 
 function haltReasonForAction(action: PowerAction): HaltReason {

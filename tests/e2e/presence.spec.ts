@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { cat, command, runShellCapture, screen, submit } from './console'
+import { WORKSPACE } from '../../src/session/storage'
 import { Phase, Wait } from '../../src/session/state'
 import { LiveConfirm, NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
@@ -23,7 +24,7 @@ import {
 const PID = /^(\d+)$/m
 const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
 /** The runtime's Web Lock for the waffle-os workspace's storage. */
-const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
+const WORKSPACE_LOCK = `volume:${WORKSPACE}`
 /** A same-origin page that does not boot Waffle OS. */
 const QUIET_PAGE = '/notices/ghostty-webgpu/LICENSE.txt'
 const RESTARTED = 'Waffle OS restarted here from the saved disk.'

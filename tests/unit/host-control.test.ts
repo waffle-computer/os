@@ -108,8 +108,8 @@ test('HostControlServer serves status, save, pkg, reset, confirmation busy, and 
     { type: 'exit', code: 0 },
   ])
 
-  const origFlush = fs.flush
-  fs.flush = async () => {
+  const origFlush = fs.sync
+  fs.sync = async () => {
     throw new Error('storage offline')
   }
   const saveErr = hub.connect({ pid: 9, generation: 1 })
@@ -117,7 +117,7 @@ test('HostControlServer serves status, save, pkg, reset, confirmation busy, and 
   const errFrames = await collectFrames(saveErr)
   expect(errFrames[0]).toMatchObject({ type: 'error', code: 1 })
   expect(String(errFrames[0]?.message)).toContain('storage offline')
-  fs.flush = origFlush
+  fs.sync = origFlush
 
   // 3. reset declined via host confirmation bar returns error code 1
   const resetDeclined = hub.connect({ pid: 10, generation: 1 })

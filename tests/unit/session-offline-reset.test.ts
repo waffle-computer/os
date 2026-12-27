@@ -31,7 +31,7 @@ import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { fixture, RELOAD, type FakePresence } from './fixture'
 import { retirement, type Retirement } from './fixtures/retirement'
 import { ControlledOwner } from './fixtures/runtime-owner'
-import { homeDisk, mounts } from './home-disk'
+import { homeDisk, initialEntries, mounts } from './home-disk'
 import { View } from './fixtures/terminal-view'
 
 type Harness = ReturnType<typeof fixture>
@@ -419,8 +419,8 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
     state: { phase: Phase.Closed, synced: true },
   })
   await rooted(blank.fs, async (root) => {
-    expect((await names(root, '.')).toSorted()).toEqual(mounts.toSorted())
-    expect(await stat(root, 'home')).toBeUndefined()
+    expect((await names(root, '.')).toSorted()).toEqual(initialEntries)
+    expect(await names(root, 'home/user')).toEqual([])
     expect(await stat(root, CONTROL)).toBeUndefined()
   })
 
@@ -438,7 +438,7 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
   const origRoot = blank.fs.root.bind(blank.fs)
   const guestPaths = new Set(['.', 'home', 'home/user'])
   const isGuestPath = (entry: string) =>
-    guestPaths.has(entry) || entry.startsWith('.home-') || entry.startsWith('home/user/')
+    guestPaths.has(entry) || entry.startsWith('home/user/')
   bootApp.fs.root = async (path, opts) => {
     const root = await origRoot(path, opts as { symlinks: 'reject' })
     const wrappedStat = root.stat.bind(root)

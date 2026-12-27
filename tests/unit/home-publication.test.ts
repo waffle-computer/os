@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { decode, encode, names, rooted, stat } from '../../src/session/disk'
 import { initializeHome } from '../../src/session/home'
-import { homeDisk, mounts } from './home-disk'
+import { homeDisk, initialEntries } from './home-disk'
 
 const initial = { path: '.config/btop/btop.conf', text: 'theme_background = False\n' }
 const file = 'home/user/' + initial.path
@@ -36,7 +36,7 @@ async function workspace() {
 test('fresh disk publishes a complete home, then leaves edits and deletions alone', async () => {
   const { fs, start, entries, inspect, read } = await workspace()
   expect(await start()).toBe(true)
-  expect(await entries()).toEqual(mounts.concat('home').toSorted())
+  expect(await entries()).toEqual(initialEntries)
   await inspect(async (root) => {
     for (const dir of ['home', 'home/user', 'home/user/.config', 'home/user/.config/btop']) {
       const mode = dir.includes('.config') ? 0o700 : 0o755
@@ -48,12 +48,15 @@ test('fresh disk publishes a complete home, then leaves edits and deletions alon
   await fs.writeFile('/' + file, 'user edit')
   expect(await start()).toBe(false)
   expect(await read()).toBe('user edit')
-  await inspect((root) => root.unlink('home/user/.config', { recursive: true }))
+  await inspect(async (root) => {
+    await root.mkdir('.waffle')
+    await root.unlink('home/user/.config', { recursive: true })
+  })
   expect(await start()).toBe(false)
   expect(await inspect((root) => names(root, 'home/user'))).toEqual([])
 })
 
-test.each(['home', 'home/user', '.waffle', 'unfamiliar', '.home-abandoned'])(
+test.each(['home/user/existing', '.waffle', 'unfamiliar', 'home/user/.config-abandoned'])(
   'preserves an existing /%s and skips initialization',
   async (path) => {
     const { fs, start, entries, inspect } = await workspace()
@@ -67,7 +70,10 @@ test.each(['home', 'home/user', '.waffle', 'unfamiliar', '.home-abandoned'])(
 
 test('does not follow a preexisting home symlink', async () => {
   const { start, inspect } = await workspace()
-  await inspect((root) => root.symlink('/tmp', 'home'))
+  await inspect(async (root) => {
+    await root.unlink('home', { recursive: true })
+    await root.symlink('/tmp', 'home')
+  })
   expect(await start()).toBe(false)
   expect(await inspect((root) => root.readlink('home'))).toEqual(encode('/tmp'))
 })
@@ -78,7 +84,7 @@ test('refuses ambiguous mount points and propagates storage errors before mkdir'
   intercept((root) => {
     const read = root.stat.bind(root)
     root.stat = async (path, options) => {
-      if (path !== 'tmp') return read(path, options)
+      if (path !== 'run') return read(path, options)
       if (damaged) throw new VfsErrnoError(Errno.EIO, 'unreadable')
       return read('.', options)
     }
@@ -86,7 +92,7 @@ test('refuses ambiguous mount points and propagates storage errors before mkdir'
   expect(await start()).toBe(false)
   damaged = true
   await rejects(start(), /unreadable/)
-  expect(await entries()).toEqual(mounts)
+  expect(await entries()).toEqual(initialEntries)
 })
 
 test('refuses unsafe configuration names before staging', async () => {
@@ -94,58 +100,59 @@ test('refuses unsafe configuration names before staging', async () => {
   for (const path of ['/etc/profile', '.config/../outside', '.config//file', '.config/x/..']) {
     await rejects(start(path), /Invalid default/)
   }
-  expect(await entries()).toEqual(mounts)
+  expect(await entries()).toEqual(initialEntries)
 })
 
 test('a bad write is caught before publication and only the owned draft is discarded', async () => {
-  const { fs, start, entries } = await workspace()
+  const { fs, start, entries, inspect } = await workspace()
   const write = fs.writeFile
   fs.writeFile = (path, _, options) => write(path, initial.text.toUpperCase(), options)
   await rejects(start(), /Unexpected workspace entry/)
-  expect(await entries()).toEqual(mounts)
+  expect(await entries()).toEqual(initialEntries)
+  expect(await inspect((root) => names(root, 'home/user'))).toEqual([])
   fs.writeFile = write
   expect(await start()).toBe(true)
 })
 
-test('cancellation during staging leaves no live home and a retry preserves the orphan', async () => {
-  const { fs, start, controller, entries, inspect } = await workspace()
+test('cancellation during staging leaves no live profile and a retry preserves the orphan', async () => {
+  const { fs, start, controller, inspect } = await workspace()
   const mkdir = fs.mkdirp
   fs.mkdirp = async (path) => {
     await mkdir(path)
     controller.abort(new Error('cancelled'))
   }
   await rejects(start(), /cancelled/)
-  const before = await entries()
-  expect(before).toHaveLength(mounts.length + 1)
-  expect(await inspect((root) => stat(root, 'home'))).toBeUndefined()
+  const before = await inspect((root) => names(root, 'home/user'))
+  expect(before).toHaveLength(1)
+  expect(await inspect((root) => stat(root, 'home/user/.config'))).toBeUndefined()
   expect(await initializeHome(fs, initial, new AbortController().signal)).toBe(false)
-  expect(await entries()).toEqual(before)
+  expect(await inspect((root) => names(root, 'home/user'))).toEqual(before)
 })
 
 test('losing ownership forbids both publication and cleanup', async () => {
-  const { fs, start, entries } = await workspace()
+  const { fs, start, inspect } = await workspace()
   const write = fs.writeFile
   fs.writeFile = async (...args) => {
     await write(...args)
     fs.ownershipLost = true
   }
   await rejects(start(), /Lost ownership/)
-  const after = await entries()
-  expect(after).not.toContain('home')
-  expect(after).toHaveLength(mounts.length + 1)
+  const after = await inspect((root) => names(root, 'home/user'))
+  expect(after).not.toContain('.config')
+  expect(after).toHaveLength(1)
 })
 
-test('no-replace rename cannot replace a competing empty home', async () => {
+test('no-replace rename cannot replace a competing empty profile directory', async () => {
   const { start, intercept, inspect } = await workspace()
   intercept((root) => {
     const rename = root.rename.bind(root)
     root.rename = async (...args) => {
-      await root.mkdir('home')
+      await root.mkdir('home/user/.config')
       await rename(...args)
     }
   })
   await rejects(start(), { errno: Errno.EEXIST })
-  expect(await inspect((root) => names(root, 'home'))).toEqual([])
+  expect(await inspect((root) => names(root, 'home/user/.config'))).toEqual([])
   expect(await start()).toBe(false)
 })
 
@@ -187,7 +194,7 @@ test('never adopts or removes a symlink found at the draft name', async () => {
   intercept((root) => {
     const read = root.stat.bind(root)
     root.stat = async (path, options) => {
-      if (!String(path).startsWith('.home-')) return read(path, options)
+      if (!String(path).startsWith('home/user/.config-')) return read(path, options)
       link = String(path)
       await root.symlink('/tmp', path)
       return read(path, options)
@@ -210,7 +217,7 @@ test.each([{ uid: 0 }, { gid: 0 }, { mode: 0o644 }])(
       }
     })
     await rejects(start(), /Unexpected workspace entry/)
-    expect(await entries()).toEqual(mounts)
+    expect(await entries()).toEqual(initialEntries)
   },
 )
 

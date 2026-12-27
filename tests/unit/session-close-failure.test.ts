@@ -176,9 +176,9 @@ test('a boot that fails lets the runtime go when its lazy path disposal throws',
 test('a listener that throws on a failed save does not stop later saves', async () => {
   const harness = fixture()
   await harness.session.open()
-  const flush = harness.fs.flush
-  harness.fs.flush = async () => {
-    harness.fs.flush = flush
+  const flush = harness.fs.sync
+  harness.fs.sync = async () => {
+    harness.fs.sync = flush
     throw new Error('The disk is full')
   }
   harness.session.onSaveError = () => {

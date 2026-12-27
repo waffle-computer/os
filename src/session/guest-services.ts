@@ -122,7 +122,7 @@ export class GuestServices {
     const wayland = await openWaylandRuntime(runtime, signal, observeLoad, prefetched)
     this.waylandPort = wayland
     this.waylandOpening = Promise.resolve(wayland)
-    return wayland.graphics().catch(() => undefined)
+    return wayland.graphics()
   }
 
   openWayland(

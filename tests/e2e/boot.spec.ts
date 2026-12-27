@@ -34,12 +34,12 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
   await session.evaluate((s) => {
     const { platform } = s
     type Runtime = ReturnType<typeof platform.createRuntime>
-    type Flush = Runtime['filesystem']['flush']
+    type Flush = Runtime['filesystem']['sync']
     let failOnce = true
     const failFirst =
       (flush: Flush): Flush =>
-      async (path) => {
-        if (!failOnce) return flush(path)
+      async () => {
+        if (!failOnce) return flush()
         failOnce = false
         throw new Error('injected flush failure')
       }
@@ -49,9 +49,9 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
     }
     const wrapRuntime = (runtime: Runtime): Runtime => {
       const { filesystem } = runtime
-      const flush = failFirst((path) => filesystem.flush(path))
+      const flush = failFirst(() => filesystem.sync())
       const failing = new Proxy({} as typeof filesystem, {
-        get: (_target, prop) => (prop === 'flush' ? flush : forward(filesystem, prop)),
+        get: (_target, prop) => (prop === 'sync' ? flush : forward(filesystem, prop)),
         set: (_target, prop, value) => Reflect.set(filesystem, prop, value),
       })
       return new Proxy({} as Runtime, {

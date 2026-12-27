@@ -274,7 +274,6 @@ describe('Reset workspace sub-view', () => {
       [Wait.Retirement, 'Waiting for the previous session to close.'],
       [Wait.StorageHandoff, 'Waiting for OPFS handles to close.'],
       [Wait.PreviousOwner, 'Waiting for previous owner.'],
-      [Wait.OldPage, 'Waiting for old page to close.'],
       [Wait.SuspendedLeader, 'Waiting for suspended leader.'],
     ]
     for (const [wait, message] of waits) {

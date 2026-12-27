@@ -20,6 +20,7 @@ import {
   RuntimeStartupStage,
   type RuntimeSupport,
   type SharedFilesystemState,
+  type SyncResult,
   VfsError,
   VfsErrorCode,
 } from '@waffle-os/runtime'
@@ -592,11 +593,9 @@ export function fixture(
         },
       }
     },
-    async flush() {
+    async sync(): Promise<readonly SyncResult[]> {
       events.push('flush')
-    },
-    async drain() {
-      events.push('drain')
+      return (await disk).sync()
     },
     async chmod(_path: string, _mode: number) {},
     async writeFile(_path: string, _data: Uint8Array | string, _opts?: { mode?: number }) {},
@@ -771,9 +770,11 @@ export async function joining(harness: ReturnType<typeof fixture>) {
 export async function exitGuestHoldingFlush({ fs, boots }: ReturnType<typeof fixture>) {
   const flushing = Promise.withResolvers<void>()
   const flushed = Promise.withResolvers<void>()
-  fs.flush = async () => {
+  const sync = fs.sync
+  fs.sync = async () => {
     flushing.resolve()
     await flushed.promise
+    return sync()
   }
   boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
   await flushing.promise

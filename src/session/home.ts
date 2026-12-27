@@ -4,7 +4,7 @@ import {
   type RuntimeFilesystem,
   type VfsPathStat,
 } from '@waffle-os/runtime'
-import { type HomeDefault, Mode } from './catalog'
+import { CONTROL, type HomeDefault, Mode } from './catalog'
 import { conflict, encode, errno, Kind, rooted, stat, sync } from './disk'
 
 export const HOME_PARENT = 'home'
@@ -13,7 +13,10 @@ export const HOME_ENTRY = HOME_PARENT + '/' + USER
 
 const GUEST = 1000
 const PRIVATE_FILE = 0o600
-const SUPPORT_MOUNTS = ['dev', 'proc', 'run', 'tmp']
+const CONFIG = '.config'
+const SUPPORT_MOUNTS = ['dev', 'proc', 'run']
+const FIRST_ENTRIES = new Set(SUPPORT_MOUNTS.concat('etc', HOME_PARENT, 'tmp', 'usr', 'work'))
+const decoder = new TextDecoder()
 const CONFIG_PATH = /^\.config\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/
 
 function checkWriter(fs: RuntimeFilesystem, signal: AbortSignal) {
@@ -31,15 +34,14 @@ function guestOwned(entry: VfsPathStat, kind: VfsPathStat['kind'], mode: number)
 }
 
 async function blank(root: RootedFilesystem) {
-  const entry = await root.stat('.', { follow: false })
-  if (!guestOwned(entry, Kind.Directory, Mode.Executable)) return false
-  // Count raw entries. An unfamiliar name need not even be valid UTF-8.
-  let count = 0
+  if (await stat(root, CONTROL)) return false
+  if ((await stat(root, HOME_PARENT))?.kind !== Kind.Directory) return false
+  const home = await stat(root, HOME_ENTRY)
+  if (!home || !guestOwned(home, Kind.Directory, Mode.Executable)) return false
+  for await (const page of root.readdir(HOME_ENTRY)) if (page.length) return false
   for await (const page of root.readdir('.')) {
-    count += page.length
-    if (count > SUPPORT_MOUNTS.length) return false
+    if (page.some((entry) => !FIRST_ENTRIES.has(decoder.decode(entry.name)))) return false
   }
-  if (count !== SUPPORT_MOUNTS.length) return false
   // A real mount refuses a confined walk. A directory or link of the same name is disk state.
   for (const mount of SUPPORT_MOUNTS) {
     try {
@@ -56,7 +58,6 @@ async function createDirectory(
   fs: RuntimeFilesystem,
   root: RootedFilesystem,
   path: string,
-  mode: number,
   signal: AbortSignal,
 ) {
   if (await stat(root, path)) throw conflict(path)
@@ -64,10 +65,9 @@ async function createDirectory(
   await fs.mkdirp('/' + path)
   const created = await root.stat(path, { follow: false })
   if (!guestOwned(created, Kind.Directory, Mode.Executable)) throw conflict(path)
-  if (mode === Mode.Executable) return
   checkWriter(fs, signal)
-  await root.chmod(path, mode, { ifVersion: created.version })
-  if (!guestOwned(await root.stat(path, { follow: false }), Kind.Directory, mode))
+  await root.chmod(path, Mode.Private, { ifVersion: created.version })
+  if (!guestOwned(await root.stat(path, { follow: false }), Kind.Directory, Mode.Private))
     throw conflict(path)
 }
 
@@ -78,13 +78,12 @@ async function populate(
   initial: HomeDefault,
   signal: AbortSignal,
 ) {
-  let parent = draft + '/' + USER
-  await createDirectory(fs, root, parent, Mode.Executable, signal)
-  const parts = initial.path.split('/')
+  let parent = draft
+  const parts = initial.path.slice(CONFIG.length + 1).split('/')
   const file = parts.pop()!
   for (const part of parts) {
     parent += '/' + part
-    await createDirectory(fs, root, parent, Mode.Private, signal)
+    await createDirectory(fs, root, parent, signal)
   }
   const path = parent + '/' + file
   const bytes = encode(initial.text)
@@ -108,8 +107,8 @@ export async function initializeHome(
   const published = await rooted(fs, async (root) => {
     if (!(await blank(root))) return false
     if (!CONFIG_PATH.test(path)) throw new Error('Invalid default configuration path.')
-    const draft = '.home-' + crypto.randomUUID()
-    await createDirectory(fs, root, draft, Mode.Executable, signal)
+    const draft = HOME_ENTRY + '/.config-' + crypto.randomUUID()
+    await createDirectory(fs, root, draft, signal)
     try {
       await populate(fs, root, draft, { path, text }, signal)
       checkWriter(fs, signal)
@@ -118,7 +117,7 @@ export async function initializeHome(
       throw error
     }
     // From the rename onward a lost answer may mean success. Never undo it on error.
-    await root.rename(draft, HOME_PARENT, { noReplace: true })
+    await root.rename(draft, HOME_ENTRY + '/' + CONFIG, { noReplace: true })
     checkWriter(fs, signal)
     await sync(root)
     return true

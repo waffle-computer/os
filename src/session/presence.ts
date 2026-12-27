@@ -16,15 +16,12 @@ const WAIT_MESSAGE: Partial<Record<Wait, string>> = {
     'Another tab runs a different version of Waffle OS. Close that tab to run Waffle OS here.',
   [Wait.SuspendedLeader]:
     'A suspended tab still holds Waffle OS storage. Waiting for it to come back or close.',
-  [Wait.OldPage]:
-    "This site's data was cleared while another tab was running Waffle OS. Close that tab to start here.",
 }
 
 /** The waits of a page that has not found its leader yet, or is about to lead itself. */
 const BOOTING_WAIT: Partial<Record<PresenceWait, Wait>> = {
   [PresenceWait.Retirement]: Wait.Retirement,
   [PresenceWait.SuspendedLeader]: Wait.SuspendedLeader,
-  [PresenceWait.OldPage]: Wait.OldPage,
 }
 
 type PresenceFields = Pick<State, 'phase' | 'wait' | 'message'>

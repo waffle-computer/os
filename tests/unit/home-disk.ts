@@ -9,7 +9,8 @@ import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { Mode } from '../../src/session/catalog'
 import { encode, rooted } from '../../src/session/disk'
 
-export const mounts = ['dev', 'proc', 'run', 'tmp']
+export const mounts = ['dev', 'proc', 'run']
+export const initialEntries = mounts.concat('etc', 'home', 'tmp', 'work').sort()
 
 async function writeFile(
   root: RootedFilesystem,
@@ -55,7 +56,8 @@ export async function homeDisk() {
       rooted(disk, (root) => writeFile(root, path, content, options)),
   }
   try {
-    for (const mount of mounts) await fs.mkdirp('/' + mount)
+    for (const name of initialEntries) await fs.mkdirp('/' + name)
+    await fs.mkdirp('/home/user')
     return { fs: fs as RuntimeFilesystem, dispose: disk.dispose }
   } catch (error) {
     await disk.dispose()

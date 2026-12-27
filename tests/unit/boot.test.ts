@@ -2,10 +2,11 @@ import { test, expect } from 'bun:test'
 import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { imagePath, STAMP } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
+import { messageForOutcome } from '../../src/session/guest-shutdown'
 import { DEFAULT_INIT_TOML } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
 import { HaltReason, Phase } from '../../src/session/state'
-import { checkContext } from '../../src/session/storage'
+import { checkContext, WORKSPACE } from '../../src/session/storage'
 import { fixture, support } from './fixture'
 
 test('only isolated secure top-level pages may start', () => {
@@ -38,7 +39,7 @@ test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () 
   expect(session.attached).toBe(true)
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
-    name: 'waffle-os',
+    name: WORKSPACE,
     onBusy: 'wait',
   })
   // Waiting for the lock leaves no reload grace for the runtime to read.
@@ -306,4 +307,23 @@ test('network warmup waits for filesystem.ready() before starting during openWor
     readyGate.resolve()
     await session.close()
   }
+})
+
+test('the desktop reports why PID 1 could not start', () => {
+  const message = messageForOutcome({
+    kind: BootOutcomeKind.INIT_EXITED,
+    exit: { kind: 'start-failed', code: 8, status: null, error: 'ENOEXEC' },
+  })
+  expect(message).toContain('/sbin/init')
+  expect(message).toContain('ENOEXEC')
+})
+
+test('a refused graphics session stops boot and releases the runtime', async () => {
+  const { session, runtime, events, boots } = fixture()
+  runtime.display = async () => { throw new Error('Display unavailable') }
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.message).toContain('Display unavailable')
+  expect(boots).toHaveLength(0)
+  expect(events.at(-1)).toBe('dispose')
 })

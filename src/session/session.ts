@@ -19,6 +19,7 @@ import {
 } from '@waffle-os/runtime/workspaces'
 import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
+import { checkpoint } from './disk'
 import { bootImage } from './boot'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
@@ -1324,7 +1325,7 @@ export class Session {
       const isLive = () =>
         this.runtime === runtime && this.state.phase === Phase.Ready && !this.closing
       try {
-        await runtime.filesystem.flush()
+        await checkpoint(runtime.filesystem)
         if (isLive()) this.update({ saveError: undefined })
         return { ok: true }
       } catch (error) {

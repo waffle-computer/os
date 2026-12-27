@@ -150,17 +150,15 @@ export async function loaded(page: Page) {
   )
 }
 
-/** Name of the directory with every volume, before the suffix of storage made since a clear. */
-const DISKS_PREFIX = 'waffle-disks'
-
-/** The OPFS directories that lead to the workspace's volume, read from a page of the site. */
-export async function volumePath(page: Page): Promise<readonly string[]> {
-  const disks = await page.evaluate(async (prefix) => {
+/** The disk worker stores one file per volume, with a fresh suffix after a site clear. */
+export async function volumePath(page: Page): Promise<string> {
+  return page.evaluate(async (prefix) => {
     const root = await navigator.storage.getDirectory()
-    for await (const name of root.keys()) if (name.startsWith(prefix)) return name
-    throw new Error('The site has no storage')
-  }, DISKS_PREFIX)
-  return [disks, WORKSPACE]
+    for await (const [name, entry] of root.entries()) {
+      if (entry.kind === 'file' && name.startsWith(prefix)) return name
+    }
+    throw new Error('The workspace has no volume')
+  }, WORKSPACE + '.')
 }
 
 export async function sessionState(page: Page) {

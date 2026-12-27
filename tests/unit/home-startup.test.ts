@@ -1,6 +1,6 @@
+import { WORKSPACE } from '../../src/session/storage'
 import { expect, test } from 'bun:test'
 import { RuntimeStartupStage, VfsError, VfsErrorCode } from '@waffle-os/runtime'
-import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import { bootImage } from '../../src/session/boot'
 import { Phase } from '../../src/session/state'
 import { fixture, joining } from './fixture'
@@ -48,16 +48,15 @@ test('a successful corrupt erase gives the replacement its own first open', asyn
   await app.session.open()
   expect(app.session.state.code).toBe(VfsErrorCode.CorruptDisk)
   await app.session.eraseWorkspace()
-  expect(app.events).toContain('erase waffle-os')
+  expect(app.events).toContain(`erase ${WORKSPACE}`)
   expect(app.session.state.phase).toBe(Phase.Ready)
   expect(app.eligible).toEqual([true, true])
   await app.session.close()
 })
 
-test('a new page after confirmed loss can wait for the old page and still initialize', async () => {
+test('a page that joins an empty workspace can initialize it', async () => {
   const app = startup()
   const { opened, presence } = await joining(app)
-  presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
   presence.start()
   await opened
   expect(app.eligible).toEqual([true])

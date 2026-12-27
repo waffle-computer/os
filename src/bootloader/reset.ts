@@ -35,7 +35,6 @@ const WAIT_FALLBACK_TEXT: Readonly<Record<Wait, string>> = {
   [Wait.StorageHandoff]: 'Waiting for storage handles to close...',
   [Wait.PreviousOwner]: 'Waiting for the previous owner to release storage...',
   [Wait.SuspendedLeader]: 'Waiting for a suspended tab to release storage...',
-  [Wait.OldPage]: 'Waiting for an older tab to close...',
   [Wait.Leader]: 'Waffle OS is starting in another tab.',
   [Wait.OtherVersion]: 'Another tab runs a different version of Waffle OS.',
 }
