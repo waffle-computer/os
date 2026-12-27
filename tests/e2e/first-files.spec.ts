@@ -1,9 +1,11 @@
 import { expect, type Page } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { BootKey } from '../../src/bootloader/contract'
+import { SystemLoad } from '../../src/session/load'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { RELOAD } from '../../src/update/panic'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
+import { requiredAssets } from '../required-assets'
 import { BOOT_PACKAGE } from './early'
 import { ENTRY, gone, refuse, silence, startFirstFilesSite } from './first-files-site'
 import { holdAsset } from './held-asset'
@@ -21,7 +23,9 @@ const SUPPORT_WORKER = /^\/assets\/support-/
 /** Nothing else runs until the desktop is there, so whatever loads before it is the page's own doing. */
 const DESKTOP = /^\/assets\/desktop-/
 const EMULATOR = /^\/assets\/ghostty-vt-/
-const NETWORK = /^\/assets\/start-/
+// Both the rooted filesystem and networking have a start.ts entry.
+const NETWORK_PATH = requiredAssets('dist', SystemLoad.Network)[0]!
+const NETWORK = new RegExp('^' + RegExp.escape(NETWORK_PATH) + '$')
 const UNAVAILABLE = 503
 /** The desktop, the terminal, the session and the runtime. */
 const FIRST_FILE = /^\/assets\/(?:desktop|renderer|ghostty-vt|browser|machine|support|disk-worker)-/
@@ -41,7 +45,7 @@ function watchPrograms(page: Page) {
 
 /** The page has made its last request ahead of the code. The programs come right after the system. */
 const allNamed = (page: Page) =>
-  page.waitForFunction(() => document.querySelector('link[href^="/assets/start-"]'))
+  page.waitForFunction((path) => document.querySelector(`link[href="${path}"]`), NETWORK_PATH)
 
 /** The files that a start asks for one by one when the page names none. */
 async function neededFiles(page: Page, baseURL: string, mode: ShellModeValue) {
