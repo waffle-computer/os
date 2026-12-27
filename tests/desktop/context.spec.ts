@@ -139,6 +139,8 @@ test('edit controls, selected text and Files keep their own context handling', a
   await name.fill('my draft')
   await page.locator('[data-app-id="Files"] .wos-win-bar').click(secondary)
   await expect(menu).toHaveAccessibleName('Files')
+  await task(page, 'Terminal').dispatchEvent('contextmenu', { bubbles: true, cancelable: true })
+  await expect(menu).toHaveAccessibleName('Terminal')
   await page.keyboard.press('Escape')
   await expect(name).toBeFocused()
   await expect(name).toHaveValue('my draft')

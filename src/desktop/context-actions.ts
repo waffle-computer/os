@@ -13,10 +13,10 @@ import {
   PanelTop,
   Search,
   SendHorizontal,
+  Settings,
   Shrink,
   SquareTerminal,
   X,
-  Settings,
   type LucideIcon,
 } from '@lucide/solid'
 import {
@@ -42,6 +42,12 @@ export interface Choice {
 }
 export type Row = Choice | { halves: Choice[] }
 
+/** Shell terminals need no app id. A guest's self-reported id never makes it a pinned app. */
+export function matchesApp(w: Pick<WindowView, 'kind' | 'appId'>, app: AppName) {
+  if (app === App.Terminal) return w.kind === WindowKind.Terminal
+  return w.kind === WindowKind.App && w.appId === app
+}
+
 function command(
   d: Desktop,
   target: string | null,
@@ -57,50 +63,54 @@ function command(
   }
 }
 
-function newTerminal(d: Desktop) {
-  return command(d, null, WmShortcut.NewTerminal, 'New terminal', SquareTerminal)
+function launchChoices(d: Desktop, app: AppName, separate = false): Choice[] {
+  if (app === App.Terminal) {
+    if (!d.wm.views.newTerminalAvailable) return []
+    const entry = command(d, null, WmShortcut.NewTerminal, 'New terminal', SquareTerminal)
+    return [{ ...entry, separate }]
+  }
+  const icon = app === App.Files ? Folder : AppWindow
+  return [{ title: 'Open ' + app, icon, run: () => d.clients.open(app) }]
 }
 
 export function desktopChoices(d: Desktop): Choice[] {
-  return [
-    newTerminal(d),
-    { title: 'Open Files', icon: Folder, run: () => d.clients.open(App.Files) },
+  const launch = launchChoices(d, App.Terminal).concat(launchChoices(d, App.Files))
+  return launch.concat([
     {
       title: 'Command bar',
       icon: Search,
       hint: d.shortcut,
       run: () => d.show(Panel.Commands),
-      separate: true,
+      separate: launch.length > 0,
     },
     { title: 'Workspaces', icon: PanelsTopLeft, run: () => d.show(Panel.Workspaces) },
     { title: 'Change wallpaper', icon: Palette, run: () => d.appearance() },
     { title: 'Settings', icon: Settings, run: () => d.clients.open(App.Settings) },
     { title: 'Lock screen', icon: LockKeyhole, run: () => d.show(Panel.Lock), separate: true },
-  ]
+  ])
 }
 
 export function appChoices(d: Desktop, app: AppName): Choice[] {
   const output = d.spaces.current()
   const { windows } = d.wm.engine.frame.get()
-  const matches = Array.from(output.liveWindowIds, (id) => windows.get(id)!).filter(
-    (w) => w.appId === app && w.kind !== WindowKind.Wayland,
+  const matches = Array.from(output.liveWindowIds, (id) => windows.get(id)!).filter((w) =>
+    matchesApp(w, app),
   )
-  const choices: Choice[] = matches.map((w, index) => ({
+  const focus: Choice[] = matches.map((w, index) => ({
     title: matches.length === 1 ? 'Focus window' : `Focus ${app} ${index + 1}`,
     hint: desktopNumber(output.workspaces.findIndex((space) => space.id === w.workspaceId)),
     icon: AppWindow,
     run: () => d.spaces.focus(w.id),
   }))
-  if (app === App.Terminal) choices.push({ ...newTerminal(d), separate: matches.length > 0 })
-  if (!choices.length)
-    choices.push({ title: 'Open ' + app, icon: AppWindow, run: () => d.clients.open(app) })
+  if (!matches.length) return launchChoices(d, app)
+  const choices = app === App.Terminal ? focus.concat(launchChoices(d, app, true)) : focus
   const [only] = matches
   if (matches.length === 1 && only?.workspaceId === output.activeWorkspaceId)
     choices.push({
       title: 'Close window',
       icon: X,
       run: () => d.spaces.run({ kind: WmCommandKind.Close, id: only.id }),
-      separate: app !== App.Terminal,
+      separate: choices.length === focus.length,
     })
   return choices
 }
@@ -123,9 +133,8 @@ function snapChoices(d: Desktop, id: string): Choice[] {
 }
 
 export function windowChoices(d: Desktop, w: WindowView): Row[] {
-  const rows: Row[] = []
+  const rows: Row[] = matchesApp(w, App.Terminal) ? launchChoices(d, App.Terminal) : []
   const { id, maximized, fullscreen } = w
-  if (w.kind === WindowKind.Terminal) rows.push(newTerminal(d))
   const phone = d.spaces.phone()
   const halves = phone ? [] : snapChoices(d, id)
   if (halves.length) rows.push({ halves })

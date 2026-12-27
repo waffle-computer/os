@@ -1,7 +1,14 @@
 import { For, Show, onSettled } from 'solid-js'
 import { WindowKind, WmCommandKind } from '../wm'
 import { Panel, pinned, type AppName } from './contracts'
-import { appChoices, desktopChoices, windowChoices, type Choice, type Row } from './context-actions'
+import {
+  appChoices,
+  desktopChoices,
+  matchesApp,
+  windowChoices,
+  type Choice,
+  type Row,
+} from './context-actions'
 import { appIcons } from './icons'
 import type { Desktop } from './shell'
 
@@ -29,16 +36,18 @@ function windowContext(d: Desktop, target: Element) {
   const id = frame?.dataset.windowId
   const w = id && d.wm.engine.frame.get().windows.get(id)
   if (!w || !w.visible || w.output !== d.spaces.current().id) return
-  // Only desktop-owned content opts into the window menu. Guest surfaces own their presses.
-  if (!target.closest('.wos-win-bar')) {
-    const mount = target.closest<HTMLElement>('.desktop-client')
-    if (!mount || w.kind === WindowKind.Wayland || !d.wm.views.registered(w.id, mount)) return
+  const mount = d.wm.views.mountOf(w.id)
+  if (!mount || d.wm.views.registered(w.id, mount) !== w.output) return
+  const inClient = mount.contains(target)
+  if (!inClient && !target.closest('.wos-win-bar')) return
+  if (inClient) {
+    if (w.kind === WindowKind.Wayland) return
     const selection = d.doc.getSelection()
     if (selection && !selection.isCollapsed && mount.contains(selection.anchorNode)) return
   }
   // Title bar controls and touch can open a menu without a preceding WM focus command.
   if (d.wm.engine.focusedId !== w.id) d.spaces.run({ kind: WmCommandKind.Focus, id: w.id })
-  const app = w.kind === WindowKind.Wayland ? undefined : pinned.find((name) => name === w.appId)
+  const app = pinned.find((name) => matchesApp(w, name))
   return { app, label: app ?? w.label, choices: windowChoices(d, w) }
 }
 
@@ -70,6 +79,7 @@ export function openContext(d: Desktop, e: MouseEvent, app?: AppName) {
   const menu = actions(d, target, strip, app)
   if (!menu) return
   e.preventDefault()
+  if (!menu.choices.length) return d.dismiss()
   d.show(Panel.Context, { point: menuPoint(e, target), strip, ...menu })
 }
 

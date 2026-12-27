@@ -150,19 +150,13 @@ export class Desktop {
   show(name: typeof Panel.Context, context: Context): void
   show(name: PanelName, context?: Context) {
     if (this.activePanel() === Panel.Lock) return
+    const original = this.#returnTo
     this.dismiss(false)
     if (this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
     if (name === Panel.Commands) this.#search()
     const lock = name === Panel.Lock
     this.#context = context
-    const active = this.doc.activeElement
-    if (
-      context &&
-      active instanceof this.doc.defaultView!.HTMLElement &&
-      this.#surface.contains(active) &&
-      !active.matches('.desktop-client')
-    )
-      this.#returnTo = active
+    if (context) this.#returnTo = this.#focusOrigin() ?? original
     if (lock) this.wm.views.setExclusiveInput(this.#layer)
     this.#surface.inert = !context
     this.#layer.hidden = false
@@ -177,6 +171,14 @@ export class Desktop {
     })
     this.wm.engine.frame.flush()
     this.#layer.focus({ preventScroll: true })
+  }
+  #focusOrigin() {
+    const active = this.doc.activeElement
+    if (!(active instanceof this.doc.defaultView!.HTMLElement) || !this.#surface.contains(active))
+      return
+    const id = this.wm.engine.focusedId
+    if (id && this.wm.views.mountOf(id) === active) return
+    return active
   }
   #search() {
     const target = this.wm.engine.focusedId
