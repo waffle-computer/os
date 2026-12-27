@@ -21,12 +21,21 @@ interface StripActions {
   layoutApplied(): void
 }
 
+const PanKind = { Wheel: 'wheel', Native: 'native', AwaitingPan: 'awaiting-pan' } as const
+const NATIVE_PAN = { kind: PanKind.Native } as const
+
 interface WheelPan {
+  readonly kind: typeof PanKind.Wheel
   /** Where the gesture has drawn the strip, including fractions of a CSS pixel. */
   drawn: number
   /** The same travel from the last destination, even if it was still coming into view. */
   intended: number
 }
+
+type Pan =
+  | WheelPan
+  | typeof NATIVE_PAN
+  | { readonly kind: typeof PanKind.AwaitingPan; readonly left: number }
 
 function within(left: number, max: number): number {
   return Math.max(0, Math.min(left, max))
@@ -40,7 +49,7 @@ export class ColumnScroll {
   readonly #clock: SensorTimers
   #output: ScrollableOutput | null = null
   #target: number | null = null
-  #pan: WheelPan | null = null
+  #pan: Pan | null = null
   #timer: number | null = null
 
   constructor(
@@ -81,7 +90,7 @@ export class ColumnScroll {
   }
 
   get gesturing(): boolean {
-    return this.#timer !== null && this.#target === null
+    return this.#pan !== null
   }
 
   /** A press can catch a moving title. Stop at the grip until release or pickup. */
@@ -95,7 +104,9 @@ export class ColumnScroll {
    * scroll should replace the destination that the press interrupted. */
   release(left: number, panned: boolean): void {
     if (!panned) return this.go(left)
-    if (this.#output) this.#defer(true)
+    if (!this.#output) return
+    this.#pan = { kind: PanKind.AwaitingPan, left: this.#layer.scrollLeft }
+    this.#defer()
   }
 
   /** Returns whether a gesture left the strip between columns. */
@@ -135,7 +146,14 @@ export class ColumnScroll {
     event.preventDefault()
     event.stopPropagation()
     const max = output.stripWidth - output.viewport.width
-    const pan = (this.#pan ??= { drawn: this.#layer.scrollLeft, intended: output.scrollLeft })
+    if (this.#pan?.kind !== PanKind.Wheel) {
+      this.#pan = {
+        kind: PanKind.Wheel,
+        drawn: this.#layer.scrollLeft,
+        intended: output.scrollLeft,
+      }
+    }
+    const pan = this.#pan
     pan.drawn = within(pan.drawn + delta, max)
     pan.intended = within(pan.intended + delta, max)
     this.#target = null
@@ -144,22 +162,28 @@ export class ColumnScroll {
   }
 
   #moved(): void {
-    if (this.#pan) return
-    this.#cancel()
+    const pan = this.#pan
+    if (pan?.kind === PanKind.Wheel) return
+    if (pan?.kind === PanKind.AwaitingPan && this.#near(pan.left)) return
     if (this.#target !== null) {
       // The browser is still carrying a focus change. A slow frame is not a release.
+      this.#cancel()
       if (this.#near(this.#target)) this.#target = null
       return
     }
     const output = this.#output
-    if (!output || this.#near(output.scrollLeft) || !this.#current(output)) return
+    if (!output || !this.#current(output)) return
+    this.#cancel()
+    if (this.#near(output.scrollLeft)) return
+    this.#pan = NATIVE_PAN
     // A touch can pause with the finger still down. Prefer the browser's actual release.
     if (!('onscrollend' in this.#layer)) this.#defer()
   }
 
   #ended(): void {
-    // Each instant write can have its own scrollend. None ends a wheel gesture.
-    if (this.#pan) return
+    // Only an actual native pan can finish here. An instant wheel write or a
+    // slide stopped by a press can still have a trailing scrollend.
+    if (this.#pan && this.#pan.kind !== PanKind.Native) return
     if (this.#target === null) return this.#settle()
     // An old scrollend can overtake a new keyboard scroll. Let the new target finish.
     if (this.#output) return this.#defer()
@@ -167,12 +191,12 @@ export class ColumnScroll {
     this.#actions.layoutApplied()
   }
 
-  #defer(keepFocus = false): void {
+  #defer(): void {
     if (this.#timer !== null) this.#clock.clearTimer(this.#timer)
-    this.#timer = this.#clock.setTimer(() => this.#settle(keepFocus), QUIET_MS)
+    this.#timer = this.#clock.setTimer(() => this.#settle(), QUIET_MS)
   }
 
-  #settle(keepFocus = false): void {
+  #settle(): void {
     const pan = this.#pan
     const pending = this.#cancel()
     const output = this.#output
@@ -184,9 +208,9 @@ export class ColumnScroll {
       if (pending) this.go(target, true)
       return
     }
-    const left = pan?.intended ?? this.#layer.scrollLeft
-    const advance = pan !== null && Math.abs(left - target) >= STROKE_PX
-    if (!keepFocus && this.#target === null) {
+    if (pan && pan.kind !== PanKind.AwaitingPan) {
+      const left = pan.kind === PanKind.Wheel ? pan.intended : this.#layer.scrollLeft
+      const advance = pan.kind === PanKind.Wheel && Math.abs(left - target) >= STROKE_PX
       const id = columnAtScroll(output, frame.windows, left, advance)
       if (id !== output.activeId && this.#actions.focus(id)) return
     }

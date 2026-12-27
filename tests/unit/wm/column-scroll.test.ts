@@ -27,6 +27,18 @@ const output = (h: ViewHarness) => h.engine.frame.get().outputs.get(MAIN_OUTPUT)
 const layer = (h: ViewHarness) => h.root.children[0]!
 const client = (h: ViewHarness) => h.frameOf(h.engine.focusedId!).querySelector('canvas')!
 const settle = (h: ViewHarness) => h.doc.defaultView.runTimers()
+const launcher: WmCommand = {
+  kind: Cmd.OpenLayer,
+  layer: {
+    id: 'search',
+    kind: LayerKind.Launcher,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: true,
+    dismissOnEscape: true,
+    dismissOnOutside: true,
+  },
+}
 
 function run(h: ViewHarness, ...commands: WmCommand[]) {
   h.engine.run(commands)
@@ -188,6 +200,13 @@ test.each([false, true])(
     const touch = { pointerType: 'touch', clientX: 600, clientY: 120 }
     app.dispatchEvent(new FakeEvent('pointerdown', { ...touch, buttons: 1 }))
     app.dispatchEvent(new FakeEvent('pointercancel', touch))
+    // An end from the interrupted slide can arrive before the browser's first pan.
+    end(h)
+    expect(h.engine.focusedId).toBe('b')
+    // A queued scroll notification at the grip is not new horizontal motion either.
+    scroll(h, 150)
+    end(h)
+    expect(h.engine.focusedId).toBe('b')
     if (sideways) scroll(h, 900)
     settle(h)
     if (sideways) {
@@ -273,21 +292,29 @@ test('new keyboard focus wins over an unfinished wheel burst and its late scroll
   expect(h.log.focusChanged).toEqual(['b'])
 })
 
+test.each(['launcher', 'Escape', 'blur'])('a native pan yields to %s before scrollend', (stop) => {
+  const h = open()
+  Object.assign(layer(h), { onscrollend: null })
+  scroll(h, 900)
+  expect(settle(h)).toBe(0)
+  expect(layer(h).scrollLeft).toBe(900)
+  if (stop === 'launcher') run(h, launcher)
+  if (stop === 'blur') h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+  if (stop === 'Escape') {
+    const event = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+    h.doc.body.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  }
+  end(h)
+  if (stop === 'launcher') run(h, { kind: Cmd.LayerEscape })
+  expectColumn(h, 'a')
+  expect(settle(h)).toBe(0)
+})
+
 test('a pending pan cannot steal focus under a layer or revive a removed window', () => {
   const h = open()
   wheel(client(h), { deltaX: 900 })
-  run(h, {
-    kind: Cmd.OpenLayer,
-    layer: {
-      id: 'search',
-      kind: LayerKind.Launcher,
-      parentId: null,
-      connectionGen: null,
-      holdsFocus: true,
-      dismissOnEscape: true,
-      dismissOnOutside: true,
-    },
-  })
+  run(h, launcher)
   expect(h.engine.focusedId).toBeNull()
   expect(settle(h)).toBe(0)
   expect(layer(h).scrollLeft).toBe(0)
