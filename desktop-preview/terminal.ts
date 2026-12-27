@@ -152,6 +152,8 @@ export function mountTerminal(
     delete mount.dataset.terminalInput
     refresh = presentExamples(terminal, props, icon, () => info, report)
     if (mount.ownerDocument.activeElement === mount) terminal.focus()
+    // A menu opened during startup can still hold the temporary focus target.
+    mount.removeAttribute('tabindex')
   }
 
   void open().catch(report)

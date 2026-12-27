@@ -66,6 +66,27 @@ async function checkFirstPaint({ page }: { page: Page }) {
 
 test('desktop paints before scripts and styles', checkFirstPaint)
 
+test('Escape returns to the terminal that finished opening behind a context menu', async ({
+  page,
+}) => {
+  const emulator = await hold(page, '**/ghostty-vt-*.wasm')
+  const menu = page.getByRole('menu', { name: 'Desktop' })
+  try {
+    await page.goto('/', { waitUntil: 'commit' })
+    await emulator.requested
+    await expect(page.locator('.fixture-terminal')).toBeFocused()
+    await page.mouse.click(10, 150, { button: 'right' })
+    await expect(menu.getByRole('menuitem', { name: 'New terminal' })).toBeFocused()
+  } finally {
+    emulator.release()
+  }
+  await expect(terminal(page)).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'New terminal' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(terminal(page)).toBeFocused()
+})
+
 test('the menu, command bar and lock follow the desktop color scheme', async ({ page }) => {
   await page.goto('/')
   await expect(terminal(page)).toBeVisible()
