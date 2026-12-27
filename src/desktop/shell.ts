@@ -164,7 +164,6 @@ export class Desktop {
     const overview = this.wm.isOpen(OVERVIEW_LAYER.id)
     const overCards = overview && name === Panel.Commands
     if (overview && !overCards) this.wm.toggleOverview()
-    if (name === Panel.Commands) this.#search()
     const lock = name === Panel.Lock
     this.#context = context
     if (context || overCards) this.#returnTo = this.#focusOrigin() ?? original
@@ -181,11 +180,9 @@ export class Desktop {
     }
     // All documents share layer IDs. Only the document displaying this panel owns its input.
     this.#registration = new AbortController()
-    this.wm.views.registerLayerElement(
-      name,
-      this.#layer,
-      AbortSignal.any([this.signal, this.#registration.signal]),
-    )
+    const lifetime = AbortSignal.any([this.signal, this.#registration.signal])
+    this.wm.views.registerLayerElement(name, this.#layer, lifetime)
+    if (name === Panel.Commands) this.#search(lifetime)
     this.wm.openLayer(this.#owned)
     this.wm.engine.frame.flush()
     if (this.signal.aborted) return
@@ -216,12 +213,20 @@ export class Desktop {
       node.inert = true
     }
   }
-  #search() {
+  #search(lifetime: AbortSignal) {
     const { engine } = this.wm
     const id = engine.focusedId
     const target = id && engine.get(id)?.output === this.spaces.outputId ? id : null
+    const { presentation } = this.spaces.current()
     const commands = menuItems(this, target)
     this.#items[1](commands)
+    // A resize can change the available commands while the launcher holds focus.
+    engine.frame.subscribe((frame) => {
+      if (frame.outputs.get(this.spaces.outputId)?.presentation === presentation) return
+      engine.afterRun(() => {
+        if (!lifetime.aborted) this.dismiss()
+      })
+    }, lifetime)
     if (!this.spaces.primary) return
     // Home can finish opening after the launcher already took focus.
     this.#stopSearch = createRoot((dispose) => {
@@ -272,7 +277,7 @@ export class Desktop {
     this.#restore(restoreFocus)
   }
   pickCommand(item: Command) {
-    if (this.#owned?.id !== Panel.Commands) return
+    if (this.#owned?.id !== Panel.Commands || !this.commands().includes(item)) return
     this.dismiss()
     if (this.signal.aborted || this.activePanel()) return
     if (item.group !== CommandGroup.Cards && this.wm.isOpen(OVERVIEW_LAYER.id))

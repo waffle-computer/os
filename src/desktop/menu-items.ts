@@ -12,13 +12,13 @@ import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
-import { ARRANGE_ENTRIES, CardLook, WmShortcut } from '../wm'
+import { ARRANGE_ENTRIES, CardLook, Presentation, WmShortcut } from '../wm'
 import type { FilesModel } from './files/model'
 import { type FileEntry, Kind } from '../session/home/files'
 
-function workspaces(d: Desktop, target: WindowTarget | undefined) {
+function workspaces(d: Desktop, target: WindowTarget | undefined, current: () => boolean) {
   const { spaces } = d
-  const { activeWorkspaceId, workspaces } = spaces.current()
+  const { activeWorkspaceId, workspaces, presentation } = spaces.current()
   const options: CommandItem[] = [
     {
       title: 'New workspace',
@@ -26,7 +26,13 @@ function workspaces(d: Desktop, target: WindowTarget | undefined) {
       run: () => spaces.add(),
     },
   ]
-  if (spaces.phone()) options.push({ title: 'All workspaces', run: () => d.show(Panel.Workspaces) })
+  if (presentation === Presentation.Single)
+    options.push({
+      title: 'All workspaces',
+      run: () => {
+        if (current()) d.show(Panel.Workspaces)
+      },
+    })
   for (const [i, s] of workspaces.entries()) {
     const name = desktopNumber(i)
     options.push({
@@ -59,12 +65,18 @@ export function themeItems(d: Desktop): CommandItem[] {
 export function menuItems(d: Desktop, target: string | null): readonly Command[] {
   const { wm, spaces, clients } = d
   const output = spaces.current()
+  const phone = output.presentation === Presentation.Single
+  // A new WM frame may already exist before the presenter has dismissed the old list.
+  const current = () =>
+    !d.signal.aborted &&
+    !wm.isOpen(Panel.Lock) &&
+    spaces.current().presentation === output.presentation
   const windows = wm.engine.frame.get().windows
   const selected = target === null ? undefined : spaces.capture(target)
   const list = commandList({
     target,
     execute: (id, windowId) => {
-      if (d.signal.aborted || (windowId !== null && !selected?.current())) return
+      if (!current() || (windowId !== null && !selected?.current())) return
       wm.views.executeCommand(d.doc, id, windowId)
     },
     lock: spaces.primary ? () => d.show(Panel.Lock) : undefined,
@@ -81,7 +93,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       run: () => clients.openSettings(page),
       keywords: page === SettingsPage.Appearance ? 'wallpaper opacity blur' : '',
     })),
-    cards: spaces.phone()
+    cards: phone
       ? Object.values(CardLook).map((look) => ({
           title: CARD_LOOK_LABELS[look],
           keywords: 'phone cards app overview',
@@ -92,9 +104,11 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
     layouts: layouts.map((layout) => ({
       title: layoutTitles[layout],
       hint: output.layout === layout ? 'Current' : '',
-      run: () => wm.setLayout(layout, output.id),
+      run: () => {
+        if (current()) wm.setLayout(layout, output.id)
+      },
     })),
-    workspaces: workspaces(d, selected),
+    workspaces: workspaces(d, selected, current),
     programs: d.services.programs?.().map(({ name, path, aliases, copyPath }) => ({
       title: name,
       hint: path,
