@@ -181,6 +181,8 @@ describe('public WM entries', () => {
     ['tests/consumers/solid.ts', "void import('solid-js/web')", false],
     ['tests/consumers/probe.ts', "void import('@solidjs/web')", false],
     ['src/ui/desktop.ts', "import type { Accessor } from 'solid-js'", false],
+    ['src/desktop/test.tsx', "import { createSignal } from 'solid-js'", true],
+    ['desktop-preview/main.tsx', "import { render } from '@solidjs/web'", true],
     ['src/main.ts', "void import('@solidjs/web')", false],
     ['src/ui/probe.ts', "export * from '@solidjs/web/storage'", false],
     ['tests/e2e/probe.ts', "import '../../src/ui/controller.ts?raw'", false],
@@ -201,7 +203,7 @@ describe('public WM entries', () => {
 
   test('only the desktop and workspace drivers import built page chunks by URL', () => {
     const rejected: string[] = []
-    const sources = new Bun.Glob('{src,tests}/**/*.ts')
+    const sources = new Bun.Glob('{src,tests,desktop-preview}/**/*.{ts,tsx}')
     for (const file of sources.scanSync(REPO)) {
       const text = readFileSync(join(REPO, file), 'utf8')
       for (const spec of violations(file, text)) rejected.push(`${file}: ${spec}`)

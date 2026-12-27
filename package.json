@@ -12,22 +12,32 @@
     "typecheck": "standards tsc",
     "check": "standards doctor && standards structure && standards source && standards suppressions && standards dupes && bun scripts/verify-programs.ts",
     "test": "bun test",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "desktop:build": "vite build --config desktop.config.ts",
+    "desktop:dev": "vite --config desktop.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@kobalte/core": "2.1.1",
+    "@lucide/solid": "1.96.0",
     "@shaulavo/hotkeys": "0.1.1",
     "@waffle-os/runtime": "0.0.211",
-    "ghostty-webgpu": "0.3.49"
+    "fuzzysort": "4.1.0",
+    "ghostty-webgpu": "0.3.49",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
+    "@fontsource-variable/geist": "6.0.1",
     "@playwright/test": "1.66.1",
     "@shaulavo/standards": "0.2.20",
+    "@solidjs/vite-plugin": "3.0.1",
     "@solidjs/web": "2.0.5",
+    "@tailwindcss/vite": "4.3.5",
     "@types/bun": "1.4.4",
     "get-port": "7.1.0",
     "oxc-parser": "0.161.0",
     "solid-js": "2.0.5",
+    "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
     "vite": "8.4.2",
     "wabt": "1.0.39"

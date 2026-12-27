@@ -1,7 +1,9 @@
 {
   "extends": "@shaulavo/standards/config/tsconfig/dom.json",
   "compilerOptions": {
-    "types": ["bun", "vite/client"]
+    "types": ["bun", "vite/client"],
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web"
   },
-  "include": ["src", "scripts", "tests", "*.config.ts"]
+  "include": ["src", "scripts", "tests", "*.config.ts", "desktop-preview"]
 }
