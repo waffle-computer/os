@@ -35,10 +35,12 @@ export function findEntryChunk(
   bundle: Rolldown.OutputBundle,
   source: string,
 ): Rolldown.OutputChunk {
-  const root = Object.values(bundle).find(
-    (item): item is Rolldown.OutputChunk =>
-      item.type === 'chunk' && Boolean(item.facadeModuleId?.endsWith(source)),
-  )
+  // The runtime re-exports its machine from several lazy entries. Rolldown can put
+  // that module in a shared chunk without giving it a facade of its own.
+  const chunks = Object.values(bundle).filter((item) => item.type === 'chunk')
+  const root =
+    chunks.find((chunk) => chunk.facadeModuleId?.endsWith(source)) ??
+    chunks.find((chunk) => chunk.moduleIds.some((id) => id.endsWith(source)))
   if (!root) throw new Error(`No lazy entry for ${source}`)
   return root
 }
