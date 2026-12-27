@@ -141,7 +141,7 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
         aria-description={hint()}
         class='task'
         data-app={props.task.app}
-        onContextMenu={(e) => openContext(props.desktop, e, props.task)}
+        onContextMenu={(event: MouseEvent) => openContext(props.desktop, event, props.task)}
         data-running={props.task.windows.length ? 'true' : undefined}
         aria-current={active() ? 'true' : undefined}
         onClick={activate}
