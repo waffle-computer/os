@@ -1,3 +1,4 @@
+import type { ProgramState } from './catalog'
 import type { Confirmation } from './ownership'
 import type { HostConfirmationPort } from './session-contract'
 import type { storageInfo } from './storage'
@@ -41,7 +42,7 @@ export interface ProgramEntry {
   readonly package: string
   readonly path: string
   readonly aliases: readonly string[]
-  readonly state: { readonly kind: string }
+  readonly state: { readonly kind: ProgramState }
 }
 
 export type CheckpointResult =

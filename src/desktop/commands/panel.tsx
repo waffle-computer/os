@@ -25,6 +25,7 @@ export interface CommandPanelProps {
 }
 
 const OUTSIDE_TAB_ORDER = -1
+const COPY_PATH = 'Copy executable path'
 
 /** Mount once per opening inside the shell's launcher layer. */
 export function CommandPanel(props: CommandPanelProps) {
@@ -125,6 +126,7 @@ export function CommandPanel(props: CommandPanelProps) {
         >
           {(item, index) => {
             const Icon = commandIcon(item)
+            const copy = item.group === CommandGroup.Programs
             const size = !item.command && item.group === CommandGroup.Apps ? 25 : 18
             const hint = item.command ? props.keys.label(item.command) : item.hint
             return (
@@ -136,7 +138,7 @@ export function CommandPanel(props: CommandPanelProps) {
                   type='button'
                   id={optionId(index())}
                   role='option'
-                  aria-label={item.title}
+                  aria-label={copy ? COPY_PATH + ' for ' + item.title : item.title}
                   aria-description={hint ?? item.group}
                   aria-selected={active() === index() ? 'true' : 'false'}
                   tabindex={OUTSIDE_TAB_ORDER}
@@ -154,10 +156,10 @@ export function CommandPanel(props: CommandPanelProps) {
                     )}
                   </span>
                   <span class='command-name' dir='auto'>
-                    {item.title}
+                    {copy ? item.title + ' · ' + hint : item.title}
                   </span>
                   <span class='command-hint' dir='auto'>
-                    {hint ?? (query() && item.group)}
+                    {copy ? COPY_PATH : (hint ?? (query() && item.group))}
                   </span>
                 </button>
               </div>
@@ -174,7 +176,7 @@ export function CommandPanel(props: CommandPanelProps) {
         <span>Navigate</span>
         <kbd>↑</kbd>
         <kbd>↓</kbd>
-        <span>Open</span>
+        <span>{items()[active()]?.group === CommandGroup.Programs ? 'Copy' : 'Open'}</span>
         <kbd>↵</kbd>
       </div>
     </section>

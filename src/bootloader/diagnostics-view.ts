@@ -14,6 +14,7 @@ import {
   type ProbeStatusValue,
 } from './contract'
 import { formatDiagnosticsReport } from './diagnostics'
+import { resolveClipboard } from '../clipboard'
 import {
   AlertTone,
   BadgeTone,
@@ -108,12 +109,6 @@ function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElemen
     children: table,
   })
   return card.root
-}
-
-function resolveClipboard(override: ClipboardLike | null | undefined): ClipboardLike | null {
-  if (override !== undefined) return override
-  const candidate = globalThis.navigator?.clipboard
-  return typeof candidate?.writeText === 'function' ? candidate : null
 }
 
 export interface DiagnosticsViewOptions {
@@ -255,7 +250,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
     if (!latestReport || viewController.signal.aborted) return
     const report = latestReport
     const target = resolveClipboard(clipboard)
-    if (!target || typeof target.writeText !== 'function') {
+    if (!target) {
       setStatus(COPY_BLOCKED_TEXT, AlertTone.Error)
       return
     }

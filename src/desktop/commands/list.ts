@@ -16,6 +16,7 @@ export const CommandIcon = {
   Editor: 'editor',
   Folder: 'folder',
   File: 'file',
+  Copy: 'copy',
   App: 'app',
   Window: 'window',
   Workspace: 'workspace',
@@ -42,12 +43,14 @@ export const CommandGroup = {
   Layout: 'Layout',
   Cards: CARD_LOOKS_TITLE,
   Files: 'Files',
+  Programs: 'Programs',
 } as const
 type GroupName = (typeof CommandGroup)[keyof typeof CommandGroup]
 
 export interface CommandItem {
   readonly title: string
   readonly keywords?: string
+  readonly aliases?: readonly string[]
   readonly icon?: CommandIconValue
   /** A trusted thumbnail URL from the desktop's asset catalogue. */
   readonly image?: string
@@ -68,6 +71,7 @@ export interface CommandProviders {
   lock(): void
   readonly apps?: readonly CommandItem[]
   readonly files?: readonly CommandItem[]
+  readonly programs?: readonly CommandItem[]
   readonly settings?: readonly CommandItem[]
   readonly layouts?: readonly CommandItem[]
   readonly cards?: readonly CommandItem[]
@@ -135,23 +139,43 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   if (providers.cards) add(CommandGroup.Cards, CommandIcon.Overview, providers.cards)
   else add(CommandGroup.Layout, CommandIcon.Layout, providers.layouts)
   add(CommandGroup.Files, CommandIcon.File, providers.files)
+  add(CommandGroup.Programs, CommandIcon.Copy, providers.programs)
   return list
 }
 
 const METADATA_WEIGHT = 0.8
 const ALL_MATCHES = 0
+const NO_MATCH = 0
+const NAME_KEY = 1
+
+function groupOrNames(item: Command) {
+  if (item.group !== CommandGroup.Programs) return item.group
+  return item.aliases?.map((path) => path.slice(path.lastIndexOf('/') + 1)).join(' ')
+}
 
 /** Search all providers together, keeping title hits ahead of equally strong metadata hits. */
 export function commandSearch(items: readonly Command[]) {
-  const index = fuzzysort.snapshot(items, { keys: ['title', 'group', 'keywords', 'hint'] })
+  const defaults = items.some((item) => item.group === CommandGroup.Programs)
+    ? items.filter((item) => item.group !== CommandGroup.Programs)
+    : items
+  const index = fuzzysort.snapshot(items, {
+    keys: ['title', groupOrNames, (item) => item.aliases?.join(' ') ?? item.keywords, 'hint'],
+  })
   return (text: string): readonly Command[] => {
     const query = text.trim()
-    if (!query) return items
+    if (!query) return defaults
+    const path = query.includes('/')
     return fuzzysort
       .go(query, index, {
         limit: ALL_MATCHES,
         threshold: 0,
-        scoreFn: (match) => (match[0]?.score ? match.score : match.score * METADATA_WEIGHT),
+        scoreFn: (match) => {
+          if (match[0]?.score) return match.score
+          // Shared directories such as /usr/bin would otherwise match nearly every program.
+          if (!path && match.obj.group === CommandGroup.Programs && !match[NAME_KEY]?.score)
+            return NO_MATCH
+          return match.score * METADATA_WEIGHT
+        },
       })
       .map((match) => match.obj)
   }

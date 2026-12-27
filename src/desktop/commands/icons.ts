@@ -45,6 +45,7 @@ const icons: Record<CommandIconValue, LucideIcon> = {
   [CommandIcon.Settings]: Settings,
   [CommandIcon.Preference]: Settings2,
   [CommandIcon.File]: FileText,
+  [CommandIcon.Copy]: Copy,
   [CommandIcon.Folder]: FolderOpen,
   [CommandIcon.Window]: AppWindow,
   [CommandIcon.Workspace]: Monitor,

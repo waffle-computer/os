@@ -1,6 +1,9 @@
 import { FailedLoad, type ObserveLoad } from '../session/load'
 import { describe, type ResetOutcome, type State } from '../session/state'
+import type { ClipboardLike } from '../clipboard'
 import type { ShellModeValue } from '../wm/core'
+
+export type { ClipboardLike }
 
 export const BOOT_QUERY_PARAM = 'boot'
 export const BOOT_MENU_VALUE = 'menu'
@@ -136,10 +139,6 @@ export interface DiagnosticSection {
 export interface DiagnosticsReport {
   readonly timestamp: string
   readonly sections: readonly DiagnosticSection[]
-}
-
-export interface ClipboardLike {
-  writeText(text: string): Promise<void>
 }
 
 export interface BootMenuOptions {

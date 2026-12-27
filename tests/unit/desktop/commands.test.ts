@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   commandList,
   commandSearch,
+  CommandGroup,
   CommandIcon,
   type CommandItem,
 } from '../../../src/desktop/commands/list'
@@ -99,4 +100,41 @@ test('search ranks exact titles above group hits, and searches aliases, paths an
   const matches = search('arrange').map((item) => item.command)
   for (const entry of ARRANGE_ENTRIES) expect(matches).toContain(entry.id)
   expect(search('')).toBe(items)
+})
+
+test('an executable and its aliases share one search result and leave default actions alone', () => {
+  const providers = {
+    ...base,
+    files: [{ title: 'notes', hint: '~/notes', run() {} }],
+    programs: [
+      {
+        title: 'python',
+        hint: '/usr/local/bin/python',
+        aliases: ['/bin/python3', '/usr/bin/python3'],
+        run() {},
+      },
+      { title: 'dash', hint: '/usr/bin/dash', aliases: ['/bin/dash', '/bin/sh'], run() {} },
+    ],
+  }
+  const commands = commandList(providers)
+  const search = commandSearch(commands)
+  const programs = (query: string) =>
+    search(query).filter((item) => item.group === CommandGroup.Programs)
+  expect(search('  ')).toEqual(commands.filter((item) => item.group !== CommandGroup.Programs))
+  const [python] = programs('python')
+  expect(python).toMatchObject({ hint: '/usr/local/bin/python', icon: CommandIcon.Copy })
+  for (const term of [
+    'python',
+    'PYTHON3',
+    '/usr/local/bin/python',
+    '/bin/python3',
+    '/usr/bin/python3',
+  ]) {
+    expect(programs(term)).toEqual([python!])
+  }
+  expect(programs('sh').map((item) => item.title)).toEqual(['dash'])
+  expect(programs('usr')).toEqual([])
+  expect(programs('rm')).toEqual([])
+  expect(programs('python3; echo injected')).toEqual([])
+  expect(programs('')).toEqual([])
 })

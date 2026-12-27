@@ -2,6 +2,7 @@ import type { PendingFile, RuntimeFilesystem } from '@waffle-os/runtime'
 import {
   BASE,
   member,
+  ProgramState,
   PYTHON,
   type Image,
   type Manifest,
@@ -17,7 +18,6 @@ import { describe } from './storage'
 
 const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
 const FIRST = PRIORITY.concat(PYTHON)
-const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } as const
 const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
@@ -69,10 +69,10 @@ export class Provisioner {
     return !this.pending.has(unit)
   }
   private state(unit: Unit) {
-    if (this.installed(unit)) return { kind: State.Installed }
+    if (this.installed(unit)) return { kind: ProgramState.Installed }
     const failure = this.pending.get(unit)?.failure
-    if (!failure) return { kind: State.Pending }
-    return { kind: State.Failed, reason: describe(failure.error) }
+    if (!failure) return { kind: ProgramState.Pending }
+    return { kind: ProgramState.Failed, reason: describe(failure.error) }
   }
   list() {
     return this.image.units.map((unit) => ({

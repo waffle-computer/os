@@ -264,3 +264,46 @@ test('Files and command search read the same guest home across a save and reload
   await expect(page.locator('.desktop-strip, .desktop-layer, .wos-win')).toHaveCount(0)
   await expect(page.locator('#console')).toBeVisible()
 })
+
+test('a program name, path and alias offer one explicit copy action without sending terminal input', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const writes: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        async writeText(text: string) {
+          writes.push(text)
+        },
+        async readText() {
+          return writes.join('\n')
+        },
+      },
+    })
+  })
+  const desktop = await boot(page)
+  const owner = await current(page)
+  const program = await owner.evaluate((session) =>
+    session.listPrograms().find((entry) => entry.aliases.includes('/bin/sh')),
+  )
+  expect(program?.state.kind).toBe('installed')
+  const { name, path } = program!
+  const before = await screen(page)
+  await task(page, 'Command bar').click()
+  const search = page.getByRole('combobox', { name: 'Search commands' })
+  await expect(page.getByRole('option', { name: /^Copy executable path/ })).toHaveCount(0)
+  const copy = page.getByRole('option', { name: 'Copy executable path for ' + name, exact: true })
+  for (const term of [name, path, '/bin/sh']) {
+    await search.fill(term)
+    await expect(copy).toHaveCount(1)
+    await expect(copy).toContainText(path)
+    await expect(copy).toContainText('Copy executable path')
+  }
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+  expect(await clipboard()).toBe('')
+  await copy.click()
+  await expect.poll(clipboard).toBe(path)
+  await expect(search).toBeHidden()
+  expect(await screen(page)).toBe(before)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
+})

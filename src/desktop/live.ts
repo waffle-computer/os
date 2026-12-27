@@ -12,12 +12,14 @@ import {
   type ShellUiContext,
 } from '../ui/shell/ui'
 import type { ShellAvailability } from '../ui/shell/parts'
+import { resolveClipboard } from '../clipboard'
 import { MAIN_OUTPUT, OVERVIEW_LAYER, WindowKind, type LayerEntry, type WmFrame } from '../wm'
 import { Panel, type DesktopHost } from './contracts'
 import { cardPicker } from './card-picker'
 import { FilesModel } from './files/model'
 import { onRelease } from './lifetime'
 import { Settings } from './preferences'
+import { programSearch } from './programs'
 import type { Desktop } from './shell'
 import type { mountControls } from './mount'
 
@@ -170,6 +172,13 @@ export class LiveDesktop implements ShellUi {
       settings,
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
+      programs:
+        session &&
+        programSearch(
+          session,
+          resolveClipboard(ctx.main.ownerDocument.defaultView?.navigator?.clipboard ?? null),
+          () => Boolean(local() && ctx.active() && this.#controls?.activePanel() !== Panel.Lock),
+        ),
       canOpenTerminal,
       newTerminal: () => {
         if (canOpenTerminal()) this.newTerminal()

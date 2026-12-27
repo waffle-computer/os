@@ -9,6 +9,12 @@ export const PAYLOAD_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 export const PAYLOAD_KEY_PATTERN = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/
 export const BASE = 'base'
 export const SBIN = 'sbin'
+export const ProgramState = {
+  Installed: 'installed',
+  Pending: 'pending',
+  Failed: 'failed',
+} as const
+export type ProgramState = (typeof ProgramState)[keyof typeof ProgramState]
 export const BootFamily = {
   Init: 'init',
   Hostctl: 'hostctl',

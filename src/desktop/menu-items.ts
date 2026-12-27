@@ -95,6 +95,17 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       run: () => wm.setLayout(layout),
     })),
     workspaces: workspaces(d, selected),
+    programs: d.services.programs?.().map(({ name, path, aliases, copyPath }) => ({
+      title: name,
+      hint: path,
+      aliases,
+      run: () =>
+        d.perform(
+          copyPath().then((copied) => {
+            if (copied) d.notice('Copied ' + path)
+          }),
+        ),
+    })),
     windows: Array.from(output.liveWindowIds, (id) => {
       const w = windows.get(id)!
       const window = spaces.capture(id)

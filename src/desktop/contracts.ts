@@ -4,6 +4,7 @@ import { WindowKind, type LayoutModeValue, type WindowView } from '../wm'
 import type { CardPicker } from './card-picker'
 import type { FilesModel } from './files'
 import type { Settings, Preferences } from './preferences'
+import type { InstalledProgram } from './programs'
 
 export const App = {
   Terminal: 'Terminal',
@@ -48,6 +49,7 @@ export interface DesktopHost {
   readonly cards: CardPicker
   readonly settings: Settings
   files(): FilesModel | undefined
+  programs?(): readonly InstalledProgram[]
   canOpenTerminal(): boolean
   newTerminal(): void
   openEditor?(): void
