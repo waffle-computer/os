@@ -1,12 +1,15 @@
-import { createMemo, For, Show } from 'solid-js'
+import { createEffect, createMemo, For, Show } from 'solid-js'
+import { Tooltip } from '@kobalte/core/tooltip'
+import type { JSX } from '@solidjs/web'
 import { PanelsTopLeft, Layers, ClipboardCopy, Shrink } from '@lucide/solid'
 import { WmShortcut } from '../wm'
-import { App, matchesApp, Panel, pinned, type AppName } from './contracts'
+import { Panel } from './contracts'
 import { desktopNumber } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
-import { appIcons } from './icons'
+import { taskIcon } from './icons'
+import { activateTask, taskHint, taskKey, tasks, type Task } from './tasks'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
@@ -83,60 +86,88 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
   )
 }
 
-function Task({ desktop: d, app }: { desktop: Desktop; app: AppName }) {
-  const frame = () => d.spaces.frame()
-  const running = createMemo(() =>
-    Array.from(d.spaces.output().liveWindowIds, (id) => frame().windows.get(id)!).filter((w) =>
-      matchesApp(w, app),
-    ),
-  )
-  const active = () => running().some((w) => w.id === frame().focusedId)
+function TaskTip(props: {
+  desktop: Desktop
+  label: string
+  hint?: string
+  shortcut?: string
+  children: JSX.Element
+}) {
   return (
-    <button
-      aria-label={app}
-      class='task'
-      data-app={app}
-      onContextMenu={(e) => openContext(d, e, app)}
-      data-running={running().length > 0 ? 'true' : undefined}
-      aria-current={active() ? 'true' : undefined}
-      onClick={(e) => d.clients.task(app, e.shiftKey && app === App.Terminal)}
-    >
-      <img src={appIcons[app]} alt='' draggable={false} />
-      <span role='tooltip' class='app-tip'>
-        {app}
-        <Show when={running().length > 1}>
-          <small>{running().length} windows</small>
-        </Show>
-      </span>
-    </button>
+    <Tooltip placement='top' gutter={10} openDelay={280} closeDelay={90} skipDelayDuration={350}>
+      {props.children}
+      <Tooltip.Portal mount={props.desktop.stage.parentElement!}>
+        <Tooltip.Content class='app-tip'>
+          <bdi>{props.label}</bdi>
+          <Show when={props.hint}>
+            <small>{props.hint}</small>
+          </Show>
+          <Show when={props.shortcut}>
+            <kbd>{props.shortcut}</kbd>
+          </Show>
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip>
+  )
+}
+
+function TaskButton(props: { desktop: Desktop; task: Task }) {
+  const d = props.desktop
+  const hint = createMemo(() => taskHint(d.spaces, props.task))
+  const active = createMemo(() => props.task.windows.some(({ view }) => view.focused))
+  let button!: HTMLButtonElement
+  createEffect(active, (selected) => {
+    const strip = button.parentElement
+    if (selected && strip && strip.scrollWidth > strip.clientWidth)
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+  return (
+    <TaskTip desktop={d} label={props.task.label} hint={hint()}>
+      <Tooltip.Trigger
+        ref={(node) => {
+          button = node
+        }}
+        aria-label={props.task.label}
+        aria-description={hint()}
+        class='task'
+        data-app={props.task.app}
+        onContextMenu={(e) => openContext(d, e, props.task)}
+        data-running={props.task.windows.length ? 'true' : undefined}
+        aria-current={active() ? 'true' : undefined}
+        onClick={(e) =>
+          activateTask(d.spaces, props.task, (app, extra) => d.clients.open(app, extra), e.shiftKey)
+        }
+      >
+        <img src={taskIcon(props.task.app)} alt='' draggable={false} />
+      </Tooltip.Trigger>
+    </TaskTip>
   )
 }
 
 export function Taskbar({ desktop: d }: { desktop: Desktop }) {
+  const items = createMemo(() => tasks(d.spaces, (app) => d.clients.available(app)))
   return (
     <nav aria-label='Taskbar' class='desktop-strip desktop-bottom app-strip'>
-      <button
-        aria-label='Command bar'
-        aria-keyshortcuts={d.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'}
-        onClick={() => d.show(Panel.Commands)}
-      >
-        <img src={search} alt='' draggable={false} />
-        <span class='app-tip' role='tooltip'>
-          Command bar<kbd>{d.shortcut}</kbd>
-        </span>
-      </button>
+      <TaskTip desktop={d} label='Command bar' shortcut={d.shortcut}>
+        <Tooltip.Trigger
+          aria-label='Command bar'
+          aria-keyshortcuts={d.wm.views.keymap.platform === 'mac' ? 'Meta+P' : 'Alt+Shift+K'}
+          onClick={() => d.show(Panel.Commands)}
+        >
+          <img src={search} alt='' draggable={false} />
+        </Tooltip.Trigger>
+      </TaskTip>
       <div class='tasks'>
-        <For each={pinned.filter((app) => d.clients.available(app))}>
-          {(app) => <Task desktop={d} app={app} />}
+        <For each={items()} keyed={taskKey}>
+          {(task) => <TaskButton desktop={d} task={task()} />}
         </For>
       </div>
       <Show when={d.spaces.phone()}>
-        <button class='bar-end' aria-label='App overview' onClick={() => d.overview()}>
-          <Layers size={21} />
-          <span class='app-tip' role='tooltip'>
-            App overview
-          </span>
-        </button>
+        <TaskTip desktop={d} label='App overview'>
+          <Tooltip.Trigger class='bar-end' aria-label='App overview' onClick={() => d.overview()}>
+            <Layers size={21} />
+          </Tooltip.Trigger>
+        </TaskTip>
       </Show>
     </nav>
   )

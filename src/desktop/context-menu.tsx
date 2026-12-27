@@ -1,13 +1,22 @@
 import { For, Show, onSettled } from 'solid-js'
 import { WindowKind, WmCommandKind } from '../wm'
-import { matchesApp, Panel, pinned, type AppName } from './contracts'
-import { appChoices, desktopChoices, windowChoices, type Choice, type Row } from './context-actions'
-import { appIcons } from './icons'
+import { matchesApp, Panel, pinned } from './contracts'
+import {
+  taskChoices,
+  desktopChoices,
+  windowChoices,
+  type Choice,
+  type Row,
+} from './context-actions'
+import { appIcons, taskIcon } from './icons'
+import type { WindowTarget } from './actions'
+import type { Task } from './tasks'
 import type { Desktop } from './shell'
 
 export interface Context {
   point: { x: number; y: number }
-  app?: AppName
+  icon?: string
+  target?: WindowTarget
   label: string
   choices: readonly Row[]
 }
@@ -29,7 +38,8 @@ function windowContext(d: Desktop, target: Element) {
   const w = id && d.wm.engine.frame.get().windows.get(id)
   if (!w || !w.visible || w.output !== d.spaces.current().id) return
   const mount = d.wm.views.mountOf(w.id)
-  if (!mount || d.wm.views.registered(w.id, mount) !== w.output) return
+  const selected = d.spaces.capture(w.id)
+  if (!mount || !frame?.contains(mount) || !selected.current()) return
   const inClient = mount.contains(target)
   if (!inClient && !target.closest('.wos-win-bar')) return
   if (inClient) {
@@ -40,11 +50,21 @@ function windowContext(d: Desktop, target: Element) {
   // Title bar controls and touch can open a menu without a preceding WM focus command.
   if (d.wm.engine.focusedId !== w.id) d.spaces.run({ kind: WmCommandKind.Focus, id: w.id })
   const app = pinned.find((name) => matchesApp(w, name))
-  return { app, label: app ?? w.label, choices: windowChoices(d, w) }
+  return {
+    icon: app && appIcons[app],
+    label: app ?? w.label,
+    target: selected,
+    choices: windowChoices(d, w),
+  }
 }
 
-function actions(d: Desktop, target: Element, app?: AppName) {
-  if (app) return { app, label: app, choices: appChoices(d, app) }
+function actions(d: Desktop, target: Element, task?: Task) {
+  if (task)
+    return {
+      icon: taskIcon(task.app),
+      label: task.label,
+      choices: taskChoices(d, task),
+    }
   if (target === d.stage || target.closest('.desktop-strip'))
     return { label: 'Desktop', choices: desktopChoices(d) }
   return windowContext(d, target)
@@ -56,7 +76,7 @@ function menuPoint(e: MouseEvent, target: Element) {
   return { x: host.left + host.width / 2, y: host.top }
 }
 
-export function openContext(d: Desktop, e: MouseEvent, app?: AppName) {
+export function openContext(d: Desktop, e: MouseEvent, task?: Task) {
   const target = e.target
   if (
     e.defaultPrevented ||
@@ -67,7 +87,7 @@ export function openContext(d: Desktop, e: MouseEvent, app?: AppName) {
   if (target.closest('input, textarea, select, [contenteditable], a[href]')) return
   const panel = d.activePanel()
   if (panel && panel !== Panel.Context) return
-  const menu = actions(d, target, app)
+  const menu = actions(d, target, task)
   if (!menu) return
   e.preventDefault()
   if (!menu.choices.length) return d.dismiss()
@@ -186,13 +206,11 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
       role='menu'
       aria-label={context.label}
     >
-      <Show when={context.app}>
-        {(app) => (
-          <h3>
-            <img src={appIcons[app()]} alt='' />
-            {app()}
-          </h3>
-        )}
+      <Show when={context.icon}>
+        <h3>
+          <img src={context.icon} alt='' />
+          <bdi>{context.label}</bdi>
+        </h3>
       </Show>
       <For each={context.choices}>{row}</For>
     </section>

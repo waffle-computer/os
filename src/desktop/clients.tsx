@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js'
 import { render, type JSX } from '@solidjs/web'
-import { LayoutConst, WindowKind, WindowStateKey, WmCommandKind as Op } from '../wm'
+import { LayoutConst, WindowKind, WmCommandKind as Op } from '../wm'
 import {
   App,
   matchesApp,
@@ -70,27 +70,6 @@ export class Clients {
   openSettings(page: SettingsPageValue) {
     this.#page[1](page)
     this.open(App.Settings)
-  }
-
-  task(app: AppName, newWindow = false) {
-    const { wm, spaces, signal } = this.#options
-    if (signal.aborted) return
-    const { windows, focusedId } = wm.engine.frame.get()
-    const output = spaces.current()
-    const local = Array.from(output.liveWindowIds, (id) => windows.get(id)!).filter(
-      (w) => w.workspaceId === output.activeWorkspaceId && matchesApp(w, app),
-    )
-    const chosen = local[0]
-    if (!chosen || newWindow) {
-      this.open(app, newWindow)
-      return
-    }
-    if (chosen.id === focusedId && local.length === 1 && !spaces.phone()) {
-      spaces.run({ kind: Op.ToggleState, id: chosen.id, state: WindowStateKey.Minimized })
-      return
-    }
-    const index = local.findIndex((w) => w.id === focusedId)
-    spaces.focus(local[(index + 1) % local.length]!.id)
   }
 
   open(app: AppName, additional = false) {

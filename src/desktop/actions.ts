@@ -1,8 +1,10 @@
 import { createSignal, type Accessor } from 'solid-js'
 import {
+  DismissReason,
   LayoutMode,
   LayoutConst,
   MAIN_OUTPUT,
+  OVERVIEW_LAYER,
   Presentation,
   WmCommandKind as Op,
   type WmFrame,
@@ -24,15 +26,18 @@ export const desktopNumber = (index: number) => 'Desktop ' + (index + 1)
 
 export interface WindowTarget {
   readonly id: string
+  readonly key: symbol
   current(): boolean
 }
 
+type WorkspaceHost = Pick<Windows, 'engine' | 'views' | 'setLayout'>
+
 export class Workspaces {
   readonly frame: Accessor<WmFrame>
-  readonly #wm: Windows
+  readonly #wm: WorkspaceHost
   readonly #signal: AbortSignal
   #serial = 0
-  constructor(wm: Windows, signal: AbortSignal) {
+  constructor(wm: WorkspaceHost, signal: AbortSignal) {
     this.#wm = wm
     this.#signal = signal
     const [frame, set] = createSignal(wm.engine.frame.get())
@@ -43,7 +48,10 @@ export class Workspaces {
     return this.frame().outputs.get(output)!
   }
   current() {
-    return this.#wm.engine.frame.get().outputs.get(output)!
+    return this.currentFrame().outputs.get(output)!
+  }
+  currentFrame() {
+    return this.#wm.engine.frame.get()
   }
   compact() {
     return this.output().viewport.width < LayoutConst.MobileBreakpointPx
@@ -85,23 +93,42 @@ export class Workspaces {
     const next = workspaces[index + delta]
     if (next) this.select(next.id)
   }
-  /** A terminal number can return with a different mount after the command menu opened. */
+  /** Keep a displayed action bound to the original registration through menu dismissal. */
   capture(id: string): WindowTarget {
-    const { views } = this.#wm
+    const { engine, views } = this.#wm
     const mount = views.mountOf(id)
+    const key = views.mountKey(id) ?? Symbol()
     return {
       id,
+      key,
       current: () =>
-        !this.#signal.aborted && mount !== undefined && views.registered(id, mount) === output,
+        !this.#signal.aborted &&
+        engine.canRunImmediately &&
+        mount !== undefined &&
+        views.mountKey(id) === key &&
+        views.registered(id, mount) === output,
     }
   }
-  focus(id: string) {
-    const w = this.#wm.engine.frame.get().windows.get(id)
+  close(target: WindowTarget) {
+    if (target.current()) this.run({ kind: Op.Close, id: target.id })
+  }
+  focus(target: WindowTarget | string) {
+    if (typeof target !== 'string' && !target.current()) return
+    const id = typeof target === 'string' ? target : target.id
+    const { windows, layers } = this.currentFrame()
+    const w = windows.get(id)
     if (w?.output !== output) return
-    this.run(
+    const commands: WmCommand[] = [
       { kind: Op.SelectWorkspace, output, workspaceId: w.workspaceId },
       { kind: Op.Focus, id },
-    )
+    ]
+    if (layers.some((layer) => layer.id === OVERVIEW_LAYER.id))
+      commands.unshift({
+        kind: Op.DismissLayer,
+        id: OVERVIEW_LAYER.id,
+        reason: DismissReason.Owner,
+      })
+    this.run(...commands)
   }
   move(windowId: string, workspaceId: string) {
     this.run({ kind: Op.MoveToWorkspace, windowId, workspaceId })

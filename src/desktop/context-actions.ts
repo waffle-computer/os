@@ -22,7 +22,6 @@ import {
 import {
   ARRANGE_ENTRIES,
   ArrangeAction,
-  WmCommandKind,
   WmShortcut,
   type ArrangeActionValue,
   type CatalogueEntry,
@@ -31,6 +30,7 @@ import {
 import { App, matchesApp, Panel, type AppName } from './contracts'
 import { desktopNumber } from './actions'
 import type { Desktop } from './shell'
+import type { Task } from './tasks'
 
 export interface Choice {
   title: string
@@ -92,26 +92,22 @@ export function desktopChoices(d: Desktop): Choice[] {
   ])
 }
 
-export function appChoices(d: Desktop, app: AppName): Choice[] {
+export function taskChoices(d: Desktop, { app, windows }: Task): Choice[] {
   const output = d.spaces.current()
-  const { windows } = d.wm.engine.frame.get()
-  const matches = Array.from(output.liveWindowIds, (id) => windows.get(id)!).filter((w) =>
-    matchesApp(w, app),
-  )
-  const focus: Choice[] = matches.map((w, index) => ({
-    title: matches.length === 1 ? 'Focus window' : `Focus ${app} ${index + 1}`,
-    hint: desktopNumber(output.workspaces.findIndex((space) => space.id === w.workspaceId)),
+  if (app && !windows.length) return launchChoices(d, app)
+  const focus: Choice[] = windows.map(({ view, target }, index) => ({
+    title: windows.length === 1 ? 'Focus window' : `Focus ${app} ${index + 1}`,
+    hint: desktopNumber(output.workspaces.findIndex((space) => space.id === view.workspaceId)),
     icon: AppWindow,
-    run: () => d.spaces.focus(w.id),
+    run: () => d.spaces.focus(target),
   }))
-  if (!matches.length) return launchChoices(d, app)
   const choices = app === App.Terminal ? focus.concat(launchChoices(d, app, true)) : focus
-  const [only] = matches
-  if (matches.length === 1 && only?.workspaceId === output.activeWorkspaceId)
+  const [only] = windows
+  if (only && windows.length === 1 && (!app || only.view.workspaceId === output.activeWorkspaceId))
     choices.push({
       title: 'Close window',
       icon: X,
-      run: () => d.spaces.run({ kind: WmCommandKind.Close, id: only.id }),
+      run: () => d.spaces.close(only.target),
       separate: choices.length === focus.length,
     })
   return choices

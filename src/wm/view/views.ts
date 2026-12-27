@@ -34,6 +34,7 @@ export const MoveRefusal = { Solved: 'solved', Placed: 'placed' } as const
 export type MoveRefusalValue = (typeof MoveRefusal)[keyof typeof MoveRefusal]
 
 interface Registration {
+  readonly key: symbol
   /** Only the unfocused member of a reserved pair has a control registration. */
   readonly control?: Registration
   readonly mounted?: () => boolean
@@ -156,7 +157,13 @@ export class WmViews {
       throw new Error(`Mount or window already registered: ${id}`)
     }
     this.#mounts.set(id, element)
-    this.#registered.set(element, {})
+    this.#registered.set(element, { key: Symbol() })
+  }
+
+  /** One registration lifetime. A remapped client can reuse both its id and its element. */
+  mountKey(id: string): symbol | undefined {
+    const mount = this.#mounts.get(id)
+    return mount && this.#registered.get(mount)?.key
   }
 
   registered(id: string, mount: HTMLElement): string | undefined {
@@ -235,7 +242,7 @@ export class WmViews {
     const main = this.#views.get(MAIN_OUTPUT)
     const placed = view.prepareMount(before, window, mount)
     if (!placed) return null
-    const registration = { id, mount, control: token, mounted: placed.mounted }
+    const registration = { key: Symbol(), id, mount, control: token, mounted: placed.mounted }
     this.#reserved = registration
     const discard = () => {
       if (this.#reserved !== registration) return

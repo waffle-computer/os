@@ -1,9 +1,13 @@
 import { expect, type Page } from '@playwright/test'
+import { InterfaceName, XdgToplevelRequest } from '../../src/compositor'
 import { LayoutMode, ShellMode } from '../../src/wm'
-import { command, runShellCapture, shellPid } from './console'
+import { encodeWaylandReq } from '../wayland-helpers'
+import { command, installBinary, runShellCapture, shellPid, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, windowFrame } from './desktop'
 import { queueTerminals } from './early'
 import { navigate } from './navigation'
+import { assembleShmGuest } from './wayland-client'
+import { waylandWindow } from './wayland-window'
 import { halted, ready, screen, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold, viewport: { width: 1360, height: 900 } })
@@ -34,6 +38,53 @@ async function boot(page: Page) {
   await expect(task(page, 'Editor')).toHaveCount(0)
   return desktop
 }
+
+test('a Wayland task restores its own window across desktops and closes through the guest', async ({
+  page,
+}) => {
+  await boot(page)
+  const pid = await shellPid(page)
+  const title = 'Terminal'
+  const app = encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.SetAppId, [title])
+  const guest = await assembleShmGuest({ title, steps: [{ requests: [app] }] })
+  await installBinary(page, '/home/user/wl-task', guest)
+  await submit(page, './wl-task')
+  const win = waylandWindow(page, title)
+  await expect(win).toHaveAttribute('data-app-id', title)
+  const button = task(page, 'Wayland · Terminal')
+  const terminal = task(page, 'Terminal')
+  await expect(button).toHaveAttribute('data-running', 'true')
+  await expect(button).toHaveAttribute('aria-current', 'true')
+  await expect(terminal).not.toHaveAttribute('aria-current', 'true')
+  const icon = button.locator('img')
+  await expect(icon).toBeVisible()
+  expect(await icon.getAttribute('src')).not.toBe(await terminal.locator('img').getAttribute('src'))
+  await button.hover()
+  const tooltip = page.getByRole('tooltip')
+  await expect(tooltip).toContainText('Wayland · Terminal')
+  await expect(tooltip).toContainText('Desktop 1')
+  await button.click()
+  await expect(win).toBeHidden()
+  await expect(terminal).toHaveAttribute('aria-current', 'true')
+  await page.getByRole('button', { name: 'Desktop 2', exact: true }).click()
+  await expect(button).toHaveAttribute('data-running', 'true')
+  await button.click()
+  await expect(win).toBeVisible()
+  await expect(button).toHaveAttribute('aria-current', 'true')
+  await expect(page.getByRole('button', { name: 'Desktop 1', exact: true })).toHaveAttribute(
+    'aria-current',
+    'true',
+  )
+  await terminal.click()
+  await expect(terminal).toHaveAttribute('aria-current', 'true')
+  await button.click({ button: 'right' })
+  const menu = page.getByRole('menu', { name: 'Wayland · Terminal' })
+  await expect(menu.getByRole('menuitem')).toHaveCount(2)
+  await menu.getByRole('menuitem', { name: 'Close window' }).click()
+  await expect(win).toHaveCount(0)
+  await expect(button).toHaveCount(0)
+  expect(await shellPid(page)).toBe(pid)
+})
 
 test('a new terminal is blank until the guest supplies bytes and lock preserves the shell', async ({
   page,

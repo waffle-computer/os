@@ -90,9 +90,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       const window = spaces.capture(id)
       return {
         title: 'Focus ' + w.label,
-        run: () => {
-          if (window.current()) spaces.focus(id)
-        },
+        run: () => spaces.focus(window),
         hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
       }
     }),

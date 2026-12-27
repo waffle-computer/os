@@ -138,7 +138,7 @@ class Strip {
 export class Desktop {
   readonly #engine: WmEngine
   readonly #clock: ManualClock
-  readonly #views: WmViews
+  readonly views: WmViews
   #output: WmOutput
   readonly firstPresentation = new AbortController()
   readonly #stage: FakeElement
@@ -158,7 +158,7 @@ export class Desktop {
     const doc = stage.ownerDocument
     this.#newElement = () => doc.createElement('div')
     doc.defaultView.prefersReducedMotion = false
-    this.#views = new WmViews({
+    this.views = new WmViews({
       engine,
       clock,
       client: () => null,
@@ -181,7 +181,7 @@ export class Desktop {
 
   #attach(): WmOutput {
     const stage = this.#stage as unknown as HTMLElement
-    const output = this.#views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
+    const output = this.views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
     this.#layer.getBoundingClientRect = () => ({ left: 0, top: this.stageTop, width: 0, height: 0 })
     return output
   }
@@ -208,13 +208,13 @@ export class Desktop {
   }
 
   registerMount(id: string, element: HTMLElement): void {
-    this.#views.registerMount(id, element)
+    this.views.registerMount(id, element)
     const mount = element as unknown as FakeElement
     mount.getBoundingClientRect = () => this.#boxOf(this.#frameOf(mount))
   }
 
   unregisterMount(id: string, element: HTMLElement): void {
-    this.#views.unregisterMount(id, element)
+    this.views.unregisterMount(id, element)
   }
 
   /** The surfaces whose windows are on the page. */
@@ -229,7 +229,7 @@ export class Desktop {
   }
 
   placeOf(id: string): WindowPlace | null {
-    return this.#views.placeOf(id)
+    return this.views.placeOf(id)
   }
 
   /** Where a window goes by itself if the test lets it. */

@@ -101,14 +101,21 @@ test('the taskbar shows icons and reveals labels on hover and focus', async ({ p
   await expect(button(page, 'Waffle OS menu')).toHaveText('')
   await expect(bottomBar(page).getByRole('button')).toHaveCount(5)
   await expect(bottomBar(page).locator('img')).toHaveCount(5)
-  await expect(bottomBar(page).getByRole('tooltip')).toHaveCount(0)
+  const tooltip = page.getByRole('tooltip')
+  await expect(tooltip).toHaveCount(0)
   const files = task(page, 'Files')
   await files.hover()
-  await expect(files.getByRole('tooltip')).toHaveText('Files')
+  await expect(tooltip).toHaveText('Files')
+  await expect(tooltip).toBeInViewport({ ratio: 1 })
+  await expect(files).toHaveAccessibleDescription('Files')
   await page.mouse.move(50, 60)
   await page.keyboard.press('Tab')
   await task(page, 'Settings').focus()
-  await expect(task(page, 'Settings').getByRole('tooltip')).toHaveText('Settings')
+  await expect(tooltip).toHaveText('Settings')
+  await expect(task(page, 'Settings')).toHaveAccessibleDescription('Settings')
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toHaveCount(0)
+  await expect(task(page, 'Settings')).toBeFocused()
   await page.keyboard.press('Enter')
   await page
     .getByRole('navigation', { name: 'Settings' })
@@ -142,8 +149,9 @@ test('the Apple key label and actual Command+P binding agree', async ({ page }) 
   await page.reload()
   const launcher = task(page, 'Command bar')
   await launcher.hover()
-  await expect(launcher.getByRole('tooltip')).toBeVisible()
-  await expect(launcher.locator('kbd')).toHaveText(/⌘\s*P/)
+  const tooltip = page.getByRole('tooltip')
+  await expect(tooltip).toBeVisible()
+  await expect(tooltip.locator('kbd')).toHaveText(/⌘\s*P/)
   await terminal(page).press('Meta+p')
   await expect(commandSearch(page)).toBeFocused()
   await page.keyboard.press('Escape')
@@ -304,6 +312,25 @@ test('Settings, the layout shortcut and the command bar share one selection', as
 
 test.describe('touch', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+  test('the task strip scrolls between fixed controls without shrinking touch targets', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 260, height: 720 })
+    const strip = bottomBar(page).locator('.tasks')
+    expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    const first = task(page, 'Terminal')
+    const last = task(page, 'Settings')
+    await last.tap()
+    await expect(last).toHaveAttribute('aria-current', 'true')
+    await expect(last).toBeInViewport({ ratio: 1 })
+    await first.tap()
+    await expect(first).toHaveAttribute('aria-current', 'true')
+    await expect(first).toBeInViewport({ ratio: 1 })
+    await expectTouchTargets(task(page, 'Command bar'), first, last, task(page, 'App overview'))
+    await expect(task(page, 'Command bar')).toBeInViewport({ ratio: 1 })
+    await expect(task(page, 'App overview')).toBeInViewport({ ratio: 1 })
+  })
+
   test('one visible client, the live card picker, and a reachable command bar', async ({
     page,
   }) => {

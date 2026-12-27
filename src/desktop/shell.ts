@@ -235,7 +235,7 @@ export class Desktop {
     if (!this.hasContext(context)) return
     this.dismiss(false)
     if (this.signal.aborted || this.activePanel()) return
-    choice.run()
+    if (!context.target || context.target.current()) choice.run()
     if (!this.activePanel() && this.#ownsFocus()) this.services.restoreFocus()
   }
   notice(text: string) {
