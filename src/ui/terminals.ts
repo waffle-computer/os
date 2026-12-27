@@ -345,7 +345,7 @@ export class Terminals {
     return latest === undefined ? undefined : this.#windows.get(latest)
   }
 
-  /** Whether the terminal in view takes typing. With none open it is `Ended`. */
+  /** Startup state of the shell in view. With no terminal open it is `Ended`. */
   get shell(): ShellReadiness {
     return this.#shell
   }

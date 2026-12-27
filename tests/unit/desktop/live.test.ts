@@ -116,8 +116,10 @@ function desktop() {
     expect(roots.console.hidden).toBe(false)
     page.type('early input')
     await starting
+    expect(load).toHaveBeenCalledTimes(1)
     expect(boot).toHaveBeenCalledTimes(1)
     await boot.mock.results[0]!.value
+    expect(compositor).toHaveBeenCalledTimes(1)
     expect(app.session.state.phase).toBe(Phase.Ready)
     await Promise.all(views[0]!.pending)
   }
@@ -177,6 +179,7 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(matchesApp({ kind: WindowKind.Wayland, appId: App.Files }, App.Files)).toBe(false)
     expect(tty.writes).toEqual([])
     expect(services.progress?.()).toBe(h.page.status.textContent)
+    expect(services.progress?.()).toBe('Starting shell…')
 
     const init = h.app.hostHub!.connect({ pid: 1, generation: 1 })
     init.send('{"role":"init-lifecycle"}\n')
@@ -194,6 +197,7 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     while (!tty.writes.length) await Bun.sleep(1)
     expect(tty.writes).toEqual([encode('early input')])
     expect(services.progress?.()).toBe('')
+    expect(h.page.status.textContent).toStartWith('Ready · ')
 
     h.view.dispose()
     expect(signal.aborted).toBe(true)

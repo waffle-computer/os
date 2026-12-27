@@ -144,9 +144,9 @@ function withMessage({ message }: State, status: string): string {
 }
 
 function liveStatus({ backend = 'opfs' }: State, shell: ShellReadiness): string {
-  if (shell === ShellReadiness.Starting) return Text.StartingShell
+  if (shell === ShellReadiness.Ready) return `Ready · /home/user · ${backend.toUpperCase()}`
   if (shell === ShellReadiness.Ended) return Text.ShellEnded
-  return `Ready · /home/user · ${backend.toUpperCase()}`
+  return Text.StartingShell
 }
 
 /** Keep a separate final save failure visible, including after the owner releases the page. */
@@ -214,7 +214,7 @@ export class Recovery {
     this.#progress(shell === ShellReadiness.Ready ? Text.Mirrored : Text.Connecting)
   }
 
-  /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
+  /** A silent startup program can read typing before the shell reports its first prompt. */
   live(state: State, shell: ShellReadiness): void {
     const staleOffer = this.#offer && this.#offer.bootId !== state.bootId
     if ((this.#failure || this.#retained || staleOffer) && !this.#retire()) return

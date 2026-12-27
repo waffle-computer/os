@@ -65,7 +65,7 @@ export interface ShellUi {
   booted(admit: () => void): void
   /** Reconcile presentation without requesting a boot or a local terminal. */
   following(mirrors: MirrorSet | undefined): void
-  /** Whether the terminal in view takes typing changed. */
+  /** The shell in view changed its startup state. Local typing is accepted while it starts. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void

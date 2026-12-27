@@ -807,7 +807,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#recovery.booting()
   }
 
-  /** "Ready" is for the user: the terminal in view takes typing, not only has the system booted. */
+  /** Report the shell in view independently of boot completion and input delivery. */
   #shellChanged(readiness: ShellReadiness): void {
     const session = this.#session
     if (!session || this.#closing) return
