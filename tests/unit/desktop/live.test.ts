@@ -384,3 +384,40 @@ test('a saved command cannot target a replacement mount or run through a retired
     await h.shutdown()
   }
 })
+
+test('a late Home cannot publish into the replacement view or start a watch', async () => {
+  const h = desktop()
+  const opened = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const session = h.app.session
+  const open = session.openDesktopFiles.bind(session)
+  const watch = mock(async () => {})
+  using files = spyOn(session, 'openDesktopFiles').mockImplementationOnce(async (signal) => {
+    const port = await open(signal)
+    opened.resolve()
+    await release.promise
+    return { ...port, watch }
+  })
+  try {
+    const starting = h.start()
+    await opened.promise
+    const previous = h.views[0]!
+    expect(previous.services.files()).toBeUndefined()
+    h.view.dispose()
+    h.attach()
+    const current = h.views[1]!
+    await Promise.all(current.pending)
+    const model = current.services.files()
+    expect(model).toBeDefined()
+    release.resolve()
+    await starting
+    expect(files).toHaveBeenCalledTimes(2)
+    expect(watch).not.toHaveBeenCalled()
+    expect(previous.services.files()).toBeUndefined()
+    expect(current.services.files()).toBe(model)
+    expect(current.wm.engine.windowIds).toHaveLength(1)
+  } finally {
+    release.resolve()
+    await h.shutdown()
+  }
+})

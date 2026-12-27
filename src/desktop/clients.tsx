@@ -111,7 +111,10 @@ export class Clients {
     if (app === App.Settings) return this.#settings()
     if (app !== App.Files) return
     const model = services.files()
-    if (model) this.mount(app, () => <FilesApp model={model} />)
+    if (!model) return
+    // The guest may have written since boot, even when this disk has no live watch.
+    model.reload()
+    this.mount(app, () => <FilesApp model={model} />)
   }
 
   #settings() {

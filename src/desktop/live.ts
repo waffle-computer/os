@@ -141,9 +141,10 @@ export class LiveDesktop implements ShellUi {
   }
 
   #retire() {
+    const owner = this.#owner
     this.#controls = undefined
-    this.#owner?.abort()
     this.#owner = undefined
+    owner?.abort()
   }
 
   #services(
