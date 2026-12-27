@@ -1,5 +1,7 @@
 import { expect, test as base } from '@playwright/test'
 import type * as FilesConsumer from '../../desktop-preview/files-consumer'
+import type * as Files from '../../src/desktop/files/model'
+import { Kind } from '../../src/session/home/files'
 
 const test = base.extend({
   page: async ({ page }, use) => {
@@ -109,5 +111,65 @@ test('Files preserves focus on external changes and releases each model', async 
     await files.evaluate((client) => client.dispose())
     expect(await subscriptions()).toEqual([0, 0])
     await files.dispose()
+  }
+})
+
+test('an open command bar keeps its selection across Home updates and releases it on exit', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const launcher = page.getByRole('button', { name: 'Command bar', exact: true })
+  await expect(launcher).toBeVisible()
+  const home = await page.evaluateHandle(async (kind) => {
+    const path = performance
+      .getEntriesByType('resource')
+      .find((entry) => entry.name.includes('/src/desktop/files/model.ts'))?.name
+    if (!path) throw new Error('Files did not load')
+    const { FilesModel }: typeof Files = await import(path)
+    const follow = FilesModel.prototype.followSearch
+    let active = 0
+    let create: () => Promise<boolean>
+    FilesModel.prototype.followSearch = function (listener) {
+      create = () => this.create('added.md', kind)
+      active++
+      const stop = follow.call(this, listener)
+      return () => {
+        active--
+        stop()
+      }
+    }
+    return {
+      active: () => active,
+      create: () => create(),
+      restore() {
+        FilesModel.prototype.followSearch = follow
+      },
+    }
+  }, Kind.File)
+  const subscriptions = () => home.evaluate((client) => client.active())
+  const query = page.getByRole('combobox', { name: 'Search commands' })
+  try {
+    await launcher.click()
+    await query.fill('.md')
+    await expect(page.getByRole('option', { name: 'README.md' })).toBeVisible()
+    expect(await subscriptions()).toBe(1)
+    await query.press('ArrowDown')
+    const selected = page.getByRole('option', { selected: true })
+    const name = await selected.getAttribute('aria-label')
+    expect(await home.evaluate((client) => client.create())).toBe(true)
+    await expect(page.getByRole('option', { name: 'added.md' })).toBeVisible()
+    await expect(selected).toHaveAttribute('aria-label', name!)
+    await expect(query).toBeFocused()
+    await query.press('Escape')
+    await expect.poll(subscriptions).toBe(0)
+    await launcher.click()
+    await expect.poll(subscriptions).toBe(1)
+    await query.fill('Lock screen')
+    await query.press('Enter')
+    await expect(page.getByRole('dialog', { name: 'Locked' })).toBeVisible()
+    await expect.poll(subscriptions).toBe(0)
+  } finally {
+    await home.evaluate((client) => client.restore())
+    await home.dispose()
   }
 })

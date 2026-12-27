@@ -1,8 +1,8 @@
 import { appIcons } from './icons'
 import {
   commandList,
+  CommandGroup,
   CommandIcon,
-  fileCommands,
   type CommandItem,
   type Command,
 } from './commands/list'
@@ -12,7 +12,8 @@ import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
 import { ARRANGE_ENTRIES, WmShortcut } from '../wm'
-import { Kind } from '../session/home/files'
+import type { FilesModel } from './files/model'
+import { type FileEntry, Kind } from '../session/home/files'
 
 function workspaces(d: Desktop, target: WindowTarget | undefined) {
   const { spaces } = d
@@ -104,21 +105,35 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
   return list.filter((item) => !item.command || !unavailable.has(item.command))
 }
 
-export async function fileItems(d: Desktop): Promise<Command[]> {
-  const model = d.services.files()
-  if (!model) return []
-  const entries = await model.search()
-  return fileCommands(
-    entries.map((entry) => ({
-      title: entry.name,
-      icon: entry.kind === Kind.Directory ? CommandIcon.Folder : CommandIcon.File,
-      keywords: entry.path,
-      hint: entry.path,
+export function followFileItems(
+  d: Desktop,
+  model: FilesModel,
+  publish: (files: Command[]) => void,
+) {
+  // The panel and its keyboard selection both use command identity.
+  let rows = new Map<string, Command>()
+  function row({ name, path, kind }: FileEntry): Command {
+    const icon = kind === Kind.Directory ? CommandIcon.Folder : CommandIcon.File
+    const existing = rows.get(path)
+    if (existing?.icon === icon) return existing
+    return {
+      group: CommandGroup.Files,
+      title: name,
+      icon,
+      hint: path,
       run() {
-        if (d.signal.aborted || d.services.files() !== model) return
+        if (d.signal.aborted || d.services.files() !== model || rows.get(path) !== this) return
         d.clients.open(App.Files)
-        d.perform(model.open(entry.path))
+        d.perform(model.open(path))
       },
-    })),
-  )
+    }
+  }
+  return model.followSearch((entries) => {
+    if (d.signal.aborted || d.services.files() !== model) return
+    if (!entries) d.notice('Files are unavailable')
+    const next = new Map<string, Command>()
+    for (const entry of entries ?? []) next.set(entry.path, row(entry))
+    rows = next
+    publish(Array.from(rows.values()))
+  })
 }

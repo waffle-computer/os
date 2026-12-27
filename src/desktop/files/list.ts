@@ -30,10 +30,11 @@ export function visible(entries: readonly FileEntry[], filter: string, sort: Sor
 }
 
 /** Read names only. The command panel owns fuzzy matching and ranking. */
-export async function homeTree(port: DesktopFiles) {
+export async function homeTree(port: DesktopFiles, signal: AbortSignal) {
   const result: FileEntry[] = []
   const folders: string[] = [HOME_PATH]
   for (const path of folders) {
+    signal.throwIfAborted()
     for (const entry of await port.list(path)) {
       result.push(entry)
       if (entry.kind === Kind.Directory) folders.push(entry.path)

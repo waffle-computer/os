@@ -9,7 +9,7 @@ import { navigate } from './navigation'
 import { centre, glass, handle, PHONE } from './phone'
 import { assembleShmGuest } from './wayland-client'
 import { waylandWindow } from './wayland-window'
-import { halted, ready, screen, test, WorkspaceProfile } from './workspace'
+import { current, halted, ready, screen, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold, viewport: { width: 1360, height: 900 } })
 test.describe.configure({ timeout: 180_000 })
@@ -214,8 +214,28 @@ test('Files and command search read the same guest home across a save and reload
   expect(await runShellCapture(page, 'cat ' + name)).toMatchObject({ code: 0, stdout: value })
   await task(page, 'Command bar').click()
   await expect(page.getByRole('option', { name: 'Editor', exact: true })).toHaveCount(0)
-  await page.getByRole('combobox', { name: 'Search commands' }).fill(name)
-  await page.getByRole('option', { name, exact: true }).click()
+  const search = page.getByRole('combobox', { name: 'Search commands' })
+  await search.fill(name)
+  const original = page.getByRole('option', { name, exact: true })
+  await expect(original).toBeVisible()
+  const owner = await current(page)
+  const renamed = 'renamed-' + name
+  await owner.evaluate(
+    async ({ runtime }, { name, renamed }) => {
+      const home = await runtime.filesystem.root('/home/user')
+      try {
+        await home.rename(name, renamed)
+      } finally {
+        await home.close()
+      }
+    },
+    { name, renamed },
+  )
+  await expect(page.getByRole('option', { name: renamed, exact: true })).toBeVisible()
+  await expect(original).toHaveCount(0)
+  await expect(search).toBeFocused()
+  await expect(search).toHaveValue(name)
+  await search.press('Enter')
   await expect(files.locator('.wf-preview pre')).toHaveText(value)
   await task(page, 'Settings').click()
   await expect(page.locator('.wos-app-window[data-app-id="Settings"]')).toHaveClass(/is-focused/)

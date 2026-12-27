@@ -1,11 +1,11 @@
-import { createSignal, type Accessor } from 'solid-js'
+import { createEffect, createRoot, createSignal, type Accessor } from 'solid-js'
 import { LayerKind, OVERVIEW_LAYER, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
 import { onRelease } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
-import { fileItems, menuItems } from './menu-items'
+import { followFileItems, menuItems } from './menu-items'
 import type { Preferences } from './preferences'
 import type { Command } from './commands/list'
 import { SettingsPage } from './settings'
@@ -33,7 +33,7 @@ export class Desktop {
   #owned?: LayerEntry
   #returnTo?: HTMLElement
   #timer?: number
-  #request = 0
+  #stopSearch?: () => void
 
   constructor(
     root: HTMLElement,
@@ -192,24 +192,31 @@ export class Desktop {
     }
   }
   #search() {
-    const target = this.wm.engine.focusedId
-    const request = ++this.#request
-    const commands = menuItems(this, target)
+    const commands = menuItems(this, this.wm.engine.focusedId)
     this.#items[1](commands)
-    void fileItems(this)
-      .then((files) => {
-        if (this.#request === request) this.#items[1](commands.concat(files))
-      })
-      .catch(() => {
-        if (request === this.#request) this.notice('Files are unavailable')
-      })
+    // Home can finish opening after the launcher already took focus.
+    this.#stopSearch = createRoot((dispose) => {
+      createEffect(
+        () => this.services.files(),
+        (model) => {
+          this.#items[1](commands)
+          if (model)
+            return followFileItems(this, model, (files) => this.#items[1](commands.concat(files)))
+        },
+      )
+      return dispose
+    })
   }
   #restore(restoreFocus = true) {
     const previous = this.#returnTo
     this.#returnTo = undefined
     const ownsFocus = this.#ownsFocus()
     this.#context = undefined
-    this.#request++
+    if (this.#stopSearch) {
+      this.#stopSearch()
+      this.#stopSearch = undefined
+      this.#items[1]([])
+    }
     this.#layer.hidden = true
     for (const node of this.#suspended) node.inert = false
     this.#suspended.clear()

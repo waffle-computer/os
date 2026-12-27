@@ -32,11 +32,13 @@ type Direction = (typeof Direction)[keyof typeof Direction]
 
 export class FilesModel {
   private readonly listeners = new Set<Listener>()
+  private readonly searches = new Set<() => void>()
   private readonly previous: string[] = []
   private readonly next: string[] = []
   private watching?: Promise<void>
   private all: readonly FileEntry[] = []
   private index?: Promise<readonly FileEntry[]>
+  private scan?: AbortController
   private request = 0
   private loading = false
   private dirty = false
@@ -64,7 +66,7 @@ export class FilesModel {
       })
       .finally(() => {
         this.watching = undefined
-        this.index = undefined
+        this.invalidateSearch()
       })
   }
 
@@ -87,15 +89,43 @@ export class FilesModel {
   }
 
   search(): Promise<readonly FileEntry[]> {
-    if (!this.watching) return homeTree(this.port)
-    if (!this.index) {
-      const index = homeTree(this.port)
-      this.index = index
-      void index.catch(() => {
-        if (index === this.index) this.index = undefined
-      })
+    if (this.index) return this.index
+    const scan = new AbortController()
+    this.scan = scan
+    // Register the read before entering the port. A burst can supersede it before any I/O.
+    const index = Promise.resolve().then(() => homeTree(this.port, scan.signal))
+    this.index = index
+    const finish = (cache: boolean) => {
+      if (this.index !== index) return
+      this.scan = undefined
+      if (!this.watching || !cache) this.index = undefined
     }
-    return this.index
+    void index.then(
+      () => finish(true),
+      () => finish(false),
+    )
+    return index
+  }
+
+  /** Follow Home itself. A folder reload may still be waiting when a newer change arrives. */
+  followSearch(receive: (entries: readonly FileEntry[] | undefined) => void) {
+    let pending: Promise<readonly FileEntry[]> | undefined
+    const refresh = () => {
+      if (this.disposed) return receive([])
+      const read = this.search()
+      pending = read
+      const publish = (entries?: readonly FileEntry[]) => {
+        if (!this.disposed && pending === read) receive(entries)
+      }
+      void read.then(publish, () => publish())
+    }
+    if (!this.disposed) this.searches.add(refresh)
+    refresh()
+    return () => {
+      if (!this.searches.delete(refresh)) return
+      pending = undefined
+      if (!this.searches.size && this.scan) this.invalidateSearch()
+    }
   }
 
   open(path: string) {
@@ -177,7 +207,8 @@ export class FilesModel {
     this.disposed = true
     this.request++
     this.listeners.clear()
-    this.index = undefined
+    this.invalidateSearch()
+    this.searches.clear()
     await this.port.dispose()
     await this.watching
   }
@@ -188,8 +219,15 @@ export class FilesModel {
     for (const listener of this.listeners) listener(this.current)
   }
 
-  private changed() {
+  private invalidateSearch() {
+    this.scan?.abort()
+    this.scan = undefined
     this.index = undefined
+    for (const refresh of this.searches) refresh()
+  }
+
+  private changed() {
+    this.invalidateSearch()
     this.dirty = true
     this.refresh()
   }
@@ -212,7 +250,7 @@ export class FilesModel {
       this.refresh()
       return false
     }
-    this.index = undefined
+    this.invalidateSearch()
     this.update({ saving: false, filter: '' })
     await this.load(this.current.path)
     return true

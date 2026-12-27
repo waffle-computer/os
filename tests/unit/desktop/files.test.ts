@@ -168,6 +168,33 @@ test('watches changes by other clients and invalidates command results', async (
   await model.dispose()
 })
 
+test('one open search follows guest writes, renames and deletions outside the current folder', async () => {
+  const { model, root, fs } = await liveFixture()
+  const added = Promise.withResolvers<void>()
+  const renamed = Promise.withResolvers<void>()
+  const removed = Promise.withResolvers<void>()
+  let sawRename = false
+  const stop = model.followSearch((entries) => {
+    const paths = entries?.map((entry) => entry.path)
+    if (!paths) throw new Error('Home search failed')
+    if (paths.includes('~/Projects/src/note')) return added.resolve()
+    if (paths.includes('~/Projects/src/todo')) {
+      sawRename = true
+      return renamed.resolve()
+    }
+    if (sawRename) removed.resolve()
+  })
+  await model.search()
+  await fs.writeFile('/home/user/Projects/src/note', 'one', { exclusive: true })
+  await added.promise
+  await root.rename('home/user/Projects/src/note', 'home/user/Projects/src/todo')
+  await renamed.promise
+  await root.unlink('home/user/Projects/src/todo')
+  await removed.promise
+  expect(model.state.path).toBe('~')
+  stop()
+})
+
 test('an overflow rereads Home and a stopped watch leaves search and refresh usable', async () => {
   const closed = Promise.withResolvers<void>()
   let watcher: FilesystemWatchOptions | undefined
