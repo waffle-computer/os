@@ -6,6 +6,7 @@ import { command, installBinary, runShellCapture, shellPid, submit } from './con
 import { FIRST_TERMINAL, loadDesktopModule, windowFrame } from './desktop'
 import { queueTerminals } from './early'
 import { navigate } from './navigation'
+import { centre, glass, handle, PHONE } from './phone'
 import { assembleShmGuest } from './wayland-client'
 import { waylandWindow } from './wayland-window'
 import { halted, ready, screen, test, WorkspaceProfile } from './workspace'
@@ -29,6 +30,27 @@ async function expectTerminalFit(frame: Locator) {
     }
   })
   expect(surface).toEqual(available)
+}
+
+function dimensions(frame: Locator) {
+  return frame.evaluate((el) => {
+    const surface = el.querySelector('.wayland-canvas, .ghostty-webgpu')!
+    return [el.clientWidth, el.clientHeight, surface.clientWidth, surface.clientHeight]
+  })
+}
+
+async function expectConcealed(frame: Locator, size: readonly number[]) {
+  await expect(frame).toHaveAttribute('hidden', '')
+  await expect(frame).toHaveCSS('visibility', 'hidden')
+  expect(size.every((n) => n > 0)).toBe(true)
+  expect(await dimensions(frame)).toEqual(size)
+  const reachable = await frame.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    const hits = document.elementsFromPoint(x + width / 2, y + height / 2)
+    el.querySelector<HTMLElement>('.wayland-surface-host, .ghostty-webgpu-input')!.focus()
+    return hits.some((hit) => el.contains(hit)) || el.contains(document.activeElement)
+  })
+  expect(reachable).toBe(false)
 }
 
 async function boot(page: Page) {
@@ -63,6 +85,8 @@ test('a Wayland task restores its own window across desktops and closes through 
   await submit(page, './wl-task')
   const win = waylandWindow(page, title)
   await expect(win).toHaveAttribute('data-app-id', title)
+  await expect(win.locator('.wayland-canvas')).toBeVisible()
+  const guestSize = await dimensions(win)
   const button = task(page, 'Wayland · Terminal')
   const terminal = task(page, 'Terminal')
   await expect(button).toHaveAttribute('data-running', 'true')
@@ -76,9 +100,12 @@ test('a Wayland task restores its own window across desktops and closes through 
   await expect(tooltip).toContainText('Wayland · Terminal')
   await expect(tooltip).toContainText('Desktop 1')
   await button.click()
-  await expect(win).toBeHidden()
+  await expectConcealed(win, guestSize)
   await expect(terminal).toHaveAttribute('aria-current', 'true')
+  const shell = windowFrame(page, FIRST_TERMINAL)
+  const shellSize = await dimensions(shell)
   await page.getByRole('button', { name: 'Desktop 2', exact: true }).click()
+  await expectConcealed(shell, shellSize)
   await expect(button).toHaveAttribute('data-running', 'true')
   await button.click()
   await expect(win).toBeVisible()
@@ -96,6 +123,35 @@ test('a Wayland task restores its own window across desktops and closes through 
   await expect(win).toHaveCount(0)
   await expect(button).toHaveCount(0)
   expect(await shellPid(page)).toBe(pid)
+})
+
+test.describe('phone', () => {
+  test.use(PHONE)
+
+  test('the home handle takes a swipe and the picker keeps terminal grids fitted', async ({
+    page,
+  }) => {
+    await boot(page)
+    const first = windowFrame(page, FIRST_TERMINAL)
+    await expect(first.locator('.wos-win-bar')).toHaveCSS('display', 'none')
+    const size = await dimensions(first)
+    await task(page, 'Terminal').click({ modifiers: ['Shift'] })
+    await expectConcealed(first, size)
+    await ready(page)
+    const strip = handle(page)
+    await expect(strip).toBeVisible()
+    const from = await centre(strip)
+    const hit = await strip.evaluate((el, { x, y }) => document.elementFromPoint(x, y) === el, from)
+    expect(hit).toBe(true)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x, from.y / 2, { steps: 8 })
+    await page.mouse.up()
+    await expect(glass(page)).toBeVisible()
+    await expect(first).toHaveJSProperty('inert', true)
+    await expect(first).toBeVisible()
+    await expectTerminalFit(first)
+  })
 })
 
 test('a new terminal is blank until the guest supplies bytes and lock preserves the shell', async ({
