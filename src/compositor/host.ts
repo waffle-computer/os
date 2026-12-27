@@ -343,6 +343,10 @@ export class CompositorHost {
     return Promise.resolve(NO_PENDING_EXPORT)
   }
 
+  discardPendingClipboardExport(): void {
+    this.#runtime?.discardPendingClipboardExport()
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true

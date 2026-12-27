@@ -197,6 +197,25 @@ describe('the same host across presentations', () => {
     expect(writes).toEqual(['fresh'])
   })
 
+  test('declining a pending copy leaves an independent selection read alone', async () => {
+    await open()
+    const copy = h.host.exportSelectionToHostClipboard(deny)
+    readReply('declined')
+    expect(await copy).toMatchObject({ denied: true })
+    expect(await h.host.confirmPendingClipboardExport(deny)).toMatchObject({ denied: true })
+    const selection = h.host.readActiveSelectionText()
+    h.host.discardPendingClipboardExport()
+    expect(h.host.hasPendingClipboardExport).toBe(false)
+    readReply('other selection')
+    expect(await selection).toMatchObject({ ok: true, text: 'other selection' })
+    const writes: string[] = []
+    const result = await h.host.confirmPendingClipboardExport(
+      async (text) => void writes.push(text),
+    )
+    expect(result.ok).toBe(false)
+    expect(writes).toEqual([])
+  })
+
   test('a denied browser write cannot ask the next presentation for consent', async () => {
     const status: string[] = []
     await open({ onClipboardStatus: (message) => status.push(message) })

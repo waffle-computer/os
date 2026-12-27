@@ -3,6 +3,7 @@ import type { ConsoleBuilder, ConsoleModeModel, ShellAvailability } from './part
 import type { MirrorSet } from '../../session/session'
 import { WmCommandKind } from '../../wm'
 import { ShellReadiness } from '../../session/shell-startup'
+import { Answer } from '../confirm-bar'
 import { LiveConfirm } from '../recovery'
 import {
   initialAvailability,
@@ -209,6 +210,7 @@ export class ConsoleUi implements ShellUi {
           primary: true,
           onClick: () => this.#ctx.confirmClipboard(),
         },
+        { id: Answer.Cancel, label: 'Cancel', onClick: () => this.#ctx.discardClipboard() },
       ],
     })
   }

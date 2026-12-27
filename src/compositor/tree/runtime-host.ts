@@ -755,6 +755,10 @@ export class RuntimeCompositorHost {
     return this.#clipboard.confirm(writeClipboard)
   }
 
+  discardPendingClipboardExport(): void {
+    if (this.#inputEnabled) this.#clipboard.discard()
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true

@@ -52,6 +52,7 @@ export interface ShellUiContext {
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
   newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
+  discardClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void
 }

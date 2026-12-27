@@ -517,6 +517,9 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       confirmClipboard: () => {
         if (!signal.aborted) void this.#compositor?.confirmPendingClipboardExport()
       },
+      discardClipboard: () => {
+        if (!signal.aborted) this.#compositor?.discardPendingClipboardExport()
+      },
       power: (powerMode, confirm) => {
         if (!signal.aborted) void this.#power(powerMode, confirm)
       },

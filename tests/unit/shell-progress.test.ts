@@ -6,7 +6,7 @@ import type { MirrorSet } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import type { ConsoleBuilder, DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
 import { ShellReadiness } from '../../src/session/shell-startup'
-import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
+import { Answer, ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
 import { defaultParts } from '../../src/ui/defaults'
 import { LiveConfirm, NOTICE, Recovery } from '../../src/ui/recovery'
 import { StatusLine } from '../../src/ui/status'
@@ -86,6 +86,7 @@ function context(shell: ShellModeValue, phone = false) {
       return Promise.resolve(null)
     },
     confirmClipboard: () => calls.push('copy'),
+    discardClipboard: () => calls.push('discard'),
     power: (mode) => calls.push(mode),
   }
   return { h, main, console, touchKeys, consoleInput, ctx, opening, calls }
@@ -334,23 +335,35 @@ test('aborting as the launcher gives focus back cancels the chosen action', () =
   h.abort.abort()
 })
 
+function watchPrompt({ bar, signal }: ShellUiContext) {
+  let current: Prompt | null = null
+  bar.attach(
+    () => ({
+      update(prompt) {
+        current = prompt
+      },
+      dispose() {
+        current = null
+      },
+    }),
+    signal,
+  )
+  return () => current
+}
+
 test('Console resumes without a second input handoff, or stale clipboard action', () => {
   const { h, ctx, calls } = context(ShellMode.Console)
   const outside = h.doc.createElement('input')
   h.doc.body.append(outside)
   outside.focus()
   const first = new AbortController()
-  const prompts: (Prompt | null)[] = []
-  ctx.bar.attach(
-    () => ({ update: (prompt) => prompts.push(prompt), dispose: () => {} }),
-    ctx.signal,
-  )
+  const shown = watchPrompt(ctx)
   const ui = new ConsoleUi({ ...ctx, signal: first.signal })
   ui.booted(() => ctx.terminals.useConsole())
   ui.setPendingClipboard(true)
-  const copy = prompts.at(-1)!.actions[0]!
+  const copy = shown()!.actions[0]!
   first.abort()
-  expect(prompts.at(-1)).toBeNull()
+  expect(shown()).toBeNull()
   new ConsoleUi({ ...ctx, readiness: ShellReadiness.Ready, pendingClipboard: true })
   copy.onClick()
   ui.setPendingClipboard(false)
@@ -358,20 +371,18 @@ test('Console resumes without a second input handoff, or stale clipboard action'
   ui.booted(() => ctx.terminals.useConsole())
   expect(h.doc.activeElement).toBe(outside)
   expect(calls).toEqual(['console'])
-  prompts.at(-1)!.actions[0]!.onClick()
+  shown()!.actions[0]!.onClick()
   expect(calls).toEqual(['console', 'copy'])
   h.abort.abort()
 })
 
+const denyClipboard = () => Promise.reject(new DOMException('Requires a click', 'NotAllowedError'))
+
 /** Deliver the worker's selection to Console and require a second browser write with consent. */
-function consoleNotices() {
+function consoleNotices(write?: () => Promise<void>) {
   const { ctx, h } = context(ShellMode.Console)
   const status = new StatusLine()
-  const prompts: (Prompt | null)[] = []
-  ctx.bar.attach(
-    () => ({ update: (prompt) => prompts.push(prompt), dispose: () => {} }),
-    ctx.signal,
-  )
+  const shown = watchPrompt(ctx)
   const saves: number[] = []
   const session = {
     state: { phase: Phase.Ready, bootId: 1 },
@@ -399,31 +410,32 @@ function consoleNotices() {
   })
   const writes: string[] = []
   let copying: Promise<unknown> | undefined
+  const confirm = async (text: string) => {
+    writes.push(text)
+    await write?.()
+  }
   const ui = new ConsoleUi({
     ...ctx,
     readiness: ShellReadiness.Ready,
     confirmClipboard: () => {
-      copying = clipboard.confirm(async (text) => void writes.push(text))
+      copying = clipboard.confirm(confirm)
     },
+    discardClipboard: () => clipboard.discard(),
   })
   const clipboard = new HostClipboard(
     input,
     (message) => status.announce(message),
     (pending) => ui.setPendingClipboard(pending),
   )
-  const deny = () =>
-    clipboard.export(async () => {
-      throw new DOMException('Requires a click', 'NotAllowedError')
-    })
   return {
     bar: ctx.bar,
     clipboard,
-    deny,
+    deny: () => clipboard.export(denyClipboard),
     recovery,
     session,
     saves,
     writes,
-    shown: () => prompts.at(-1),
+    shown,
     copied: () => copying,
     [Symbol.dispose]() {
       h.abort.abort()
@@ -484,6 +496,41 @@ test('withdrawn and retired Console actions stay gone when a covering notice clo
   copy.onClick()
   expect(app.writes).toEqual([])
   expect(app.shown()).toBeNull()
+})
+
+test('Console can discard a second clipboard denial and return to a waiting update', async () => {
+  using app = consoleNotices(denyClipboard)
+  app.recovery.offer(app.session, 'Updated')
+  expect(await app.deny()).toMatchObject({ denied: true })
+  const prompt = app.shown()!
+  prompt.actions[0]!.onClick()
+  expect(await app.copied()).toMatchObject({ ok: false, denied: true })
+  expect(app.clipboard.hasPending).toBe(true)
+  const cancel = app.shown()!.actions.find(({ id }) => id === Answer.Cancel)
+  expect(cancel?.label).toBe('Cancel')
+  cancel!.onClick()
+  expect(app.clipboard.hasPending).toBe(false)
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+  expect((await app.clipboard.confirm(denyClipboard)).ok).toBe(false)
+  expect(await app.deny()).toMatchObject({ denied: true })
+  cancel!.onClick()
+  prompt.actions[0]!.onClick()
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.shown()?.id).toBe(LiveConfirm.Clipboard)
+  expect(app.writes).toEqual(['selection'])
+})
+
+test('an old browser write cannot clear a new Console copy of the same text', async () => {
+  const pending = Promise.withResolvers<void>()
+  using app = consoleNotices(() => pending.promise)
+  await app.deny()
+  app.shown()!.actions[0]!.onClick()
+  await app.deny()
+  pending.resolve()
+  expect(await app.copied()).toMatchObject({ ok: false })
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.shown()?.id).toBe(LiveConfirm.Clipboard)
+  expect(app.writes).toEqual(['selection'])
 })
 
 test('desktop refs expire individually and require current availability and consent', () => {
