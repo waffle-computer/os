@@ -31,7 +31,7 @@ export class Desktop {
   readonly #notice = createSignal('')
   readonly #items = createSignal<readonly Command[]>([])
   readonly #suspended = new Set<HTMLElement>()
-  #owned?: LayerEntry
+  #owned?: LayerEntry & { id: PanelName }
   #returnTo?: HTMLElement
   #timer?: number
   #stopSearch?: () => void
@@ -56,11 +56,13 @@ export class Desktop {
     this.prefs = prefs
     onRelease(signal, services.settings.bind(root, services.setTerminalAppearance))
     onRelease(signal, services.settings.follow(setPrefs))
-    const spaces = new Workspaces(wm, signal)
+    const spaces = new Workspaces(wm, signal, services.desktops?.id)
     this.spaces = spaces
+    const keys = wm.views.keys(this.doc)
+    if (!keys) throw new Error('The desktop has no keyboard router')
     this.panelKeys = bindDesktopKeys(
       this.doc.body,
-      wm.keys,
+      keys,
       wm.views.keymap.platform,
       {
         commands: () => this.toggle(Panel.Commands),
@@ -82,7 +84,16 @@ export class Desktop {
     })
     onRelease(signal, () => this.clients.dispose())
     onRelease(signal, () => this.#retire())
-    wm.views.registerLayerElement(Panel.Context, layer, signal)
+    for (const id of desktopPanels) wm.views.registerLayerElement(id, layer, signal)
+    if (!spaces.primary) {
+      wm.engine.frame.subscribe(() => {
+        const locked = wm.isOpen(Panel.Lock)
+        if (root.inert === locked) return
+        root.inert = locked
+        root.style.visibility = locked ? 'hidden' : ''
+      }, signal)
+      return
+    }
     spaces.initialize(services.settings.snapshot().layout)
     wm.engine.frame.subscribe((frame) => {
       const layout = frame.outputs.get(spaces.current().id)!.layout
@@ -93,7 +104,7 @@ export class Desktop {
   #retire() {
     window.clearTimeout(this.#timer)
     const layer = this.#owned
-    this.#restore(false)
+    if (this.spaces.primary) this.#restore(false)
     if (!layer) return
     this.wm.engine.afterRun(() => {
       if (this.wm.engine.layers.includes(layer)) this.wm.closeLayer(layer.id)
@@ -110,7 +121,7 @@ export class Desktop {
     this.clients.openSettings(SettingsPage.Appearance)
   }
   get shortcut() {
-    return this.wm.keys.label(Shortcut.Palette) ?? ''
+    return this.panelKeys.label(Shortcut.Palette) ?? ''
   }
   get context() {
     // Track the whole frame even when two consecutive layers have the same panel id.
@@ -122,7 +133,8 @@ export class Desktop {
     return desktopPanels.find((id) => this.wm.isOpen(id))
   }
   panel() {
-    return desktopPanels.find((id) => this.spaces.frame().layers.some((layer) => layer.id === id))
+    const { layers } = this.spaces.frame()
+    return this.#owned && layers.includes(this.#owned) ? this.#owned.id : undefined
   }
   overview() {
     if (this.signal.aborted || this.activePanel() === Panel.Lock) return false
@@ -135,7 +147,7 @@ export class Desktop {
     return !this.signal.aborted && !this.activePanel() && this.wm.toggleOverview()
   }
   toggle(name: SimplePanel) {
-    if (this.activePanel() === name) {
+    if (this.#owned?.id === name) {
       this.dismiss()
       return
     }
@@ -146,7 +158,9 @@ export class Desktop {
   show(name: PanelName, context?: Context) {
     if (this.signal.aborted || this.activePanel() === Panel.Lock) return
     const original = this.#returnTo
-    this.dismiss(false)
+    if (this.services.desktops) this.services.desktops.dismissPanels()
+    else this.dismiss(false)
+    if (this.signal.aborted || this.activePanel()) return
     const overview = this.wm.isOpen(OVERVIEW_LAYER.id)
     const overCards = overview && name === Panel.Commands
     if (overview && !overCards) this.wm.toggleOverview()
@@ -163,7 +177,7 @@ export class Desktop {
       connectionGen: null,
       holdsFocus: true,
       dismissOnEscape: !lock,
-      dismissOnOutside: Boolean(context),
+      dismissOnOutside: !lock,
     }
     this.wm.openLayer(this.#owned)
     this.wm.engine.frame.flush()
@@ -196,8 +210,12 @@ export class Desktop {
     }
   }
   #search() {
-    const commands = menuItems(this, this.wm.engine.focusedId)
+    const { engine } = this.wm
+    const id = engine.focusedId
+    const target = id && engine.get(id)?.output === this.spaces.outputId ? id : null
+    const commands = menuItems(this, target)
     this.#items[1](commands)
+    if (!this.spaces.primary) return
     // Home can finish opening after the launcher already took focus.
     this.#stopSearch = createRoot((dispose) => {
       createEffect(
@@ -216,8 +234,8 @@ export class Desktop {
     this.#returnTo = undefined
     const ownsFocus = this.#ownsFocus()
     this.#context = undefined
-    if (this.#stopSearch) {
-      this.#stopSearch()
+    if (this.#owned?.id === Panel.Commands) {
+      this.#stopSearch?.()
       this.#stopSearch = undefined
       this.#items[1]([])
     }
@@ -245,7 +263,7 @@ export class Desktop {
     this.#restore(restoreFocus)
   }
   pickCommand(item: Command) {
-    if (this.activePanel() !== Panel.Commands) return
+    if (this.#owned?.id !== Panel.Commands) return
     this.dismiss()
     if (this.signal.aborted || this.activePanel()) return
     if (item.group !== CommandGroup.Cards && this.wm.isOpen(OVERVIEW_LAYER.id))

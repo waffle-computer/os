@@ -13,6 +13,7 @@ import {
 import { bindMenuNavigation, MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { CommandPanel } from './commands'
 import { App, Panel } from './contracts'
+import { DesktopActions } from './desktop-actions'
 import { Overview } from './overview'
 import { ContextMenu } from './context-menu'
 import { now, today } from './clock'
@@ -145,33 +146,36 @@ function SystemMenu({ desktop: d }: { desktop: Desktop }) {
         <PanelsTopLeft size={16} />
         Workspaces
       </button>
-      <button
-        role='menuitem'
-        tabindex={MENU_ITEM_TAB_INDEX}
-        onClick={() => {
-          d.dismiss()
-          d.appearance()
-        }}
-      >
-        <Palette size={16} />
-        Themes
-      </button>
-      <button
-        role='menuitem'
-        tabindex={MENU_ITEM_TAB_INDEX}
-        onClick={() => {
-          d.dismiss()
-          d.clients.open(App.Settings)
-        }}
-      >
-        <Settings size={16} />
-        Settings
-      </button>
-      <hr />
-      <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Lock)}>
-        <LockKeyhole size={16} />
-        Lock screen
-      </button>
+      <DesktopActions desktop={d} />
+      <Show when={d.spaces.primary}>
+        <button
+          role='menuitem'
+          tabindex={MENU_ITEM_TAB_INDEX}
+          onClick={() => {
+            d.dismiss()
+            d.appearance()
+          }}
+        >
+          <Palette size={16} />
+          Themes
+        </button>
+        <button
+          role='menuitem'
+          tabindex={MENU_ITEM_TAB_INDEX}
+          onClick={() => {
+            d.dismiss()
+            d.clients.open(App.Settings)
+          }}
+        >
+          <Settings size={16} />
+          Settings
+        </button>
+        <hr />
+        <button role='menuitem' tabindex={MENU_ITEM_TAB_INDEX} onClick={() => d.show(Panel.Lock)}>
+          <LockKeyhole size={16} />
+          Lock screen
+        </button>
+      </Show>
       <Show when={d.services.canOpenTerminal() && d.services.system} keyed>
         {(system) => (
           <>

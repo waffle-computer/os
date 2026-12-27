@@ -57,6 +57,7 @@ export class Clients {
 
   available(app: AppName) {
     const { services, spaces } = this.#options
+    if (!spaces.primary && app !== App.Terminal) return false
     if (app === App.Files) return Boolean(services.files())
     if (app === App.Editor) return Boolean(services.openEditor)
     if (app !== App.Terminal || services.canOpenTerminal()) return true
@@ -75,7 +76,7 @@ export class Clients {
 
   open(app: AppName, additional = false) {
     const { wm, spaces, services, signal } = this.#options
-    if (signal.aborted) return
+    if (signal.aborted || (!spaces.primary && app !== App.Terminal)) return
     const mounted = wm.engine.frame.get().windows
     const output = spaces.current()
     const newTerminal = app === App.Terminal && services.canOpenTerminal()

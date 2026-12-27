@@ -171,9 +171,13 @@ The [switching example](../../tests/consumers/switch.ts) releases the whole outp
 
 ## Move a terminal between desktops
 
-In Desktop mode, choose **Waffle OS → Open desktop**. The new window has its own layout and terminal button. Choose **Move to…** on either toolbar to move the selected terminal immediately. Closing the second window returns its terminals to Main. Keep Main open while you work.
+In Desktop mode, choose **Waffle OS → Open desktop**. In the Waffle menu, **Show Desktop 2** switches browser windows and **Move terminal to Desktop 2** sends the front terminal there. Use **Move terminal to Main desktop** to bring it back. Closing the second window also returns its terminals to Main. Keep Main open while you work.
 
-You can also drag a terminal by its title. Move the pointer across each desktop so the browser can report where it sits on screen. The outline appears when the window manager can identify one destination. Floating keeps the point you grabbed within the available work area. Scroll and Tile place the terminal with their usual layout rules. Escape cancels the move. If the browser hides coordinates or the windows overlap at the drop point, use **Move to…**.
+Each browser window has its own workspaces and layout. Use the command bar in that window to change the layout. A follower can move a shared terminal between windows. Only the local session offers **New terminal**.
+
+On a phone, choose **Settings → Desktop → Window picker** or search the command bar for **Stacked**, **Side by side** or **Overlapping**. The selected style stays in effect on later visits.
+
+You can also drag a terminal by its title. Move the pointer across each desktop so the browser can report where it sits on screen. The outline appears when the window manager can identify one destination. Floating keeps the point you grabbed within the available work area. Scroll and Tile place the terminal with their usual layout rules. Escape cancels the move. If the browser hides coordinates or the windows overlap at the drop point, use the Waffle menu. The stock launcher and toolbar supplied to alternate presenters use **Open desktop** and **Move to…** for the same actions.
 
 ### Replace the desktop controls
 

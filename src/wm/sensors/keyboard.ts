@@ -206,9 +206,13 @@ export class KeyboardRouter implements EventListenerObject {
       this.#consume(event)
       return true
     }
-    if (!owned || this.#options.output !== MAIN_OUTPUT) return false
-    const { engine } = this.#options
-    if (!engine.layers.some((layer) => layer.dismissOnEscape)) return false
+    if (!owned) return false
+    const { engine, output, layers } = this.#options
+    const layer = engine.layers.findLast((entry) => entry.dismissOnEscape)
+    if (!layer) return false
+    // A secondary shortcut may only dismiss the layer its target belongs to.
+    if (output !== MAIN_OUTPUT && !layers.contains(layer.id, event.target as Node | null))
+      return false
     this.#consume(event)
     engine.run([{ kind: WmCommandKind.LayerEscape }])
     return true

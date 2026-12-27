@@ -1,0 +1,88 @@
+import { createSignal } from 'solid-js'
+import type { SecondaryDesktopDocument } from '../ui/desktop-document'
+import { DesktopWindows, type DesktopChoices } from '../ui/shell/desktop-windows'
+import type { DesktopOutput } from '../ui/shell/outputs'
+import type { ShellUiContext } from '../ui/shell/ui'
+import { MAIN_OUTPUT, Presentation, WmCommandKind } from '../wm'
+import { Panel } from './contracts'
+
+interface DesktopLink {
+  readonly id: string
+  readonly name: string
+  focus(): void
+  move?: () => void
+}
+
+export interface BrowserDesktops {
+  readonly id: string
+  readonly controls?: HTMLElement
+  open?(event: MouseEvent): void
+  links(front: string | undefined): readonly DesktopLink[]
+  dismissPanels(): void
+}
+
+interface Host {
+  dismissPanels(): void
+  attach(child: SecondaryDesktopDocument, desktops: BrowserDesktops): void
+}
+
+/** One group per boot or follower view. The shell retains ownership of the documents and clients. */
+export function browserDesktops(
+  ctx: ShellUiContext,
+  signal: AbortSignal,
+  host: Host,
+): BrowserDesktops {
+  const { wm, main } = ctx
+  const [revision, refresh] = createSignal(undefined, { equals: false })
+  const active = () => !signal.aborted && ctx.active() && !wm.isOpen(Panel.Lock)
+  const group = new DesktopWindows(
+    { ...ctx, signal, active },
+    () => refresh(undefined),
+    (child, output, choices) => {
+      host.attach(child, { ...navigation(output, () => choices), controls: child.controls })
+    },
+  )
+  wm.engine.frame.subscribe((frame) => {
+    if (frame.outputs.get(MAIN_OUTPUT)?.presentation !== Presentation.Windows) group.close()
+  }, signal)
+
+  function focus(source: DesktopOutput, target: DesktopOutput) {
+    if (!active() || !source.current() || !target.current()) return
+    target.stage.ownerDocument.defaultView?.focus()
+    if (!active() || !target.current()) return
+    const id = wm.engine.frame.get().outputs.get(target.id)?.recentIds[0]
+    if (id) wm.engine.run([{ kind: WmCommandKind.Focus, id }])
+  }
+
+  function navigation(
+    source: DesktopOutput,
+    get: () => DesktopChoices | undefined,
+  ): BrowserDesktops {
+    function links(front: string | undefined) {
+      revision()
+      const choices = get()
+      if (!choices || source.lifetime.aborted) return []
+      const { targets, moves } = choices.links(front)
+      return targets.map((target, index) => ({
+        id: target.id,
+        name: target.name,
+        move: moves?.[index]?.move,
+        focus: () => focus(source, target),
+      }))
+    }
+    return { id: source.id, links, dismissPanels: host.dismissPanels }
+  }
+
+  const desktops = navigation(wm.outputs.main, () => group.main)
+  const view = main.ownerDocument.defaultView
+  if (!view || typeof view.open !== 'function') return desktops
+  return {
+    ...desktops,
+    open(event) {
+      if (!event.isTrusted || !active()) return
+      const activation = view.navigator.userActivation
+      if (activation && !activation.isActive) return
+      void group.open()
+    },
+  }
+}

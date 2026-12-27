@@ -42,16 +42,19 @@ export function mountControls(
   mark(root, 'waffle-desktop', signal)
   mark(surface, 'desktop-surface', signal)
   mark(stage, 'desktop-stage', signal)
-  const bars = doc.createElement('div')
+  const hosted = services.desktops?.controls
+  const bars = hosted ?? doc.createElement('div')
   const layer = doc.createElement('div')
   bars.className = 'desktop-controls'
   layer.className = 'desktop-layer'
   layer.tabIndex = -1
   layer.hidden = true
-  surface.append(bars)
-  onRelease(signal, () => bars.remove())
+  if (!hosted) {
+    surface.append(bars)
+    onRelease(signal, () => bars.remove())
+    onRelease(signal, () => layer.remove())
+  }
   root.append(layer)
-  onRelease(signal, () => layer.remove())
 
   const d = new Desktop(root, stage, layer, wm, services, signal)
   // Keep the original input until contextmenu takes focus. A secondary mouse press would
@@ -66,14 +69,15 @@ export function mountControls(
   )
   // Client and task handlers have first refusal when the event bubbles out of their roots.
   surface.addEventListener('contextmenu', (event) => openContext(d, event), { signal })
-  onRelease(
-    signal,
-    render(() => <Controls desktop={d} />, bars),
-  )
-  onRelease(
-    signal,
-    render(() => <Panels desktop={d} />, layer),
-  )
+  // Removing a focused subtree during a popup's pagehide can crash WebKit.
+  function release(dispose: () => void) {
+    onRelease(signal, () => {
+      if (hosted) window.setTimeout(dispose)
+      else dispose()
+    })
+  }
+  release(render(() => <Controls desktop={d} />, bars))
+  release(render(() => <Panels desktop={d} />, layer))
   layer.addEventListener(
     'contextmenu',
     (event) => {

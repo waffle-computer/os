@@ -17,7 +17,7 @@ const OPEN_FAILED = 'desktop-open-failed'
 export class DesktopChoices {
   hint = ''
   #mount?: HTMLElement
-  #outputs: DesktopOutput[] = []
+  #outputs: readonly DesktopOutput[] = []
   #items?: DesktopDestination[]
 
   constructor(
@@ -41,24 +41,36 @@ export class DesktopChoices {
     }, lifetime)
   }
 
+  #others() {
+    const { wm } = this.ctx
+    return Array.from(wm.engine.frame.get().outputs.keys(), (key) => wm.outputs.get(key)).filter(
+      (other): other is DesktopOutput => Boolean(other) && other !== this.output,
+    )
+  }
+
+  /** All connected targets, including the ones an empty desktop can only focus. */
+  links(id: string | undefined) {
+    const moves = this.current(id)
+    return { targets: moves ? this.#outputs : this.#others(), moves }
+  }
+
+  /** A menu can display destinations while its own layer holds keyboard focus. */
   current(id: string | undefined) {
     const { wm, terminals } = this.ctx
     const mount = id && wm.views.mountOf(id)
     if (
       !id ||
       !mount ||
+      wm.engine.get(id)?.output !== this.output.id ||
       this.desktop.lifetime.aborted ||
-      wm.engine.focusedId === null ||
       !terminals.transfers.available(id, mount)
     ) {
       this.#mount = undefined
       this.#items = undefined
-      this.#outputs.length = 0
+      this.#outputs = []
       return
     }
-    const others = Array.from(wm.engine.frame.get().outputs.keys(), (key) =>
-      wm.outputs.get(key),
-    ).filter((other): other is DesktopOutput => Boolean(other) && other !== this.output)
+    const others = this.#others()
     if (
       this.#mount === mount &&
       others.length === this.#outputs.length &&
@@ -74,6 +86,7 @@ export class DesktopChoices {
         move: () => {
           if (
             !this.ctx.active() ||
+            wm.engine.focusedId === null ||
             this.desktop.lifetime.aborted ||
             this.#mount !== mount ||
             !this.#items?.includes(item)
@@ -108,6 +121,7 @@ export class DesktopWindows {
     const { main, signal, wm, bar } = this.ctx
     if (
       signal.aborted ||
+      !this.ctx.active() ||
       wm.engine.frame.get().outputs.get(MAIN_OUTPUT)?.presentation !== Presentation.Windows
     )
       return
@@ -117,7 +131,7 @@ export class DesktopWindows {
     const lifetime = AbortSignal.any([group, request.signal])
     try {
       const child = await openDesktopDocument(main.ownerDocument, lifetime)
-      if (!child.read() || lifetime.aborted) return request.abort()
+      if (!child.read() || lifetime.aborted || !this.ctx.active()) return request.abort()
       this.#present(child)
       bar.dismissBanner(OPEN_FAILED)
     } catch (error) {

@@ -1,174 +1,20 @@
-import { BootOutcomeKind } from '@waffle-os/runtime'
 import { expect, mock, spyOn, test } from 'bun:test'
-import { Workspaces } from '../../../src/desktop/actions'
-import {
-  App,
-  matchesApp,
-  Panel,
-  TITLE_HEIGHT,
-  type DesktopHost,
-  type Windows,
-} from '../../../src/desktop/contracts'
-import { desktopParts } from '../../../src/desktop/decoration'
-import { LiveDesktop } from '../../../src/desktop/live'
-import { onRelease } from '../../../src/desktop/lifetime'
+import { App, matchesApp, TITLE_HEIGHT } from '../../../src/desktop/contracts'
 import { BootFamily } from '../../../src/session/catalog'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../../src/session/shell-startup'
-import { Phase } from '../../../src/session/state'
-import { defaultParts } from '../../../src/ui/defaults'
-import { createShellHost } from '../../../src/ui/page-host'
-import { SessionStart } from '../../../src/ui/session-start'
-import { PowerMode, type DesktopPresentation, type ShellUiContext } from '../../../src/ui/shell/ui'
+import { PowerMode } from '../../../src/ui/shell/ui'
 import { ShellWm } from '../../../src/ui/shell/wm'
 import {
   CardLook,
-  type CardLookValue,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowKind,
   WmCommandKind as Op,
   WmShortcut,
 } from '../../../src/wm'
-import { fixture } from '../fixture'
-import {
-  desktopPage,
-  openControlledFakeTerminal,
-  prepareControlledFakeTerminal,
-} from '../fixtures/desktop'
 import { encode } from '../fixtures/terminal-view'
 import { makeUnit } from '../fixtures/payloads'
-
-await mock.module('../../../src/terminal/terminal', () => ({
-  openTerminal: openControlledFakeTerminal,
-  prepareTerminal: prepareControlledFakeTerminal,
-}))
-
-interface Installed {
-  readonly services: DesktopHost
-  readonly wm: Windows
-  readonly signal: AbortSignal
-  readonly spaces: Workspaces
-  readonly pending: Promise<unknown>[]
-}
-
-/** Run PageHost, ShellBinding, ShellWm, Terminals and Session. Only the renderers are absent. */
-function desktop() {
-  const app = fixture()
-  const page = desktopPage()
-  const { roots, slots } = page
-  Object.assign(roots.main.style, { getPropertyPriority: () => '' })
-  const views: Installed[] = []
-  const onCardLookChange = mock((_look: CardLookValue) => {})
-  const close = mock((_id: string) => {})
-  const focus = mock((_id: string | null) => {})
-  const overview = mock(() => true)
-  const dismissed = mock((_id: string) => true)
-  const failure = mock((_error: unknown) => {})
-  let locked = false
-  let reject = false
-  let context: ShellUiContext
-  let mode: LiveDesktop
-  const mount: ConstructorParameters<typeof LiveDesktop>[1] = (
-    main,
-    stage,
-    wm,
-    services,
-    signal,
-  ) => {
-    expect(stage).toBe(roots.stage)
-    expect(main).toBe(roots.main)
-    expect(wm).toBe(context.wm)
-    const spaces = new Workspaces(wm, signal)
-    const pending: Promise<unknown>[] = []
-    views.push({ services, signal, wm, spaces, pending })
-    onRelease(signal, services.settings.bind(main, services.setTerminalAppearance))
-    if (reject) throw new Error('Interrupted controls')
-    spaces.initialize(services.settings.snapshot().layout)
-    return {
-      clients: { closeRequested: close, focus },
-      activePanel: () => (locked ? Panel.Lock : undefined),
-      dismiss() {},
-      overview,
-      layerDismissed: dismissed,
-      perform(operation) {
-        pending.push(operation)
-      },
-    }
-  }
-  const presentation: DesktopPresentation = {
-    titleBarHeightPx: TITLE_HEIGHT,
-    parts: desktopParts,
-    mount(ctx) {
-      context = ctx
-      mode = new LiveDesktop(ctx, mount)
-      return mode
-    },
-  }
-  const host = createShellHost(
-    {
-      roots,
-      mode: ShellMode.Desktop,
-      pageKeys: true,
-      onPresentationError: failure,
-      onCardLookChange,
-    },
-    { presentation },
-  )
-  const attach = () => host.attach(slots, defaultParts)
-  const view = attach()
-
-  async function start() {
-    const open = SessionStart.prototype.open
-    using load = spyOn(SessionStart.prototype, 'open').mockImplementation(function (
-      this: SessionStart,
-    ) {
-      return open.call(this, async () => app.session)
-    })
-    using compositor = spyOn(app.session, 'openWayland').mockRejectedValue(
-      new Error('No browser Worker'),
-    )
-    using boot = spyOn(app.session, 'open')
-    const starting = host.start()
-    expect(views).toEqual([])
-    expect(roots.console.hidden).toBe(false)
-    page.type('early input')
-    await starting
-    expect(load).toHaveBeenCalledTimes(1)
-    expect(boot).toHaveBeenCalledTimes(1)
-    await boot.mock.results[0]!.value
-    expect(compositor).toHaveBeenCalledTimes(1)
-    expect(app.session.state.phase).toBe(Phase.Ready)
-    await Promise.all(views[0]!.pending)
-  }
-  return {
-    app,
-    attach,
-    view,
-    page,
-    host,
-    start,
-    views,
-    close,
-    onCardLookChange,
-    focus,
-    overview,
-    dismissed,
-    failure,
-    context: () => context,
-    mode: () => mode,
-    lock: (value = true) => {
-      locked = value
-    },
-    reject: () => {
-      reject = true
-    },
-    async shutdown() {
-      app.boots[0]?.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
-      await host.shutdown()
-    },
-  }
-}
+import { desktop } from './live-harness'
 
 test('the live presentation takes one first shell, keeps queued input and adds terminals through the page', async () => {
   using present = spyOn(ShellWm.prototype, 'present')

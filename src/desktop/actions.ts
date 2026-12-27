@@ -19,7 +19,6 @@ export const layoutTitles = {
   [LayoutMode.Scrolling]: 'Scrolling',
 }
 export const layouts = [LayoutMode.Floating, LayoutMode.Tiling, LayoutMode.Scrolling]
-const output = MAIN_OUTPUT
 const firstSpaces = 3
 const initialized = new WeakSet<Windows['engine']>()
 export const desktopNumber = (index: number) => 'Desktop ' + (index + 1)
@@ -37,18 +36,25 @@ export class Workspaces {
   readonly #wm: WorkspaceHost
   readonly #signal: AbortSignal
   #serial = 0
-  constructor(wm: WorkspaceHost, signal: AbortSignal) {
+  constructor(
+    wm: WorkspaceHost,
+    signal: AbortSignal,
+    readonly outputId: string = MAIN_OUTPUT,
+  ) {
     this.#wm = wm
     this.#signal = signal
     const [frame, set] = createSignal(wm.engine.frame.get())
     this.frame = frame
     wm.engine.frame.subscribe(set, signal)
   }
+  get primary() {
+    return this.outputId === MAIN_OUTPUT
+  }
   output() {
-    return this.frame().outputs.get(output)!
+    return this.frame().outputs.get(this.outputId)!
   }
   current() {
-    return this.currentFrame().outputs.get(output)!
+    return this.currentFrame().outputs.get(this.outputId)!
   }
   currentFrame() {
     return this.#wm.engine.frame.get()
@@ -67,7 +73,7 @@ export class Workspaces {
   initialize(layout: LayoutModeValue) {
     if (this.#signal.aborted || initialized.has(this.#wm.engine)) return
     const { activeWorkspaceId, workspaces } = this.current()
-    this.#wm.setLayout(layout)
+    this.#wm.setLayout(layout, this.outputId)
     if (workspaces.length === 1) {
       for (let i = 1; i < firstSpaces; i++) this.add()
       this.select(activeWorkspaceId)
@@ -79,13 +85,13 @@ export class Workspaces {
     let workspaceId: string
     do workspaceId = 'desk-' + ++this.#serial
     while (this.current().workspaces.some((s) => s.id === workspaceId))
-    this.run({ kind: Op.CreateWorkspace, output, workspaceId })
+    this.run({ kind: Op.CreateWorkspace, output: this.outputId, workspaceId })
   }
   remove(workspaceId: string) {
-    this.run({ kind: Op.RemoveWorkspace, output, workspaceId })
+    this.run({ kind: Op.RemoveWorkspace, output: this.outputId, workspaceId })
   }
   select(workspaceId: string) {
-    this.run({ kind: Op.SelectWorkspace, output, workspaceId })
+    this.run({ kind: Op.SelectWorkspace, output: this.outputId, workspaceId })
   }
   step(delta: -1 | 1) {
     const { activeWorkspaceId, workspaces } = this.current()
@@ -106,7 +112,7 @@ export class Workspaces {
         engine.canRunImmediately &&
         mount !== undefined &&
         views.mountKey(id) === key &&
-        views.registered(id, mount) === output,
+        views.registered(id, mount) === this.outputId,
     }
   }
   close(target: WindowTarget) {
@@ -117,9 +123,9 @@ export class Workspaces {
     const id = typeof target === 'string' ? target : target.id
     const { windows, layers } = this.currentFrame()
     const w = windows.get(id)
-    if (w?.output !== output) return
+    if (w?.output !== this.outputId) return
     const commands: WmCommand[] = [
-      { kind: Op.SelectWorkspace, output, workspaceId: w.workspaceId },
+      { kind: Op.SelectWorkspace, output: this.outputId, workspaceId: w.workspaceId },
       { kind: Op.Focus, id },
     ]
     if (layers.some((layer) => layer.id === OVERVIEW_LAYER.id))
@@ -131,9 +137,10 @@ export class Workspaces {
     this.run(...commands)
   }
   move(windowId: string, workspaceId: string) {
-    this.run({ kind: Op.MoveToWorkspace, windowId, workspaceId })
+    if (this.#wm.engine.get(windowId)?.output === this.outputId)
+      this.run({ kind: Op.MoveToWorkspace, windowId, workspaceId })
   }
   reorder(workspaceId: string, index: number) {
-    this.run({ kind: Op.ReorderWorkspace, output, workspaceId, index })
+    this.run({ kind: Op.ReorderWorkspace, output: this.outputId, workspaceId, index })
   }
 }

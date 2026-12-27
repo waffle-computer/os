@@ -1,6 +1,7 @@
 import type { Component } from 'solid-js'
 import type { ShellWm, TerminalAppearance } from '../ui'
 import { WindowKind, type LayoutModeValue, type WindowView } from '../wm'
+import type { BrowserDesktops } from './browser-desktops'
 import type { CardPicker } from './card-picker'
 import type { FilesModel } from './files'
 import type { Settings, Preferences } from './preferences'
@@ -46,6 +47,7 @@ export type Windows = Pick<
 
 /** What the controls may do on an already presented output. */
 export interface DesktopHost {
+  readonly desktops?: BrowserDesktops
   readonly cards: CardPicker
   readonly settings: Settings
   files(): FilesModel | undefined

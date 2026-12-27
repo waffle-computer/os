@@ -260,6 +260,30 @@ describe('multi-desktop keyboard routing', () => {
     return { h, side, canvas, standIn, field: add('textarea'), send }
   }
 
+  test('Escape on a secondary output dismisses only its own hosted layer', () => {
+    const h = createViews()
+    const side = attachSecondary(h)
+    try {
+      const field = side.doc.createElement('input')
+      side.root.append(field)
+      field.focus()
+      openLauncher(h)
+      const escape = () => trustedKey(field, { key: 'Escape', code: 'Escape' })
+      expect(escape().defaultPrevented).toBe(false)
+      expect(h.engine.layers).toEqual([launcher])
+      h.views.registerLayerElement(
+        launcher.id,
+        field as unknown as HTMLElement,
+        side.presentation.signal,
+      )
+      expect(escape().defaultPrevented).toBe(true)
+      expect(h.engine.layers).toHaveLength(0)
+    } finally {
+      side.owner.abort()
+      h.abort.abort()
+    }
+  })
+
   test('only the view of a terminal here that takes over from its stand-in leaves the launcher open', () => {
     const { h, side, canvas, standIn, field, send } = setupSideTerminal()
     openLauncher(h)

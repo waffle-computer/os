@@ -67,7 +67,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       if (d.signal.aborted || (windowId !== null && !selected?.current())) return
       wm.views.executeCommand(d.doc, id, windowId)
     },
-    lock: () => d.show(Panel.Lock),
+    lock: spaces.primary ? () => d.show(Panel.Lock) : undefined,
     apps: [App.Files, App.Settings, App.Editor, App.Terminal]
       .filter((app) => clients.available(app))
       .map((app) => ({
@@ -76,7 +76,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
         image: appIcons[app],
         run: () => clients.open(app),
       })),
-    settings: Object.values(SettingsPage).map((page) => ({
+    settings: (spaces.primary ? Object.values(SettingsPage) : []).map((page) => ({
       title: page,
       run: () => clients.openSettings(page),
       keywords: page === SettingsPage.Appearance ? 'wallpaper opacity blur' : '',
@@ -92,7 +92,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
     layouts: layouts.map((layout) => ({
       title: layoutTitles[layout],
       hint: output.layout === layout ? 'Current' : '',
-      run: () => wm.setLayout(layout),
+      run: () => wm.setLayout(layout, output.id),
     })),
     workspaces: workspaces(d, selected),
     programs: d.services.programs?.().map(({ name, path, aliases, copyPath }) => ({
@@ -115,10 +115,11 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
         hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
       }
     }),
-    themes: themeItems(d),
+    themes: spaces.primary ? themeItems(d) : undefined,
   })
   const unavailable = new Set<string>()
   if (!d.services.canOpenTerminal()) unavailable.add(WmShortcut.NewTerminal)
+  if (!spaces.primary) unavailable.add(WmShortcut.ToggleOverview)
   for (const item of ARRANGE_ENTRIES) {
     if (target && wm.engine.check(item.command(target))) unavailable.add(item.id)
   }

@@ -77,7 +77,7 @@ function launchChoices(d: Desktop, app: AppName, separate = false): Choice[] {
 
 export function desktopChoices(d: Desktop): Choice[] {
   const launch = launchChoices(d, App.Terminal).concat(launchChoices(d, App.Files))
-  return launch.concat([
+  const common = launch.concat([
     {
       title: 'Command bar',
       icon: Search,
@@ -86,6 +86,9 @@ export function desktopChoices(d: Desktop): Choice[] {
       separate: launch.length > 0,
     },
     { title: 'Workspaces', icon: PanelsTopLeft, run: () => d.show(Panel.Workspaces) },
+  ])
+  if (!d.spaces.primary) return common
+  return common.concat([
     { title: 'Change wallpaper', icon: Palette, run: () => d.appearance() },
     { title: 'Settings', icon: Settings, run: () => d.clients.open(App.Settings) },
     { title: 'Lock screen', icon: LockKeyhole, run: () => d.show(Panel.Lock), separate: true },

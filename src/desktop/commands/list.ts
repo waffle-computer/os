@@ -68,7 +68,7 @@ export interface CommandProviders {
   /** Snapshot this before the launcher layer takes focus. */
   readonly target: string | null
   execute(command: CatalogueEntry['id'], target: string | null): void
-  lock(): void
+  lock?(): void
   readonly apps?: readonly CommandItem[]
   readonly files?: readonly CommandItem[]
   readonly programs?: readonly CommandItem[]
@@ -132,7 +132,8 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   add(CommandGroup.Apps, CommandIcon.App, providers.apps)
   add(CommandGroup.Settings, CommandIcon.Preference, providers.settings)
   add(CommandGroup.Themes, CommandIcon.Theme, providers.themes)
-  add(CommandGroup.System, CommandIcon.Lock, [{ title: 'Lock screen', run: providers.lock }])
+  if (providers.lock)
+    add(CommandGroup.System, CommandIcon.Lock, [{ title: 'Lock screen', run: providers.lock }])
   add(CommandGroup.Windows, CommandIcon.Window, providers.windows)
   add(CommandGroup.Workspaces, CommandIcon.Workspace, providers.workspaces)
   add(CommandGroup.Window, CommandIcon.Window)

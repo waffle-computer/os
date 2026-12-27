@@ -334,7 +334,7 @@ export class DesktopUi implements ShellUi {
     const newTerminalAvailable = this.#canOpenTerminal()
     return {
       secondaryName: secondary?.name,
-      destinations: choices?.current(id),
+      destinations: choices?.current(wm.engine.focusedId === null ? undefined : id),
       dragHint: choices?.hint,
       ...this.#availability,
       readiness: this.#readiness,

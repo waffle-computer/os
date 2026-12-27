@@ -11,10 +11,12 @@ import {
   type ShellUi,
   type ShellUiContext,
 } from '../ui/shell/ui'
+import type { SecondaryDesktopDocument } from '../ui/desktop-document'
 import type { ShellAvailability } from '../ui/shell/parts'
 import { resolveClipboard } from '../clipboard'
 import { MAIN_OUTPUT, OVERVIEW_LAYER, WindowKind, type LayerEntry, type WmFrame } from '../wm'
 import { Panel, type DesktopHost } from './contracts'
+import { browserDesktops, type BrowserDesktops } from './browser-desktops'
 import { cardPicker } from './card-picker'
 import { FilesModel } from './files/model'
 import { onRelease } from './lifetime'
@@ -70,7 +72,7 @@ export class LiveDesktop implements ShellUi {
   readonly #shell = createSignal<ShellReadiness>(ShellReadiness.Starting)
   readonly #clipboard = createSignal(false)
   #state = STOPPED
-  #controls?: Controls
+  readonly #controls = new Map<string, Controls>()
   #owner?: AbortController
 
   constructor(
@@ -124,7 +126,8 @@ export class LiveDesktop implements ShellUi {
     if (state.live && !state.following && !session) state = STOPPED
     const previous = this.#state
     this.#state = state
-    if (this.#controls && state.live && state.following && previous.following) return
+    if (this.#controls.has(MAIN_OUTPUT) && state.live && state.following && previous.following)
+      return
     this.#retire()
     if (!state.live) {
       this.shellChanged(ShellReadiness.Starting)
@@ -137,15 +140,44 @@ export class LiveDesktop implements ShellUi {
     const { signal } = owner
     const [files, setFiles] = createSignal<FilesModel>()
     const services = this.#services(signal, session, files)
-    const controls = this.mount(ctx.main, ctx.stage, ctx.wm, services, signal)
+    const desktops = browserDesktops(ctx, signal, {
+      dismissPanels: () => this.#dismissPanels(),
+      attach: (child, navigation) => this.#attach(child, navigation, services),
+    })
+    const controls = this.mount(ctx.main, ctx.stage, ctx.wm, { ...services, desktops }, signal)
     signal.throwIfAborted()
-    this.#controls = controls
+    this.#controls.set(MAIN_OUTPUT, controls)
     if (session) controls.perform(connectFiles(session, signal, setFiles))
+  }
+
+  #attach(child: SecondaryDesktopDocument, desktops: BrowserDesktops, host: DesktopHost) {
+    const { stage, lifetime } = child
+    const services: DesktopHost = {
+      desktops,
+      settings: host.settings,
+      cards: host.cards,
+      files: () => undefined,
+      canOpenTerminal: () => !lifetime.aborted && host.canOpenTerminal(),
+      newTerminal: () => {
+        if (!lifetime.aborted && host.canOpenTerminal()) this.newTerminal(desktops.id)
+      },
+      restoreFocus: () => {
+        if (!lifetime.aborted) host.restoreFocus()
+      },
+    }
+    const controls = this.mount(stage.parentElement!, stage, this.ctx.wm, services, lifetime)
+    lifetime.throwIfAborted()
+    this.#controls.set(desktops.id, controls)
+    onRelease(lifetime, () => this.#controls.delete(desktops.id))
+  }
+
+  #dismissPanels() {
+    for (const controls of this.#controls.values()) controls.dismiss(false)
   }
 
   #retire() {
     const owner = this.#owner
-    this.#controls = undefined
+    this.#controls.clear()
     this.#owner = undefined
     owner?.abort()
   }
@@ -177,7 +209,12 @@ export class LiveDesktop implements ShellUi {
         programSearch(
           session,
           resolveClipboard(ctx.main.ownerDocument.defaultView?.navigator?.clipboard ?? null),
-          () => Boolean(local() && ctx.active() && this.#controls?.activePanel() !== Panel.Lock),
+          () =>
+            Boolean(
+              local() &&
+              ctx.active() &&
+              this.#controls.get(MAIN_OUTPUT)?.activePanel() !== Panel.Lock,
+            ),
         ),
       canOpenTerminal,
       newTerminal: () => {
@@ -203,30 +240,32 @@ export class LiveDesktop implements ShellUi {
 
   newTerminal(output = MAIN_OUTPUT) {
     const { ctx } = this
-    const d = this.#controls
+    const d = this.#controls.get(output)
     if (!d || this.#state.following || d.activePanel() === Panel.Lock || !ctx.active()) return
     if (!ctx.wm.views.newTerminalAvailable || !ctx.session()?.canRequestTerminal) return
-    d.dismiss(false)
-    if (this.#controls === d && ctx.active()) d.perform(ctx.newTerminal(output))
+    this.#dismissPanels()
+    if (this.#controls.get(output) === d && ctx.active()) d.perform(ctx.newTerminal(output))
   }
 
   closeRequested(id: string) {
-    this.#controls?.clients.closeRequested(id)
+    this.#controls.get(MAIN_OUTPUT)?.clients.closeRequested(id)
   }
 
   focusChanged(id: string | null, takeFocus: boolean) {
     if (!id || !takeFocus || this.ctx.wm.engine.get(id)?.kind !== WindowKind.App) return
-    if (!this.#controls?.activePanel()) this.#controls?.clients.focus(id)
+    const d = this.#controls.get(MAIN_OUTPUT)
+    if (!d?.activePanel()) d?.clients.focus(id)
   }
 
   focusCleared() {}
 
   layerDismissed(layer: LayerEntry) {
-    return this.#controls?.layerDismissed(layer.id) ?? false
+    for (const d of this.#controls.values()) if (d.layerDismissed(layer.id)) return true
+    return false
   }
 
   toggleOverview() {
-    const d = this.#controls
+    const d = this.#controls.get(MAIN_OUTPUT)
     if (!d || d.activePanel() === Panel.Lock) return false
     return d.overview()
   }

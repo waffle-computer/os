@@ -28,7 +28,8 @@ export function TopBar({ desktop: d }: { desktop: Desktop }) {
   const output = () => d.spaces.output()
   const fullScreen = () => {
     const { windows, focusedId } = d.spaces.frame()
-    return focusedId && windows.get(focusedId)?.fullscreen ? focusedId : undefined
+    const front = focusedId && windows.get(focusedId)
+    return front && front.output === d.spaces.outputId && front.fullscreen ? focusedId : undefined
   }
   function exitFullScreen(id: string) {
     if (d.wm.views.executeCommand(d.doc, WmShortcut.ToggleFullscreen, id)) d.services.restoreFocus()
