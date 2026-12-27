@@ -1,0 +1,237 @@
+.settings-options {
+  --row-inset: 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+
+  & .settings-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: var(--settings-row);
+    padding-inline: var(--row-inset);
+    border-radius: 0;
+    text-align: left;
+  }
+
+  & .settings-row + .settings-row {
+    border-top: 1px solid var(--border);
+  }
+
+  & .settings-row > span:first-child,
+  & .settings-row > label {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
+  & .row-label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 480;
+  }
+
+  & .row-label svg {
+    flex: none;
+    color: var(--settings-muted);
+  }
+
+  & .settings-row:has(input:focus-visible),
+  & button.settings-row:focus-visible {
+    outline: 2px solid var(--settings-focus);
+    outline-offset: -3px;
+    border-radius: 7px;
+  }
+
+  & input:focus-visible {
+    outline: none;
+  }
+
+  & button.lock-row:active {
+    scale: none;
+    background: var(--hi);
+  }
+}
+
+.settings-reading,
+.row-detail {
+  text-align: right;
+  color: var(--settings-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-reading {
+  width: 44px;
+  white-space: nowrap;
+}
+
+.settings-toggle {
+  flex: none;
+  width: 37px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--fg) 17%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 40%, transparent);
+
+  & > div {
+    width: 16px;
+    height: 16px;
+    background: var(--fg);
+    border-radius: 50%;
+    box-shadow: 0 1px 3px #0004;
+  }
+
+  &[data-checked] {
+    background: var(--settings-accent);
+  }
+
+  &[data-checked] > div {
+    transform: translateX(15px);
+    background: var(--bg);
+  }
+}
+
+.waffle-settings input[type='range'] {
+  --thumb: 16px;
+  --rest: color-mix(in srgb, var(--fg) 25%, var(--bg));
+  --track: linear-gradient(to right, var(--settings-accent) var(--fill), var(--rest) var(--fill));
+  --thumb-shadow: 0 0 0 1px var(--bg), 0 1px 4px #0005;
+  appearance: none;
+  width: 39%;
+  min-width: 0;
+  height: var(--settings-row);
+  margin: 0;
+  cursor: pointer;
+
+  &::-webkit-slider-runnable-track {
+    height: 5px;
+    border-radius: 5px;
+    background: var(--track);
+  }
+
+  &::-moz-range-track {
+    height: 5px;
+    border-radius: 5px;
+    background: var(--track);
+  }
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    margin-top: calc((5px - var(--thumb)) / 2);
+    width: var(--thumb);
+    height: var(--thumb);
+    border-radius: 50%;
+    background: var(--fg);
+    box-shadow: var(--thumb-shadow);
+  }
+
+  &::-moz-range-thumb {
+    width: var(--thumb);
+    height: var(--thumb);
+    border: 0;
+    border-radius: 50%;
+    background: var(--fg);
+    box-shadow: var(--thumb-shadow);
+  }
+}
+
+.waffle-settings .font-heading {
+  justify-content: start;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-terminal {
+  --line-height: 1.52;
+  --lines: 6;
+  --padding: 17px;
+  font: 450 var(--font)/var(--line-height) var(--mono);
+  letter-spacing: -0.015em;
+  background: var(--background);
+  color: var(--foreground);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
+  /* Keep the slider still as the sample grows. */
+  min-height: calc(var(--lines) * var(--max-font) * var(--line-height) + 2 * var(--padding));
+  padding: var(--padding);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+
+  & b {
+    color: var(--bright_blue);
+  }
+
+  & span {
+    color: var(--bright_magenta);
+  }
+
+  & strong {
+    color: var(--green);
+  }
+
+  & code {
+    font: inherit;
+    display: inline-block;
+  }
+}
+
+.settings-layouts + .settings-options,
+.settings-panel p + .settings-options {
+  margin-top: 24px;
+}
+
+.settings-terminal + .settings-options {
+  margin-top: 12px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .waffle-settings[data-motion='true']
+    .settings-row:not(:has(:focus-visible))
+    .settings-toggle
+    > div {
+    transition: transform 160ms var(--settings-ease);
+  }
+}
+
+@container settings (max-width: 570px) {
+  .settings-options {
+    --row-inset: 11px;
+  }
+
+  .settings-options .settings-row,
+  .settings-options .row-label {
+    gap: 7px;
+  }
+
+  .settings-reading,
+  .row-detail {
+    font-size: 12px;
+  }
+
+  .settings-reading {
+    width: 38px;
+  }
+}
+
+@container settings (max-width: 430px) {
+  .settings-terminal {
+    --lines: 7;
+    --padding: 13px;
+  }
+}
+
+@container settings (max-width: 350px) {
+  .waffle-settings input[type='range'] {
+    width: 33%;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .waffle-settings input[type='range'] {
+    --thumb: 22px;
+  }
+}

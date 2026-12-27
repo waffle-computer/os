@@ -1,12 +1,15 @@
 import { Button } from '@kobalte/core/button'
-import { Keyboard, Palette, PanelsTopLeft, Terminal } from '@lucide/solid'
+import { ALargeSmall, Keyboard, Palette, PanelsTopLeft, Terminal } from '@lucide/solid'
 import { createEffect, createSignal, For, Show } from 'solid-js'
 import type { LayoutModeValue } from '../../wm'
+import type { shortcuts } from '../keys'
 import { ranges, type Settings } from '../preferences'
 import { Appearance } from './appearance'
-import { ariaState, Heading, Range, type SettingsView } from './controls'
+import { ariaState, Range, type SettingsView } from './controls'
 import { Desktop } from './desktop'
+import { Shortcuts } from './shortcuts'
 import './settings.css'
+import './details.css'
 
 export const SettingsPage = {
   Appearance: 'Appearance',
@@ -22,7 +25,8 @@ interface SettingsProps {
   page: SettingsPageValue
   layout: (layout: LayoutModeValue) => void
   lock: () => void
-  shortcuts: readonly { title: string; keys: string }[]
+  shortcuts: ReturnType<typeof shortcuts>
+  phone: boolean
 }
 
 const icons = {
@@ -43,7 +47,13 @@ export function SettingsApp(props: SettingsProps) {
   const panels = {
     [SettingsPage.Appearance]: () => <Appearance model={props.model} prefs={prefs()} />,
     [SettingsPage.Desktop]: () => (
-      <Desktop model={props.model} prefs={prefs()} layout={props.layout} lock={props.lock} />
+      <Desktop
+        model={props.model}
+        prefs={prefs()}
+        phone={props.phone}
+        layout={props.layout}
+        lock={props.lock}
+      />
     ),
     [SettingsPage.Terminal]: () => <TerminalSettings model={props.model} prefs={prefs()} />,
     [SettingsPage.Shortcuts]: () => <Shortcuts shortcuts={props.shortcuts} />,
@@ -68,7 +78,7 @@ export function SettingsApp(props: SettingsProps) {
         <Show when={page()} keyed>
           {(name) => (
             <section class='settings-panel' aria-label={name}>
-              <h2>{name}</h2>
+              <h2 class='sr-only'>{name}</h2>
               {panels[name]()}
             </section>
           )}
@@ -81,17 +91,27 @@ export function SettingsApp(props: SettingsProps) {
 function TerminalSettings(props: SettingsView) {
   return (
     <>
-      <Heading title='Preview' />
-      <div class='settings-terminal'>
-        <span>waffle</span> <span>~/Projects</span>
-        <br />
-        <span>❯ </span>git status
+      <header class='font-heading'>
+        <h3>JetBrains Mono</h3>
+        <span>{props.prefs.font} px</span>
+      </header>
+      <div class='settings-terminal' style={{ '--max-font': ranges.font.max + 'px' }}>
+        <b>waffle-os</b> <span>main</span>{' '}
+        <code>
+          <strong>❯</strong> git status
+        </code>
         <br />
         On branch main
+        <br />
+        Working tree clean
+        <br />
+        <br />
+        <strong>❯</strong> echo '0 O 1 l I'
+        <br />0 O 1 l I
       </div>
-      <Heading title='JetBrains Mono' />
       <div class='settings-options'>
         <Range
+          icon={ALargeSmall}
           label='Font size'
           bounds={ranges.font}
           value={props.prefs.font}
@@ -99,20 +119,5 @@ function TerminalSettings(props: SettingsView) {
         />
       </div>
     </>
-  )
-}
-
-function Shortcuts(props: Pick<SettingsProps, 'shortcuts'>) {
-  return (
-    <div class='settings-options'>
-      <For each={props.shortcuts}>
-        {(shortcut) => (
-          <div class='settings-row'>
-            <span>{shortcut.title}</span>
-            <kbd>{shortcut.keys}</kbd>
-          </div>
-        )}
-      </For>
-    </div>
   )
 }

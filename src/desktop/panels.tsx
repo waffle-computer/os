@@ -15,7 +15,7 @@ import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { Overview } from './overview'
 import { ContextMenu } from './context-menu'
-import { now, today } from './bars'
+import { now, today } from './clock'
 import type { Desktop } from './shell'
 import waffle from './waffle.png'
 

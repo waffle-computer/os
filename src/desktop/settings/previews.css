@@ -11,18 +11,18 @@
 }
 
 .settings-photos {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
 }
 
 .waffle-settings :is(.settings-themes, .settings-layouts) button {
   flex-direction: column;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 460;
   overflow-wrap: anywhere;
 
   &[aria-pressed='true'] {
-    color: var(--accent);
+    color: var(--settings-accent);
     font-weight: 620;
   }
 }
@@ -42,16 +42,6 @@
 .waffle-settings .settings-photos button {
   aspect-ratio: 1.55;
   min-height: 44px;
-}
-
-.waffle-settings .settings-photos .settings-upload {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  border: 1px dashed var(--muted);
-  box-shadow: none;
-  color: var(--sub);
-  font-size: 11px;
 }
 
 .waffle-settings :is(.settings-preview, .settings-photos) img {
@@ -108,12 +98,12 @@
 
 .waffle-settings [aria-pressed='true'] > .settings-preview,
 .waffle-settings .settings-photos button[aria-pressed='true'] {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--settings-accent);
   outline-offset: 2px;
 }
 
 .waffle-settings :is(.settings-layouts, .settings-themes, .settings-photos) button:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--settings-focus);
   outline-offset: 4px;
 }
 
@@ -125,8 +115,8 @@
   height: 17px;
   display: grid;
   place-items: center;
-  background: var(--accent);
-  color: var(--dark_background);
+  background: var(--settings-accent);
+  color: var(--bg);
   border-radius: 50%;
   box-shadow: 0 1px 4px #0006;
 }
@@ -177,7 +167,6 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .waffle-settings .settings-photos .settings-upload:hover,
   .settings-layouts button:hover .settings-preview {
     background: var(--hover);
   }
@@ -193,17 +182,78 @@
   }
 }
 
+.waffle-settings header :is(.all-themes, .settings-upload) {
+  gap: 5px;
+  flex: none;
+  padding: 5px 8px;
+  margin: -4px -8px;
+  color: var(--settings-accent);
+  font-size: 13px;
+  font-weight: 530;
+}
+
+.waffle-settings .wall-heading span {
+  margin-right: auto;
+}
+
+.settings-panel:has(.gallery-heading) {
+  padding-top: 0;
+  scroll-padding-top: 68px;
+}
+
+.waffle-settings .appearance .gallery-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  padding: 16px var(--gutter);
+  margin: 0 calc(-1 * var(--gutter)) 18px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+
+  & button {
+    justify-self: start;
+  }
+}
+
+.gallery-heading + .settings-themes {
+  row-gap: 20px;
+}
+
+[data-popper-positioner]:has(> .settings-tip) {
+  pointer-events: none;
+}
+
+.settings-tip {
+  /* Kobalte sets this inline. Leave buttons under a neighboring tip reachable. */
+  pointer-events: none !important;
+  z-index: 4;
+  width: max-content;
+  max-width: min(245px, var(--kb-popper-content-available-width, 90vw));
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--bg);
+  box-shadow:
+    0 4px 14px #0004,
+    inset 0 0 0 1px var(--border);
+  color: var(--fg);
+  font: 500 13px/1.4 var(--sans);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 @container settings (max-width: 690px) {
   .settings-themes {
-    gap: 9px;
+    gap: 10px;
   }
 
-  .waffle-settings .settings-themes button {
-    font-size: 11px;
+  .waffle-settings :is(.settings-themes, .settings-layouts) button {
+    font-size: 12px;
   }
 
   .settings-photos {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -213,24 +263,12 @@
     gap: 13px;
   }
 
-  .waffle-settings .settings-themes button {
-    font-size: 12px;
-  }
-
   .settings-photos {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 13px;
+    gap: 12px;
   }
-}
 
-.waffle-settings .all-themes {
-  padding: 5px 8px;
-  margin: -4px -8px;
-  color: var(--accent);
-  font-size: 12px;
-}
-@media (pointer: coarse) {
-  .waffle-settings .all-themes {
-    min-height: 44px;
+  .settings-themes .settings-preview,
+  .waffle-settings .settings-photos button {
+    aspect-ratio: 1.9;
   }
 }

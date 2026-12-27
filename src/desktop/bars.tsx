@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup } from 'solid-js'
+import { For, Show } from 'solid-js'
 import {
   PanelsTopLeft,
   LayoutDashboard,
@@ -11,6 +11,7 @@ import {
 import { LayoutMode } from '../wm'
 import { App, Panel, pinned, type AppName } from './contracts'
 import { desktopNumber, layoutTitles } from './actions'
+import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import waffle from './waffle.png'
 
@@ -23,28 +24,10 @@ const diagrams = {
   [LayoutMode.Tiling]: LayoutDashboard,
   [LayoutMode.Scrolling]: Columns3,
 }
-const TICK = 1000
-export const today = (date: Date, long = false) =>
-  date.toLocaleDateString('en-US', {
-    weekday: long ? 'long' : 'short',
-    month: long ? 'long' : 'short',
-    day: 'numeric',
-  })
-export function now() {
-  const [date, setDate] = createSignal(new Date())
-  const timer = window.setInterval(() => setDate(new Date()), TICK)
-  onCleanup(() => window.clearInterval(timer))
-  return date
-}
 
 function Clock({ desktop: d }: { desktop: Desktop }) {
   const date = now()
-  const time = () =>
-    date().toLocaleTimeString('en-US', {
-      hour: d.prefs().clock24 ? '2-digit' : 'numeric',
-      minute: '2-digit',
-      hourCycle: d.prefs().clock24 ? 'h23' : 'h12',
-    })
+  const time = () => formatTime(date(), d.prefs().clock24)
   return (
     <div class='desktop-time flex min-w-0 items-center'>
       <span class='desktop-day'>{today(date())}</span>

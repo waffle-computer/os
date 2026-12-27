@@ -107,6 +107,7 @@ export class Clients {
           page={this.#page[0]()}
           lock={lock}
           shortcuts={shortcuts(wm.keys)}
+          phone={spaces.phone()}
           layout={(mode) => wm.setLayout(mode)}
         />
       )

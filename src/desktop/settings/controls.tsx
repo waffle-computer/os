@@ -1,4 +1,5 @@
 import { Switch } from '@kobalte/core/switch'
+import type { LucideIcon } from '@lucide/solid'
 import { Show } from 'solid-js'
 import type { Preferences, Settings } from '../preferences'
 
@@ -16,13 +17,14 @@ export function Heading(props: { title: string; detail?: string }) {
     <header>
       <h3>{props.title}</h3>
       <Show when={props.detail}>
-        <span title={props.detail}>{props.detail}</span>
+        <span>{props.detail}</span>
       </Show>
     </header>
   )
 }
 
 interface RangeProps {
+  icon: LucideIcon
   label: string
   bounds: { min: number; max: number }
   value: number
@@ -31,11 +33,15 @@ interface RangeProps {
 }
 
 export function Range(props: RangeProps) {
+  const Icon = props.icon
   const reading = () => props.value + (props.unit ?? ' px')
   const fill = () => (props.value - props.bounds.min) / (props.bounds.max - props.bounds.min)
   return (
     <label class='settings-row'>
-      <span>{props.label}</span>
+      <span class='row-label'>
+        <Icon size={16} aria-hidden='true' />
+        {props.label}
+      </span>
       <input
         type='range'
         min={props.bounds.min}
@@ -55,9 +61,12 @@ export function Range(props: RangeProps) {
 
 export function Toggle(props: {
   label: string
+  icon: LucideIcon
+  detail?: string
   checked: boolean
   change: (checked: boolean) => void
 }) {
+  const Icon = props.icon
   return (
     <Switch class='settings-row' checked={props.checked} onChange={props.change}>
       <Switch.Input
@@ -73,7 +82,13 @@ export function Toggle(props: {
           cursor: 'pointer',
         }}
       />
-      <Switch.Label>{props.label}</Switch.Label>
+      <Switch.Label class='row-label'>
+        <Icon size={16} aria-hidden='true' />
+        {props.label}
+      </Switch.Label>
+      <Show when={props.detail}>
+        <Switch.Description class='row-detail'>{props.detail}</Switch.Description>
+      </Show>
       <Switch.Control class='settings-toggle'>
         <Switch.Thumb />
       </Switch.Control>
