@@ -5,5 +5,6 @@ import tailwind from '@tailwindcss/vite'
 
 export default defineConfig({
   root: 'desktop-preview',
-  plugins: [waffle(), solid(), tailwind()],
+  // Keep the HTTP diagnostics endpoint off. Only the Files smoke installs the browser bridge.
+  plugins: [waffle(), solid({ diagnostics: false }), tailwind()],
 })

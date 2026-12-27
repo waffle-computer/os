@@ -19,6 +19,7 @@
         "@ghostty-webgpu/line-editor": "0.0.5",
         "@playwright/test": "1.66.1",
         "@shaulavo/standards": "0.2.20",
+        "@solidjs/diagnostics": "2.0.5",
         "@solidjs/vite-plugin": "3.0.1",
         "@solidjs/web": "2.0.5",
         "@tailwindcss/vite": "4.3.5",
@@ -352,6 +353,8 @@
     "@solidjs/compiler-wasm32-wasi": ["@solidjs/compiler-wasm32-wasi@2.0.5", "", { "dependencies": { "@emnapi/core": "1.11.3", "@emnapi/runtime": "1.11.3", "@napi-rs/wasm-runtime": "^1.1.6" } }, "sha512-JR4gRqR2b+QMRcunp3rPCJOyBumvroxscZFt4z6+GmzoHcpLX8bbNGwdOQcIxxL8XlNkrqIYuSCx/BIFEDBqnA=="],
 
     "@solidjs/compiler-win32-x64-msvc": ["@solidjs/compiler-win32-x64-msvc@2.0.5", "", { "os": "win32", "cpu": "x64" }, "sha512-E4YFGvCf62gy2l9N918RKFbOZKxIFU567gByGzNn5cxbj1trASiQXB7m6QL9LMhbO2rBANrTCvwi+FUTzfawOw=="],
+
+    "@solidjs/diagnostics": ["@solidjs/diagnostics@2.0.5", "", { "dependencies": { "@solidjs/signals": "^2.0.5" }, "peerDependencies": { "@solidjs/web": "^2.0.5", "solid-js": "^2.0.5", "vitest": ">=2.0.0" }, "optionalPeers": ["vitest"] }, "sha512-4p3qRFL5xZyIn/QP/qi5CDp2ZU7Bon7axf+fUg+j+/GIw9Oigwp4HR0Pw1Klh03jtCnrZypxWyD/8joBf6+Jvg=="],
 
     "@solidjs/signals": ["@solidjs/signals@2.0.5", "", {}, "sha512-oiqlo1pQYs6YjXqmdHv7Iw8K8LPUeez0JHrLCViZg7JfPGyF+0yTjPLoI9tsW6GIla6dPwFuVX+1ChSWpuGugQ=="],
 

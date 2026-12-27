@@ -6,6 +6,11 @@ const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
 const SOLID = CONSUMERS + 'solid.ts'
 const SOLID_PACKAGES = new Set(['solid-js', '@solidjs/web'])
+const DIAGNOSTICS_OWNERS = new Map([
+  ['@solidjs/diagnostics', 'tests/desktop/solid.dev.ts'],
+  ['@solidjs/diagnostics/playwright', 'tests/desktop/solid.dev.ts'],
+  ['@solidjs/diagnostics/browser', 'desktop-preview/files-consumer.tsx'],
+])
 const PUBLIC = new Set([
   WM,
   'src/ui',
@@ -89,6 +94,8 @@ function allowed(file: string, spec: string): boolean {
   // Unit tests load staged server files from disk. Only browser code loads live page chunks by URL.
   const unit = file.startsWith('tests/unit/')
   if (spec.startsWith(DYNAMIC)) return unit
+  const diagnosticsOwner = DIAGNOSTICS_OWNERS.get(spec)
+  if (diagnosticsOwner) return file === diagnosticsOwner
   if (SOLID_PACKAGES.has(spec))
     return file === SOLID || file.startsWith('src/desktop/') || file.startsWith('desktop-preview/')
   if (/^(?:solid-js|@solidjs)(?:[/?#]|$)/.test(spec)) return false

@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js'
 import { isDev, render } from '@solidjs/web'
+import { installDiagnosticsBridge } from '@solidjs/diagnostics/browser'
 import { createBrowserDispatcher } from '@shaulavo/hotkeys'
 import { createRuntime } from '@waffle-os/runtime'
 import { desktopFiles, Kind } from '../src/session/home/files'
@@ -23,6 +24,7 @@ function subscriptions(model: FilesModel) {
 
 /** A second consumer can replace the model without remounting Files. */
 async function mountFiles() {
+  installDiagnosticsBridge()
   await using setup = new AsyncDisposableStack()
   const runtime = createRuntime({ filesystem: { storage: 'memory' } })
   setup.defer(() => runtime.dispose())

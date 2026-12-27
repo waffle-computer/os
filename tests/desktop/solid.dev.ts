@@ -1,7 +1,7 @@
 import { expect, test as base } from '@playwright/test'
+import { expectNoDiagnostics, expectNoSilentHolds, serializeArtifact } from '@solidjs/diagnostics'
+import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright'
 import type { FilesPage } from '../../desktop-preview/files-consumer'
-
-const filesDriver = { type: 'module', url: '/files-consumer.tsx' }
 
 const test = base.extend({
   page: async ({ page }, use) => {
@@ -58,7 +58,6 @@ test('the development desktop navigates and updates Files without Solid diagnost
 test('Files preserves focus on external changes and releases each model', async ({ page }) => {
   // Each page owns one Waffle runtime. This consumer also owns its two Homes.
   await page.goto('/files-consumer.html')
-  await page.addScriptTag(filesDriver)
   const files = await page.evaluateHandle(() => (window as FilesPage).filesDriver.mountFiles())
   const subscriptions = () => files.evaluate((client) => client.subscriptions())
   const items = page.getByRole('list', { name: 'Folder contents' })
@@ -71,12 +70,24 @@ test('Files preserves focus on external changes and releases each model', async 
     await search.click()
     const filter = page.getByRole('searchbox', { name: 'Filter this folder' })
     await expect(filter).toBeFocused()
-    await filter.fill('note')
+    await expect(notes).toBeVisible()
+    const scenario = 'files-filter-folder'
+    const { artifact } = await captureBrowserArtifact(page, () => filter.fill('book'), { scenario })
+    await test.info().attach(`${scenario}.json`, {
+      contentType: 'application/json',
+      body: serializeArtifact(artifact),
+    })
+    expectNoDiagnostics(artifact)
+    expectNoSilentHolds(artifact)
+    expect(artifact.attribution?.reruns.map((run) => run.interaction)).toContainEqual(
+      expect.objectContaining({ name: 'input', target: 'input' }),
+    )
+    await expect(items).toHaveText('No matching files')
     await filter.evaluate((input: HTMLInputElement) => input.setSelectionRange(1, 3))
     await files.evaluate((client) => client.add('notebook'))
     await expect(items.getByText('notebook')).toBeVisible()
     await expect(filter).toBeFocused()
-    await expect(filter).toHaveValue('note')
+    await expect(filter).toHaveValue('book')
     expect(
       await filter.evaluate((input: HTMLInputElement) => [
         input.selectionStart,
@@ -121,7 +132,7 @@ test('an open command bar keeps its selection across Home updates and releases i
   await page.goto('/')
   const launcher = page.getByRole('button', { name: 'Command bar', exact: true })
   await expect(launcher).toBeVisible()
-  await page.addScriptTag(filesDriver)
+  await page.addScriptTag({ type: 'module', url: '/files-consumer.tsx' })
   const home = await page.evaluateHandle(() => (window as FilesPage).filesDriver.observeSearch())
   const subscriptions = () => home.evaluate((client) => client.active())
   const query = page.getByRole('combobox', { name: 'Search commands' })

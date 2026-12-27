@@ -121,7 +121,7 @@ export default defineConfig({
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
   plugins: [
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
-    solid(),
+    solid({ diagnostics: false }),
     tailwind(),
     inlineStyles,
     firmwareInfo(),
