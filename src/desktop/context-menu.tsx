@@ -104,14 +104,16 @@ function position(menu: HTMLElement, stage: HTMLElement, { point }: Context) {
   menu.style.top = y - host.top + 'px'
 }
 
-export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context: Context }) {
+export function ContextMenu(props: { desktop: Desktop; context: Context }) {
   let menu!: HTMLElement
-  const current = () => d.hasContext(context)
-  const dismiss = () => {
-    if (current()) d.dismiss()
-  }
   onSettled(() => {
+    const d = props.desktop
+    const context = props.context
+    const current = () => d.hasContext(context)
     if (!current()) return
+    const dismiss = () => {
+      if (current()) d.dismiss()
+    }
     const place = () => {
       if (current()) position(menu, d.stage, context)
     }
@@ -143,7 +145,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
           aria-label={choice.title}
           aria-description={choice.hint}
           tabindex={MENU_ITEM_TAB_INDEX}
-          onClick={() => d.pickContext(context, choice)}
+          onClick={() => props.desktop.pickContext(props.context, choice)}
         >
           <Icon size={split ? 19 : 16} />
           <span>{split ? choice.title.split(' ')[0] : choice.title}</span>
@@ -172,15 +174,15 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
         menu = n
       }}
       role='menu'
-      aria-label={context.label}
+      aria-label={props.context.label}
     >
-      <Show when={context.icon}>
+      <Show when={props.context.icon}>
         <h3>
-          <img src={context.icon} alt='' />
-          <bdi>{context.label}</bdi>
+          <img src={props.context.icon} alt='' />
+          <bdi>{props.context.label}</bdi>
         </h3>
       </Show>
-      <For each={context.choices}>{row}</For>
+      <For each={props.context.choices}>{row}</For>
     </section>
   )
 }
