@@ -348,12 +348,8 @@ test('shell startup failures use the WASI code even if the text says otherwise',
 const RETRY = 'The shell could not start. Check your connection and try again.'
 const RELOAD = 'The shell could not start. The site did not send a file it needs. Reload the page.'
 
-for (const { reason, advice } of [
-  { reason: RuntimeFileFailure.UNREACHABLE, advice: RETRY },
-  { reason: RuntimeFileFailure.REFUSED, advice: RELOAD },
-  { reason: RuntimeFileFailure.INVALID, advice: RELOAD },
-  { reason: RuntimeFileFailure.OTHER_VERSION, advice: RELOAD },
-]) {
+for (const reason of Object.values(RuntimeFileFailure)) {
+  const advice = reason === RuntimeFileFailure.UNREACHABLE ? RETRY : RELOAD
   test(`a shell without its download (${reason}) gives the advice for it`, async () => {
     const { terminals, requests, refusals, downloads } = boot()
     const file = new RuntimeFileError(new URL('https://waffle.test/wafflify.wasm'), reason)

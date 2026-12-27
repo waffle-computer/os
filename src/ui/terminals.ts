@@ -45,11 +45,10 @@ const RELOAD_ADVICE = `${SHELL_FAILED} The site did not send a file it needs. Re
 type MissingFile = NonNullable<ShellFailure['file']>
 
 /** Advice for a file whose download prevented the shell from starting. */
-const DOWNLOAD_ADVICE: Readonly<Record<MissingFile['reason'], string>> = {
-  unreachable: `${SHELL_FAILED} Check your connection and try again.`,
-  refused: RELOAD_ADVICE,
-  invalid: RELOAD_ADVICE,
-  'other-version': RELOAD_ADVICE,
+const UNREACHABLE = 'unreachable'
+function downloadAdvice(file: MissingFile) {
+  if (file.reason === UNREACHABLE) return `${SHELL_FAILED} Check your connection and try again.`
+  return RELOAD_ADVICE
 }
 
 const MEMORY_ADVICE = `${SHELL_FAILED} There is not enough memory. Close other tabs and try again.`
@@ -57,7 +56,7 @@ const BUSY = `${SHELL_FAILED} Too many programs are running.`
 
 /** Why Console mode has no shell: init could not start it. Its Retry starts the system again. */
 export function consoleFailed({ error, errno: code, file }: ShellFailure): string {
-  if (file) return DOWNLOAD_ADVICE[file.reason]
+  if (file) return downloadAdvice(file)
   if (code === WasiErrno.ENOMEM) return MEMORY_ADVICE
   if (code === WasiErrno.EAGAIN) return `${BUSY} Try again.`
   return sentences(SHELL_FAILED, error)
@@ -664,7 +663,7 @@ export class Terminals {
     // The next request takes the lowest unused number. Other windows keep their titles.
     this.#returnedNumbers.push(term.number)
     this.#returnedNumbers.sort((a, b) => b - a)
-    if (file) this.#options.downloadFailed(DOWNLOAD_ADVICE[file.reason])
+    if (file) this.#options.downloadFailed(downloadAdvice(file))
     else this.#options.refused(refusal(term.number, reason, code))
   }
 
