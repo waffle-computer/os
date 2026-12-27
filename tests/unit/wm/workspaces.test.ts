@@ -84,8 +84,9 @@ describe('Workspace membership and focus', () => {
     engine.run([select('two')])
     expect(engine.focusedId).toBe('c')
     expect(output(h).windowIds).toEqual(['c', 'd'])
-    expect(engine.windowIds).toEqual(['a', 'b', 'c', 'd'])
-    expect(Array.from(engine.frame.get().windows.keys())).toEqual(engine.windowIds)
+    const ids = ['a', 'b', 'c', 'd']
+    expect(engine.windowIds).toEqual(ids)
+    expect(Array.from(engine.frame.get().windows.keys())).toEqual(ids)
   })
 
   test('an adjacent step in the same batch starts at the selected front', () => {
@@ -377,8 +378,8 @@ describe('Workspace session restore', () => {
   }
 
   test('restores split trees, selected desktops, empty slots and minimized membership for late and live clients', () => {
-    const source = session()
-    const snapshot = JSON.parse(JSON.stringify(source.engine.serialize())) as unknown
+    const expected = session().engine.serialize()
+    const snapshot: unknown = JSON.parse(JSON.stringify(expected))
     const restore: WmCommand = { kind: Cmd.Restore, snapshot }
     for (const alreadyOpen of [true, false]) {
       const h = createEngine()
@@ -386,7 +387,7 @@ describe('Workspace session restore', () => {
       if (!alreadyOpen) h.engine.run([restore])
       for (const id of ['e', 'c', 'f', 'b', 'd', 'a']) h.engine.run([add(id, 'new-')])
       if (alreadyOpen) h.engine.run([restore])
-      expect(h.engine.serialize()).toEqual(snapshot)
+      expect(h.engine.serialize()).toEqual(expected)
       expect(output(h).windowIds).toEqual(['new-d', 'new-e'])
       expect(output(h, SIDE).windowIds).toEqual(['new-f'])
       expect(h.engine.focusedId).toBe('new-d')

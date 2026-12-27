@@ -109,7 +109,7 @@ describe('WM snapshot', () => {
 })
 
 describe('parseSnapshot on untrusted input', () => {
-  const output = (tiling: unknown) => ({
+  const output = <T>(tiling: T) => ({
     id: MAIN_OUTPUT,
     layout: LayoutMode.Tiling,
     activeWorkspaceId: DEFAULT_WORKSPACE,
