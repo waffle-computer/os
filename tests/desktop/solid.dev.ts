@@ -1,4 +1,4 @@
-import { expect, test as base } from '@playwright/test'
+import { expect, test as base, type Page } from '@playwright/test'
 import { expectNoDiagnostics, expectNoSilentHolds, serializeArtifact } from '@solidjs/diagnostics'
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright'
 import type { FilesPage } from '../../desktop-preview/files-consumer'
@@ -8,18 +8,27 @@ const test = base.extend({
     const diagnostics: string[] = []
     page.on('pageerror', (error) => diagnostics.push(error.stack ?? error.message))
     page.on('console', (message) => {
-      if (message.type() !== 'warning' && message.type() !== 'error') return
-      if (/^\[[A-Z][A-Z0-9_]+\]/.test(message.text())) diagnostics.push(message.text())
+      const solidWarning =
+        message.type() === 'warning' && /^\[[A-Z][A-Z0-9_]+\]/.test(message.text())
+      if (message.type() === 'error' || solidWarning) diagnostics.push(message.text())
     })
     await use(page)
     expect(diagnostics).toEqual([])
   },
 })
 
+async function openDesktop(page: Page) {
+  await page.goto('/')
+  // The load event can precede Vite compiling the desktop's dynamic import on a cold start.
+  const startup = page.getByRole('region', { name: 'Waffle OS' })
+  await startup.getByRole('status').waitFor({ state: 'hidden' })
+  expect(await startup.getByRole('alert').allInnerTexts()).toEqual([])
+}
+
 test('the development desktop navigates and updates Files without Solid diagnostics', async ({
   page,
 }) => {
-  await page.goto('/')
+  await openDesktop(page)
   await expect(page.getByRole('textbox', { name: 'Terminal input' })).toBeVisible()
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const taskbar = page.getByRole('navigation', { name: 'Taskbar' })
@@ -129,7 +138,7 @@ test('Files preserves focus on external changes and releases each model', async 
 test('an open command bar keeps its selection across Home updates and releases it on exit', async ({
   page,
 }) => {
-  await page.goto('/')
+  await openDesktop(page)
   const launcher = page.getByRole('button', { name: 'Command bar', exact: true })
   await expect(launcher).toBeVisible()
   await page.addScriptTag({ type: 'module', url: '/files-consumer.tsx' })
