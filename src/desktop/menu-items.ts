@@ -6,7 +6,7 @@ import {
   type CommandItem,
   type Command,
 } from './commands/list'
-import { layoutTitles, desktopNumber, layouts } from './actions'
+import { layoutTitles, desktopNumber, layouts, type WindowTarget } from './actions'
 import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
@@ -14,7 +14,7 @@ import type { Desktop } from './shell'
 import { ARRANGE_ENTRIES, WmShortcut } from '../wm'
 import { Kind } from '../session/home/files'
 
-function workspaces(d: Desktop, target: string | null) {
+function workspaces(d: Desktop, target: WindowTarget | undefined) {
   const { spaces } = d
   const { activeWorkspaceId, workspaces } = spaces.current()
   const options: CommandItem[] = [
@@ -38,7 +38,7 @@ function workspaces(d: Desktop, target: string | null) {
       keywords: 'workspace window',
       icon: CommandIcon.Move,
       run: () => {
-        if (d.wm.engine.focusedId === target) spaces.move(target, s.id)
+        if (target.current() && d.wm.engine.focusedId === target.id) spaces.move(target.id, s.id)
       },
     })
   }
@@ -58,9 +58,11 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
   const { wm, spaces, clients } = d
   const output = spaces.current()
   const windows = wm.engine.frame.get().windows
+  const selected = target === null ? undefined : spaces.capture(target)
   const list = commandList({
     target,
     execute: (id, windowId) => {
+      if (d.signal.aborted || (windowId !== null && !selected?.current())) return
       wm.views.executeCommand(d.doc, id, windowId)
     },
     lock: () => d.show(Panel.Lock),
@@ -82,12 +84,18 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       hint: output.layout === layout ? 'Current' : '',
       run: () => wm.setLayout(layout),
     })),
-    workspaces: workspaces(d, target),
-    windows: Array.from(output.liveWindowIds, (id) => windows.get(id)!).map((w) => ({
-      title: 'Focus ' + w.label,
-      run: () => spaces.focus(w.id),
-      hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
-    })),
+    workspaces: workspaces(d, selected),
+    windows: Array.from(output.liveWindowIds, (id) => {
+      const w = windows.get(id)!
+      const window = spaces.capture(id)
+      return {
+        title: 'Focus ' + w.label,
+        run: () => {
+          if (window.current()) spaces.focus(id)
+        },
+        hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
+      }
+    }),
     themes: themeItems(d),
   })
   const unavailable = new Set<string>()

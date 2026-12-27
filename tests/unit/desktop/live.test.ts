@@ -181,6 +181,13 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(services.progress?.()).toBe(h.page.status.textContent)
     expect(services.progress?.()).toBe('Starting shell…')
 
+    const delivered = Promise.withResolvers<void>()
+    const send = tty.terminal.write.bind(tty.terminal)
+    using write = spyOn(tty.terminal, 'write').mockImplementation((bytes) => {
+      const count = send(bytes)
+      delivered.resolve()
+      return count
+    })
     const init = h.app.hostHub!.connect({ pid: 1, generation: 1 })
     init.send('{"role":"init-lifecycle"}\n')
     expect(JSON.parse((await init.readLine())!)).toMatchObject({ console: { tty: tty.slavePath } })
@@ -194,7 +201,8 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     )
     tty.pushOutput(encode(LINE_EDITOR_READS))
     expect(await h.app.session.firstShell!.ready).toBe(ShellReadiness.Ready)
-    while (!tty.writes.length) await Bun.sleep(1)
+    await delivered.promise
+    expect(write).toHaveBeenCalledTimes(1)
     expect(tty.writes).toEqual([encode('early input')])
     expect(services.progress?.()).toBe('')
     expect(h.page.status.textContent).toStartWith('Ready · ')
@@ -343,6 +351,35 @@ test('a rejected controls mount releases the appearance binding and still admits
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
     expect(wm.engine.frame.get().windows.size).toBe(1)
     expect(h.page.roots.stage.inert).toBe(true)
+  } finally {
+    await h.shutdown()
+  }
+})
+
+test('a saved command cannot target a replacement mount or run through a retired presentation', async () => {
+  const h = desktop()
+  try {
+    await h.start()
+    const { wm, spaces } = h.views[0]!
+    const id = 'same-id'
+    const open = () => {
+      const mount = document.createElement('div')
+      wm.views.registerMount(id, mount)
+      spaces.run({ kind: Op.AddWindow, id, windowKind: WindowKind.App, appId: App.Files })
+      return mount
+    }
+    const original = open()
+    const captured = spaces.capture(id)
+    expect(captured.current()).toBe(true)
+    wm.removeWindow(id, original)
+    const replacement = open()
+    expect(wm.engine.focusedId).toBe(id)
+    expect(captured.current()).toBe(false)
+    const current = spaces.capture(id)
+    expect(current.current()).toBe(true)
+    h.view.dispose()
+    expect(current.current()).toBe(false)
+    wm.removeWindow(id, replacement)
   } finally {
     await h.shutdown()
   }
