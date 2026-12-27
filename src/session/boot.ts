@@ -3,8 +3,8 @@ import { imagePath, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
 import type { FetchFile } from './load'
 import { writeEtc } from './etc'
-import { checkMembership, inspect, readManifest, reusable } from './inventory'
-import { management, recover, selection } from './ownership'
+import { checkMembership, inspect, reusable } from './inventory'
+import { management, recover, selectedManifest, selection } from './ownership'
 import { pendingPrograms } from './pending'
 import { publish, reusablePayloads, settle, type Scan } from './publisher'
 import { prepare } from './storage'
@@ -79,7 +79,7 @@ export async function bootImage(
   const fs = runtime.filesystem
   let { record, held } = await rooted(fs, async (root) => {
     const { id } = await selection(root, !pinned)
-    const current = id ? await readManifest(root, id) : undefined
+    const current = id ? await selectedManifest(root, id) : undefined
     if (pinned && JSON.stringify(pinned) !== JSON.stringify(current))
       throw new Error('System image changed during reset.')
     await recover(root, id, signal)

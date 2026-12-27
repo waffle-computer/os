@@ -112,7 +112,7 @@ Python runs from `/usr/bin/python`. Its two aliases are hard links. When its lib
 
 Before switching to the library generation, the publisher saves a hold on the current one. A guest can still replace a file after the publisher has linked it into the new image. Once the link switches, the provisioner adopts the new inventory. It can retire the old image automatically only if the initial scan was clean, the switch has a committed receipt and the original directories still have the same identities and metadata versions. A restart loses that scan, so recovery leaves the hold for explicit cleanup.
 
-The fixed links for `/usr`, `/bin` and `/sbin` pass through `/.waffle/current`. The desktop stops if a directory it needs already holds files. It checks the same set of directories when it publishes, inspects or retires a generation.
+The kernel owns `/usr/share/zoneinfo`. The desktop leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. Packages can also publish a subtree such as `/usr/share/blender`. The desktop verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
 
 ### Threat model and non-goals
 

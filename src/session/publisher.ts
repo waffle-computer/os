@@ -14,6 +14,7 @@ import {
   type Unit,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
+import { sharedLinks } from './image-links'
 import { inspect, reusable, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import { pendingPrograms } from './pending'
@@ -214,6 +215,7 @@ async function switchImage(
   plan: Plan,
 ) {
   const { version } = await pin(root, plan.previous)
+  await sharedLinks(root, record, true)
   const operation = record.generation
   const condition = version ? { ifVersion: version } : { exclusive: true as const }
   plan.signal.throwIfAborted()

@@ -5,7 +5,6 @@ import {
   IMAGES,
   imagePath,
   Mode,
-  TREES,
   type Manifest,
 } from './catalog'
 import {
@@ -20,6 +19,7 @@ import {
   stat,
   sync,
 } from './disk'
+import { fixedLinks, retireSharedLinks, sharedLinks } from './image-links'
 import {
   directoriesChanged,
   generationPattern,
@@ -37,27 +37,6 @@ const EMPTY = '-'
 const holdPath = (id: string) => CONTROL + '/' + HOLD + id
 export const draftPath = (id: string) => CONTROL + '/' + DRAFT + id
 export const target = (id: string) => 'images/' + id
-const pointer = (name: string) => '/' + CURRENT + '/' + name
-
-async function fixed(
-  root: RootedFilesystem,
-  path: string,
-  create: boolean,
-): Promise<void> {
-  const entry = await stat(root, path)
-  if (entry?.kind === Kind.Link) {
-    if ((await link(root, path))?.target !== pointer(path)) throw conflict(path)
-    return
-  }
-  if (!create) throw conflict(path)
-  if (entry) {
-    if (entry.kind !== Kind.Directory || (await names(root, path)).length) {
-      throw conflict(path)
-    }
-    await root.rmdir(path)
-  }
-  await root.symlink(pointer(path), path)
-}
 
 function parseCurrentId(current: Awaited<ReturnType<typeof link>>): string | undefined {
   if (!current) return undefined
@@ -71,7 +50,7 @@ export async function selection(root: RootedFilesystem, bootstrap = false) {
   await directory(root, IMAGES, bootstrap)
   const current = await link(root, CURRENT)
   const id = parseCurrentId(current)
-  for (const path of TREES) await fixed(root, path, bootstrap && !current)
+  await fixedLinks(root, bootstrap && !current)
   return { id, version: current?.version }
 }
 
@@ -84,21 +63,25 @@ export async function validateOfflineWorkspace(
   const id = parseCurrentId(await link(root, CURRENT))
   if (id) {
     await directory(root, IMAGES, false)
-    for (const path of TREES) await fixed(root, path, false)
-    await readManifest(root, id)
+    await fixedLinks(root, false)
+    await selectedManifest(root, id)
     return { initialized: true }
   }
   if (await stat(root, IMAGES)) await directory(root, IMAGES, false)
-  for (const path of TREES) {
-    if (await stat(root, path)) await fixed(root, path, false)
-  }
+  await fixedLinks(root, false, true)
   return { initialized: true }
+}
+
+export async function selectedManifest(root: RootedFilesystem, id: string) {
+  const record = await readManifest(root, id)
+  await sharedLinks(root, record, false)
+  return record
 }
 
 export async function pin(root: RootedFilesystem, record?: Manifest) {
   const current = await selection(root)
   if (current.id !== record?.generation) throw conflict(CURRENT)
-  if (current.id && JSON.stringify(await readManifest(root, current.id)) !== JSON.stringify(record))
+  if (current.id && JSON.stringify(await selectedManifest(root, current.id)) !== JSON.stringify(record))
     throw conflict(CURRENT)
   return current
 }
@@ -170,9 +153,9 @@ export async function recover(
   const result = await root.reconcile(id)
   if (result.status === COMMITTED && selected !== id) throw conflict(CURRENT)
   signal.throwIfAborted()
+  const active = selected ? await selectedManifest(root, selected) : undefined
   if (selected === id) {
     await sync(root)
-    await readManifest(root, id)
     // Only the live publisher can supply the clean scan for this switch.
     if (prior && recheck) {
       if (!recheck.has(imagePath(prior))) throw conflict(PENDING)
@@ -192,6 +175,7 @@ export async function recover(
     }
   }
   signal.throwIfAborted()
+  await retireSharedLinks(root, active)
   await root.unlink(PENDING)
   try {
     await sync(root)

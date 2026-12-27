@@ -22,8 +22,14 @@ export const BOOT_CRITICAL_FAMILIES: readonly string[] = [
   BootFamily.Bash,
 ]
 export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permissions: 0o7777 } as const
-export const TREES: readonly string[] = ['usr', 'bin', SBIN]
-export const DIRECTORIES: readonly string[] = TREES.concat('usr/bin')
+export const USR = 'usr'
+export const SHARED = USR + '/share'
+export const ZONES = SHARED + '/zoneinfo'
+export const TREES: readonly string[] = ['bin', SBIN, USR + '/bin', USR + '/local']
+export const DIRECTORIES: readonly string[] = [USR].concat(TREES)
+const SHARED_PREFIX = '/' + SHARED + '/'
+const ZONE_ROOT = '/' + ZONES
+const ROOTS = TREES.map((path) => '/' + path)
 export const CONTROL = '.waffle'
 export const IMAGES = CONTROL + '/images'
 export const CURRENT = CONTROL + '/current'
@@ -99,8 +105,7 @@ export function isCanonicalMountPath(mountPath: string): boolean {
 
 export function validImageMountPath(mountPath: string): boolean {
   if (mountPath === ROOT_MOUNT) return true
-  if (!isCanonicalMountPath(mountPath)) return false
-  return /^\/(usr|bin|sbin)(?:\/|$)/.test(mountPath)
+  return ROOTS.includes(mountPath) || isSafeImagePath(mountPath)
 }
 
 export function mountMemberPath(mountPath: string, memberPath: string): string {
@@ -130,19 +135,28 @@ export function dirs(
   return paths
 }
 
-export const isSafeImagePath = (path: string) =>
-  typeof path === 'string' &&
-  /^\/(usr|bin|sbin)\//.test(path) &&
-  path
-    .slice(1)
-    .split('/')
-    .every((part) => Boolean(part) && part !== '.' && part !== '..' && !/[\\\0]/.test(part))
+function inTree(path: string) {
+  return ROOTS.some((root) => path.startsWith(root + '/'))
+}
+
+export function isSafeImagePath(path: string) {
+  if (typeof path !== 'string' || !isCanonicalMountPath(path)) return false
+  if (inTree(path)) return true
+  return path.startsWith(SHARED_PREFIX) && path !== ZONE_ROOT && !path.startsWith(ZONE_ROOT + '/')
+}
 
 /** The catalog and installed generations share one namespace, including implicit parents. */
 export function validImagePaths(files: readonly FileRecord[], links: readonly Alias[]): boolean {
-  if (!files.every((file) => isSafeImagePath(file.path))) return false
-  if (!links.every((link) => isSafeImagePath(link.path) && isSafeImagePath(link.target)))
-    return false
+  const programs = new Set<string>()
+  for (const file of files) {
+    if (!isSafeImagePath(file.path)) return false
+    if (file.mode === Mode.Data) continue
+    if (!inTree(file.path)) return false
+    programs.add(file.path)
+  }
+  for (const alias of links) {
+    if (!isSafeImagePath(alias.path) || !inTree(alias.path) || !programs.has(alias.target)) return false
+  }
   const paths = files
     .map((file) => file.path)
     .concat(

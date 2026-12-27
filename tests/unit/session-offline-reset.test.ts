@@ -17,6 +17,8 @@ import {
   DIRECTORIES,
   Mode,
   SBIN,
+  SHARED,
+  USR,
   STAMP,
   TREES,
 } from '../../src/session/catalog'
@@ -104,6 +106,8 @@ async function seedCommittedWorkspace(
       signal,
     )
     await root.symlink(`images/${GEN_ID}`, CURRENT)
+    await root.mkdir(USR, { mode: Mode.Executable })
+    await root.mkdir(SHARED, { mode: Mode.Executable })
     for (const tree of trees) await root.symlink(`/${CURRENT}/${tree}`, tree)
     if (sbinEntry === 'file') await write(root, SBIN, encode('rogue'), Mode.Data, signal)
     if (sbinEntry === 'wrong-link') await root.symlink('/tmp', SBIN)
@@ -364,7 +368,8 @@ test('interrupted first bootstrap succeeds with partial fixed trees and rejects 
   await rooted(await valid.disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
     await root.mkdir(IMAGES, { mode: Mode.Executable })
-    await root.symlink(`/${CURRENT}/usr`, 'usr')
+    await root.mkdir(USR, { mode: Mode.Executable })
+    await root.symlink(`/${CURRENT}/usr/bin`, 'usr/bin')
     await root.symlink(`/${CURRENT}/bin`, 'bin')
     await root.sync()
   })
@@ -379,7 +384,7 @@ test('interrupted first bootstrap succeeds with partial fixed trees and rejects 
   const broken = fixture()
   await rooted(await broken.disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
-    await write(root, 'usr', encode('not a symlink'), Mode.Data, new AbortController().signal)
+    await write(root, 'usr', encode('not a directory'), Mode.Data, new AbortController().signal)
     await root.sync()
   })
   await seedHomeFiles(broken.disk, { 'keep.txt': 'untouched' })

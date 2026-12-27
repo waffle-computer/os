@@ -894,6 +894,29 @@ test('upgrade with changed mountPath and identical tarball sha256 re-mounts inst
   }
 })
 
+test('only the published package owns its subtree beside the kernel time zones', async () => {
+  const { session, disk, platform } = fixture(dualFamilyImage({ id: 'b' }).image)
+  const subtree = 'usr/share/blender'
+  try {
+    await session.open()
+    await session.installProgram(BLENDER)
+    await rooted(await disk, async (root) => {
+      expect(decode(await root.readlink(subtree))).toBe(`/${CURRENT}/${subtree}`)
+      await root.symlink('/home/user', 'usr/share/other')
+    })
+    await session.close()
+    platform.image = { ...platform.image, id: 'c'.repeat(64), units: [], payloads: {}, urls: {} }
+    await session.open()
+    expect((await session.status()).installed).toBe(0)
+    await rooted(await disk, async (root) => {
+      expect(await stat(root, subtree)).toBeUndefined()
+      expect(decode(await root.readlink('usr/share/other'))).toBe('/home/user')
+    })
+  } finally {
+    await session.close()
+  }
+})
+
 async function installDualFamily(id: string) {
   const initial = dualFamilyImage({ id })
   const app = fixture(initial.image)
