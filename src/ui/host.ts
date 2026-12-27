@@ -35,7 +35,8 @@ export interface ShellSlots {
   readonly status: HTMLElement
 }
 
-export interface ShellParts extends ModeParts, Pick<WmParts, 'frame' | 'dragHint' | 'picker'> {
+export interface ShellParts
+  extends ModeParts, Pick<WmParts, 'frame' | 'dragHint' | 'picker' | 'animate'> {
   readonly prompts: PromptPresentation
   readonly touchKeys: TouchKeysBuilder
 }

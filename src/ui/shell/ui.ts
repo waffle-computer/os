@@ -4,6 +4,7 @@ import type { MirrorSet, Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
 import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
+import type { ShellParts, TerminalAppearance } from '../host'
 import type { Terminals } from '../terminals'
 import type { ShellWm } from './wm'
 
@@ -16,6 +17,13 @@ export const PowerMode = {
 } as const satisfies Record<string, SessionPowerMode>
 
 export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
+
+/** PageHost presents the output once, then lends the mounted stage to these controls. */
+export interface DesktopPresentation {
+  readonly titleBarHeightPx: number
+  parts(wm: ShellWm, main: HTMLElement): Partial<ShellParts>
+  mount(ctx: ShellUiContext): ShellUi
+}
 
 /** What a shell mode gets from the shared wiring in `page-host.ts`. */
 export interface ShellUiContext {
@@ -37,6 +45,10 @@ export interface ShellUiContext {
   readonly terminals: Terminals
   readonly bar: ConfirmBar
   readonly signal: AbortSignal
+  /** The current local boot only. Detached presenters and followers have no workspace. */
+  session(): Session | undefined
+  setTerminalAppearance(appearance?: TerminalAppearance): void
+  restoreFocus(): void
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
   newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
@@ -46,6 +58,9 @@ export interface ShellUiContext {
 
 /** The parts of the shell that differ between Console mode and Desktop mode. */
 export interface ShellUi {
+  /** Route app windows through their presenter. The host owns terminal and Wayland clients. */
+  closeRequested?(id: string): void
+  focusChanged?(id: string | null, takeFocus: boolean): void
   /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(admit: () => void): void
   /** Reconcile presentation without requesting a boot or a local terminal. */

@@ -72,6 +72,9 @@ function context(shell: ShellModeValue, phone = false) {
     terminals: terminals as unknown as Terminals,
     bar: new ConfirmBar({ open: () => {}, close: () => {} }),
     signal: h.abort.signal,
+    session: () => undefined,
+    setTerminalAppearance() {},
+    restoreFocus() {},
     newTerminal: () => {
       calls.push('new')
       return Promise.resolve(null)

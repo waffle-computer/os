@@ -35,6 +35,7 @@ import { DesktopUi } from './shell/desktop-mode'
 import {
   mayTakeFocus,
   PowerMode,
+  type DesktopPresentation,
   type PowerModeValue,
   type ShellUi,
   type ShellUiContext,
@@ -92,6 +93,7 @@ function isLive(state: State): boolean {
 export interface PageHostInit {
   /** Keep `roots.stage` concealed until the first `attach()`. Defaults to `true`. */
   readonly conceal?: boolean
+  readonly presentation?: DesktopPresentation
 }
 
 /** Whether either answer is true, as soon as that is known. */
@@ -105,6 +107,7 @@ function firstTrue(...answers: readonly Promise<boolean>[]): Promise<boolean> {
 /** One page owns the session hooks and the client resources. Only the presentation changes. */
 class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #page = new AbortController()
+  readonly #desktop?: DesktopPresentation
   readonly #wm: ShellWm
   readonly #waylandTransfers: WaylandTransfers
   readonly #bar: ConfirmBar
@@ -153,7 +156,9 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     private readonly options: ShellOptions,
     init?: PageHostInit,
   ) {
-    const { roots, titleBarHeightPx, mode } = options
+    const { roots, mode } = options
+    if (mode === ShellMode.Desktop) this.#desktop = init?.presentation
+    const titleBarHeightPx = this.#desktop?.titleBarHeightPx ?? options.titleBarHeightPx
     if (titleBarHeightPx !== undefined) validateTitleBarHeight(titleBarHeightPx)
     if (Object.values(roots).some((root: HTMLElement) => root.ownerDocument !== document))
       throw new Error('Shell roots must belong to this page')
@@ -230,7 +235,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       status.childElementCount
     )
       throw new Error('Shell controls need separate leaves outside the stage')
-    const view = new ShellBinding(slots, parts)
+    const controls = this.#desktop?.parts(this.#wm, this.options.roots.main)
+    const view = new ShellBinding(slots, controls ? { ...parts, ...controls } : parts)
     const dispose = () => this.#detach(view)
     this.#binding = view
     signal?.addEventListener('abort', dispose, { once: true, signal: view.signal })
@@ -452,6 +458,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       try {
         this.#buildMode(view)
       } catch (error) {
+        // A failed page presentation cannot admit a shell behind an empty stage.
+        if (this.#desktop) throw error
         this.#failed(view, error)
       }
       if (!view.signal.aborted) this.#fit()
@@ -470,7 +478,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   #buildMode(view: ShellBinding): void {
-    const { roots: elements, mode } = this.options
+    const { roots: elements } = this.options
     const { signal } = view
     const context: ShellUiContext = {
       parts: view.parts,
@@ -490,6 +498,16 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       terminals: this.#terminals,
       bar: this.#bar,
       signal,
+      session: () => {
+        if (signal.aborted || this.#closing || !this.#session) return
+        if (isLive(this.#session.state)) return this.#session
+      },
+      setTerminalAppearance: (appearance) => {
+        if (!signal.aborted) this.setTerminalAppearance(appearance)
+      },
+      restoreFocus: () => {
+        if (!signal.aborted && this.#enabled()) this.#restoreFocus()
+      },
       newTerminal: (output) =>
         signal.aborted || !this.#session?.canRequestTerminal
           ? Promise.resolve(null)
@@ -502,11 +520,17 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       },
     }
 
-    const ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
+    const ui = this.#mountMode(context)
     signal.throwIfAborted()
     view.ui = ui
     if (context.following) ui.following(context.following.mirrors)
     this.#status.subscribe(({ text }) => ui.status(text), signal)
+  }
+
+  #mountMode(context: ShellUiContext): ShellUi {
+    if (this.#desktop) return this.#desktop.mount(context)
+    if (this.options.mode === ShellMode.Console) return new ConsoleUi(context)
+    return new DesktopUi(context)
   }
 
   #consoleInFront(): boolean {
@@ -635,6 +659,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     if (!this.#terminals) return
     if (focusedId !== null) this.#terminals.focus(focusedId, takeFocus)
     else this.#ui?.focusCleared(takeFocus)
+    this.#ui?.focusChanged?.(focusedId, takeFocus)
     this.#terminals.checkShell()
   }
 
@@ -647,6 +672,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   closeRequested(id: string): void {
+    if (this.#wm.engine.get(id)?.kind === WindowKind.App) return this.#ui?.closeRequested?.(id)
     if (this.#compositor?.handleWindowCloseRequested(id)) return
     if (this.#terminals?.has(id)) void this.#terminals.close(id)
   }
@@ -937,6 +963,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #restoreDomFocus(id: string): void {
     if (!this.#enabled() || !this.#terminals) return
     if (this.#terminals.focus(id)) return
+    if (this.#wm.engine.get(id)?.kind === WindowKind.App) return this.#ui?.focusChanged?.(id, true)
     this.#compositor?.restoreWindowDomFocus(id)
   }
 

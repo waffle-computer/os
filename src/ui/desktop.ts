@@ -9,6 +9,7 @@ import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
 import { createShellHost } from './page-host'
 import { storedCardLook } from './shell/card-look'
 import { resolveShellMode } from './shell/mode'
+import type { DesktopPresentation } from './shell/ui'
 
 export {
   desktopSnapshot,
@@ -24,6 +25,7 @@ interface PageOptions
   extends
     Pick<ShellOptions, 'titleBarHeightPx' | 'onPresentationError' | 'terminalAppearance'>,
     Partial<ShellParts> {
+  readonly presentation?: DesktopPresentation
   readonly present?: (
     host: ShellHost,
     slots: ShellSlots,
@@ -55,6 +57,7 @@ export async function desktop(
     titleBarHeightPx,
     terminalAppearance,
     onPresentationError,
+    presentation,
     present,
     ...overrides
   }: PageOptions = {},
@@ -91,7 +94,7 @@ export async function desktop(
       cardLook: look.read(),
       onCardLookChange: (value) => look.remember(value),
     },
-    { conceal: Boolean(present) },
+    { conceal: Boolean(present), presentation },
   )
   const previous = document.title
   try {

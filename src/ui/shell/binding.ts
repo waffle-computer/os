@@ -95,11 +95,11 @@ export class ShellBinding {
     row.toggleAttribute('data-wos-touch', true)
     keys.mount(this.parts.touchKeys, { defer: this.parts.touchKeys === defaultTouchKeys })
     signal.throwIfAborted()
-    const { prompts, frame: build, dragHint, picker } = this.parts
+    const { prompts, frame: build, dragHint, picker, animate } = this.parts
     const frame = this.#frameBuilder(build, page)
     const pageKeys = options.pageKeys ?? false
     wm.present(
-      { dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys },
+      { dragHint, picker, frame, animate, footer: keys, inputRoots: [main], pageKeys },
       signal,
       build === defaultFrame,
     )
