@@ -1,3 +1,4 @@
+import { receipt } from './fixtures/receipt'
 import { expect, test } from 'bun:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
@@ -27,14 +28,7 @@ const TARBALL = 'btop-home-defaults.tgz'
 
 function executable(id: string) {
   const output = { bytes: id.length, sha256: sha256Hex(id) }
-  const prepared = {
-    revision: 8,
-    output,
-    source: output,
-    profile: 'ordinary' as const,
-    fork: null,
-    functions: [],
-  }
+  const prepared = receipt(output)
   const wasm = `${id}.wasm`
   const program = {
     id,
@@ -137,9 +131,9 @@ test('only approved text enters the page and stays outside image identity and do
   const payloadContent = Object.fromEntries(
     Object.entries(payloads).map(([key, { url: _url, ...descriptor }]) => [key, descriptor]),
   )
-  const units = rest.units.map(({ receipt: { copies, ...receipt }, ...unit }) => {
+  const units = rest.units.map(({ receipt: { copies, ...prepared }, ...unit }) => {
     expect(copies).toEqual([])
-    return { ...unit, receipt }
+    return { ...unit, receipt: prepared }
   })
   const layout = { ...rest, units, payloads: payloadContent }
   expect(requests).toEqual([RELEASE_BASE + TARBALL])

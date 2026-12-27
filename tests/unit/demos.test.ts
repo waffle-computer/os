@@ -1,3 +1,4 @@
+import { receipt } from './fixtures/receipt'
 import { afterEach, expect, test } from 'bun:test'
 import {
   Errno,
@@ -278,14 +279,15 @@ function createTransientManifestFetch(manifest: string, wasm: Uint8Array<ArrayBu
 }
 
 function stubProvisioner(knownNames: readonly string[] = []): Provisioner {
+  const output = { bytes: 8, sha256: '0'.repeat(64) }
   const units: Unit[] = knownNames.map((name) => ({
     name,
     family: name,
     base: false,
-    file: { path: '/usr/bin/' + name, mode: Mode.Executable, bytes: 8, sha256: '0'.repeat(64) },
+    file: { path: '/usr/bin/' + name, mode: Mode.Executable, ...output },
     links: [],
     payloads: [],
-    receipt: {} as Unit['receipt'],
+    receipt: receipt(output),
   }))
   const baseImage = fixture().platform.image
   const image: Image = {

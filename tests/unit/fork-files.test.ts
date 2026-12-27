@@ -1,3 +1,4 @@
+import { receipt } from './fixtures/receipt'
 import { expect, test } from 'bun:test'
 import { buildImage } from '../../scripts/manifest'
 import {
@@ -19,14 +20,7 @@ function catalog() {
     aliases: ['/bin/bash'],
     wasm: 'bash.wasm',
     copies: copies.map((wasm) => ({ wasm })),
-    prepared: {
-      revision: 8,
-      source: output,
-      output,
-      profile: 'ordinary',
-      fork: 'continuation',
-      functions: [],
-    },
+    prepared: receipt(output, 'continuation'),
   } as const
   const main: string[] = [program.wasm]
   const family = {

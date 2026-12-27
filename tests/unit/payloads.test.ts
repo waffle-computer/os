@@ -1,3 +1,4 @@
+import { receipt } from './fixtures/receipt'
 import { expect, test } from 'bun:test'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
 import { buildImage } from '../../scripts/manifest.ts'
@@ -53,14 +54,7 @@ const signal = new AbortController().signal
 function syntheticProgram(id: string) {
   const bytes = encode(id + '-wasm')
   const output = { bytes: bytes.byteLength, sha256: sha256Hex(bytes) }
-  const prepared = {
-    revision: 8,
-    output,
-    source: output,
-    profile: 'ordinary' as const,
-    fork: null,
-    functions: [],
-  }
+  const prepared = receipt(output)
   const wasm = `${id}.wasm`
   return {
     bytes,
@@ -191,7 +185,7 @@ function makeUnit(
       file: { path, mode: Mode.Executable, bytes: bytes.byteLength, sha256 },
       links: aliases.map((alias) => ({ path: alias, target: path })),
       payloads,
-      receipt: {} as Unit['receipt'],
+      receipt: receipt({ bytes: bytes.length, sha256 }),
     },
   }
 }

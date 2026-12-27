@@ -1,3 +1,5 @@
+import { receipt } from './fixtures/receipt'
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { BootFamily, imagePath, Mode, type Image, type Unit } from '../../src/session/catalog'
 import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
@@ -25,14 +27,7 @@ async function syntheticUnit(
     file: { path, mode: Mode.Executable, bytes: bytes.length, sha256 },
     links: aliases.map((alias) => ({ path: alias, target: path })),
     payloads: [],
-    receipt: {
-      version: 1,
-      profile: 'ordinary',
-      fork: 'continuation',
-      revision: 5,
-      interruptRevision: 43,
-      outputSha256: sha256,
-    } as unknown as Unit['receipt'],
+    receipt: receipt({ bytes: bytes.length, sha256 }, 'continuation'),
   }
   return { unit, bytes }
 }
@@ -77,7 +72,7 @@ async function bootUnitsFixture() {
   const image: Image = {
     id: 'b'.repeat(64),
     release: 'test-pid1',
-    host: 8,
+    host: HOST_INTERFACE,
     units: [init.unit, hostctl.unit, dash.unit, bash.unit, grep.unit],
     urls: {
       init: 'https://unit.test/init.wasm',

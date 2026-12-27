@@ -1,3 +1,4 @@
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, test } from 'bun:test'
 import {
   Errno,
@@ -434,7 +435,7 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
     homeDefault: BTOP_DEFAULT,
     units: [],
     id: '0'.repeat(64),
-    host: 8,
+    host: HOST_INTERFACE,
     release: 'test',
     urls: {},
     payloads: {},

@@ -1,3 +1,4 @@
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import {
   BootOutcomeKind,
   type BootedSystem,
@@ -478,7 +479,7 @@ export function fixture(
   image: Image = {
     units: [],
     id: '0'.repeat(64),
-    host: 8,
+    host: HOST_INTERFACE,
     release: 'test',
     urls: {},
     payloads: {},
