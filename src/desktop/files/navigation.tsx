@@ -90,14 +90,27 @@ function Trail(props: NavigationProps) {
   )
 }
 
-function focus(input: HTMLInputElement) {
+function Filter(props: NavigationProps) {
+  let input!: HTMLInputElement
+  const filter = createMemo(() => props.state.filter)
   onSettled(() => {
     input.focus()
   })
+  return (
+    <input
+      type='search'
+      aria-label='Filter this folder'
+      placeholder='Filter this folder'
+      ref={(element) => {
+        input = element
+      }}
+      value={filter()}
+      onInput={(event) => props.model.setFilter(event.currentTarget.value)}
+    />
+  )
 }
 
 export function Toolbar(props: NavigationProps & { searching: boolean; toggle: () => void }) {
-  const filter = createMemo(() => props.state.filter)
   function changeView(value: string | null) {
     if (value === View.List || value === View.Grid) props.model.setView(value)
   }
@@ -132,14 +145,7 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
         <RefreshCw size={16} />
       </button>
       <Show when={props.searching} fallback={<Trail model={props.model} state={props.state} />}>
-        <input
-          type='search'
-          aria-label='Filter this folder'
-          placeholder='Filter this folder'
-          ref={focus}
-          value={filter()}
-          onInput={(event) => props.model.setFilter(event.currentTarget.value)}
-        />
+        <Filter model={props.model} state={props.state} />
       </Show>
       <Show
         when={!props.state.preview}

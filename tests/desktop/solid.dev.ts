@@ -70,6 +70,7 @@ test('Files preserves focus on external changes and releases each model', async 
     const search = page.getByRole('button', { name: 'Search folder' })
     await search.click()
     const filter = page.getByRole('searchbox', { name: 'Filter this folder' })
+    await expect(filter).toBeFocused()
     await filter.fill('note')
     await filter.evaluate((input: HTMLInputElement) => input.setSelectionRange(1, 3))
     await files.evaluate((client) => client.add('notebook'))
