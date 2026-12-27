@@ -81,15 +81,22 @@ const catalogue = Map.groupBy<GroupName, CatalogueEntry>(WM_CATALOGUE, ({ id }) 
   if (id === WmShortcut.ToggleOverview) return CommandGroup.Workspaces
   return CommandGroup.Window
 })
-const halves = new Set<CatalogueEntry['id']>([
+const regions = new Set<CatalogueEntry['id']>([
   ArrangeAction.LeftHalf,
   ArrangeAction.RightHalf,
   ArrangeAction.TopHalf,
   ArrangeAction.BottomHalf,
+  ArrangeAction.TopLeftQuarter,
+  ArrangeAction.TopRightQuarter,
+  ArrangeAction.BottomLeftQuarter,
+  ArrangeAction.BottomRightQuarter,
+  ArrangeAction.LeftThird,
+  ArrangeAction.CenterThird,
+  ArrangeAction.RightThird,
 ])
 
 function keywords(id: CatalogueEntry['id']): string {
-  if (halves.has(id)) return 'arrange snap resize'
+  if (regions.has(id)) return 'arrange snap resize'
   if (arrangeIds.has(id)) return 'arrange resize'
   if (id === WmShortcut.NewTerminal) return 'shell'
   if (id === WmShortcut.ToggleOverview) return 'desktops switch apps'

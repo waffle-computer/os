@@ -1,6 +1,6 @@
 import { Button } from '@kobalte/core/button'
 import { Check, Plus } from '@lucide/solid'
-import { createSignal, For, getOwner, isDisposed, Show } from 'solid-js'
+import { createMemo, createSignal, For, getOwner, isDisposed, Show } from 'solid-js'
 import { ranges, themes, type Theme, type Wallpaper } from '../preferences'
 import { ariaState, Heading, Range, type SettingsView } from './controls'
 import './previews.css'
@@ -69,6 +69,13 @@ function Upload(props: { add: (file: File) => void }) {
 
 export function Appearance(props: SettingsView) {
   const [error, setError] = createSignal('')
+  const [expanded, setExpanded] = createSignal(false)
+  const visible = createMemo(() => {
+    if (expanded()) return themes
+    const featured = themes.slice(0, 4)
+    if (!featured.includes(props.prefs.theme)) featured[3] = props.prefs.theme
+    return featured
+  })
   const owner = getOwner()
   let revision = 0
 
@@ -102,9 +109,18 @@ export function Appearance(props: SettingsView) {
 
   return (
     <>
-      <Heading title='Theme' detail='Omarchy' />
+      <header>
+        <h3>Theme</h3>
+        <Button
+          class='all-themes'
+          aria-expanded={ariaState(expanded())}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded() ? 'Show fewer' : 'All ' + themes.length + ' themes'}
+        </Button>
+      </header>
       <div class='settings-themes'>
-        <For each={themes}>
+        <For each={visible()}>
           {(theme) => (
             <Button
               aria-pressed={ariaState(theme.key === props.prefs.theme.key)}

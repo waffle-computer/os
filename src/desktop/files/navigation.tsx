@@ -55,7 +55,7 @@ export function Places(props: NavigationProps) {
         {(path) => (
           <button
             title={path}
-            aria-current={props.state.path === path}
+            aria-current={props.state.path === path ? 'true' : 'false'}
             onClick={() => void props.model.open(path)}
           >
             <PlaceIcon path={path} />
@@ -150,7 +150,7 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
         <button
           aria-label='Search folder'
           title='Search folder'
-          aria-pressed={props.searching}
+          aria-pressed={props.searching ? 'true' : 'false'}
           onClick={props.toggle}
         >
           {props.searching ? <X size={17} /> : <Search size={16} />}

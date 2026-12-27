@@ -1,3 +1,4 @@
+import waffle from '../waffle.png'
 import {
   createEffect,
   createMemo,
@@ -161,7 +162,8 @@ export function CommandPanel(props: CommandPanelProps) {
         </For>
       </div>
       <div class='command-footer' aria-hidden='true'>
-        <strong>#</strong>Waffle OS
+        <img class='waffle-mark' src={waffle} alt='' />
+        Waffle OS
         <Show when={props.shortcut}>
           <kbd>{props.shortcut}</kbd>
         </Show>

@@ -222,3 +222,15 @@
     gap: 13px;
   }
 }
+
+.waffle-settings .all-themes {
+  padding: 5px 8px;
+  margin: -4px -8px;
+  color: var(--accent);
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  .waffle-settings .all-themes {
+    min-height: 44px;
+  }
+}

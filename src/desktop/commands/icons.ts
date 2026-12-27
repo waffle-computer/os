@@ -80,6 +80,13 @@ const actions: Record<CatalogueEntry['id'], LucideIcon> = {
   [ArrangeAction.RightHalf]: PanelRight,
   [ArrangeAction.TopHalf]: PanelTop,
   [ArrangeAction.BottomHalf]: PanelBottom,
+  [ArrangeAction.TopLeftQuarter]: LayoutGrid,
+  [ArrangeAction.TopRightQuarter]: LayoutGrid,
+  [ArrangeAction.BottomLeftQuarter]: LayoutGrid,
+  [ArrangeAction.BottomRightQuarter]: LayoutGrid,
+  [ArrangeAction.LeftThird]: Columns3,
+  [ArrangeAction.CenterThird]: Columns3,
+  [ArrangeAction.RightThird]: Columns3,
 }
 
 export function commandIcon(item: Command): LucideIcon {
