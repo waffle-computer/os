@@ -56,6 +56,9 @@ export interface BannerOptions extends PromptContent {
   readonly once?: boolean
 }
 
+/** A live notice leaves the keyboard with the guest and stays until its owner withdraws it. */
+type Notice = Omit<BannerOptions, 'takeFocus' | 'persistentQuestion' | 'once'>
+
 export interface ConfirmLayers {
   open(layerId: string): void
   close(layerId: string): void
@@ -88,6 +91,7 @@ export class ConfirmBar {
   #binding?: Binding
   #pending?: Pending
   #banner?: BannerOptions
+  #notices: Notice[] = []
   #layer?: { id: string; prompt: PromptContent }
   #nextLayer = 1
 
@@ -155,14 +159,25 @@ export class ConfirmBar {
     this.#refresh()
   }
 
+  /** The newest notice leads. Only a notice from the same source replaces an earlier one. */
+  showNotice(options: Notice): void {
+    this.#notices = this.#notices.filter((notice) => notice.id !== options.id).concat(options)
+    this.#refresh()
+  }
+
   dismissBanner(id: string): void {
-    if (this.#banner?.id !== id) return
-    this.#banner = undefined
+    if (this.#banner?.id === id) this.#banner = undefined
+    else {
+      const index = this.#notices.findIndex((notice) => notice.id === id)
+      if (index < 0) return
+      this.#notices.splice(index, 1)
+    }
     this.#refresh()
   }
 
   cancelAll(): void {
     this.#banner = undefined
+    this.#notices.length = 0
     this.#settle(false)
   }
 
@@ -205,6 +220,10 @@ export class ConfirmBar {
 
   #current(): PromptContent | null {
     if (this.#pending) return this.#pending.prompt
+    if (!this.#banner?.takeFocus && !this.#banner?.persistentQuestion) {
+      const notice = this.#notices.findLast((item) => item.current?.() !== false)
+      if (notice) return notice
+    }
     if (this.#banner?.current && !this.#banner.current()) return null
     return this.#banner ?? null
   }

@@ -168,7 +168,6 @@ export class Recovery {
   readonly #actions: RecoveryActions
   #failure?: State
   #offer?: Offer
-  #notice = false
   /** The notice is about shells that cannot start. */
   #untilShell = false
   #retained = false
@@ -219,7 +218,7 @@ export class Recovery {
     const staleOffer = this.#offer && this.#offer.bootId !== state.bootId
     if ((this.#failure || this.#retained || staleOffer) && !this.#retire()) return
     this.#progress(withMessage(state, liveStatus(state, shell)))
-    if (this.#offer && !this.#notice && !this.#offer.saving) this.#showOffer(this.#offer)
+    if (this.#offer && !this.#offer.saving) this.#showOffer(this.#offer)
   }
 
   /**
@@ -234,9 +233,8 @@ export class Recovery {
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string, { untilShell = false } = {}): void {
     if (this.#failure || this.#retained) return
-    this.#notice = true
     this.#untilShell = untilShell
-    this.#bar.showBanner({
+    this.#bar.showNotice({
       id: NOTICE,
       title: message,
       actions: [
@@ -250,13 +248,12 @@ export class Recovery {
   }
 
   shellStarted(): void {
-    if (this.#notice && this.#untilShell) this.#endNotice()
+    if (this.#untilShell) this.#endNotice()
   }
 
   #endNotice(): void {
-    this.#notice = false
+    this.#untilShell = false
     this.#bar.dismissBanner(NOTICE)
-    if (this.#offer) this.#showOffer(this.#offer)
   }
 
   /** The page keeps a verified offer behind a terminal refusal or a pending confirmation. */
@@ -276,7 +273,7 @@ export class Recovery {
   }
 
   #showOffer(offer: Offer): void {
-    if (this.#notice || this.#offer !== offer) return
+    if (this.#offer !== offer) return
     const { state } = offer.session
     if (!available(offer)) {
       this.#bar.dismissBanner(UPDATE)
@@ -304,7 +301,7 @@ export class Recovery {
   }
 
   #accept(offer: Offer, save: boolean): void {
-    if (offer !== this.#offer || this.#notice || offer.saving) return
+    if (offer !== this.#offer || offer.saving) return
     const { session, bootId } = offer
     if (!available(offer)) return
     if (!save) {
@@ -326,7 +323,7 @@ export class Recovery {
     this.#retained = retained
     this.#offer = undefined
     this.#failure = failure
-    this.#notice = false
+    this.#untilShell = false
     // Discard the old banner before declining a question so it cannot reclaim focus.
     if (retained) this.#bar.cancelAll()
     else {

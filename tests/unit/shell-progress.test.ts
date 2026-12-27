@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test'
+import { HostClipboard } from '../../src/compositor/clipboard/host'
+import { InputLine } from '../../src/compositor/input-line'
+import { WorkerInType, WorkerOutType } from '../../src/compositor/worker-protocol'
 import type { MirrorSet } from '../../src/session/session'
+import { Phase } from '../../src/session/state'
 import type { ConsoleBuilder, DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
 import { defaultParts } from '../../src/ui/defaults'
+import { LiveConfirm, NOTICE, Recovery } from '../../src/ui/recovery'
+import { StatusLine } from '../../src/ui/status'
 import { ConsoleUi } from '../../src/ui/shell/console-mode'
 import { DesktopUi } from '../../src/ui/shell/desktop-mode'
 import { LauncherCommand, LauncherItem } from '../../src/ui/shell/launcher'
@@ -355,6 +361,129 @@ test('Console resumes without a second input handoff, or stale clipboard action'
   prompts.at(-1)!.actions[0]!.onClick()
   expect(calls).toEqual(['console', 'copy'])
   h.abort.abort()
+})
+
+/** Deliver the worker's selection to Console and require a second browser write with consent. */
+function consoleNotices() {
+  const { ctx, h } = context(ShellMode.Console)
+  const status = new StatusLine()
+  const prompts: (Prompt | null)[] = []
+  ctx.bar.attach(
+    () => ({ update: (prompt) => prompts.push(prompt), dispose: () => {} }),
+    ctx.signal,
+  )
+  const saves: number[] = []
+  const session = {
+    state: { phase: Phase.Ready, bootId: 1 },
+    async saveAndReload(bootId: number) {
+      saves.push(bootId)
+    },
+  }
+  const recovery = new Recovery(ctx.bar, status, {
+    isCurrent: (state) => state === session.state,
+    reload() {},
+    reopen() {},
+    eraseWorkspace() {},
+    startFresh() {},
+    async settleFailedReset() {},
+    report: (message) => ctx.fail(new Error(message)),
+  })
+  const input = new InputLine((message) => {
+    if (message.type !== WorkerInType.ReadSelection) throw new Error('Unexpected message')
+    clipboard.receive({
+      type: WorkerOutType.SelectionReadResult,
+      requestId: message.requestId,
+      ok: true,
+      text: 'selection',
+    })
+  })
+  const writes: string[] = []
+  let copying: Promise<unknown> | undefined
+  const ui = new ConsoleUi({
+    ...ctx,
+    readiness: ShellReadiness.Ready,
+    confirmClipboard: () => {
+      copying = clipboard.confirm(async (text) => void writes.push(text))
+    },
+  })
+  const clipboard = new HostClipboard(
+    input,
+    (message) => status.announce(message),
+    (pending) => ui.setPendingClipboard(pending),
+  )
+  const deny = () =>
+    clipboard.export(async () => {
+      throw new DOMException('Requires a click', 'NotAllowedError')
+    })
+  return {
+    bar: ctx.bar,
+    clipboard,
+    deny,
+    recovery,
+    session,
+    saves,
+    writes,
+    shown: () => prompts.at(-1),
+    copied: () => copying,
+    [Symbol.dispose]() {
+      h.abort.abort()
+      clipboard.cancel()
+    },
+  }
+}
+
+test('dismissing a terminal error restores the pending Console copy before an update', async () => {
+  using app = consoleNotices()
+  expect(await app.deny()).toMatchObject({ denied: true })
+  const original = app.shown()!.actions[0]!
+  app.recovery.notice('Input queue full')
+  app.recovery.offer(app.session, 'Updated')
+  expect(app.shown()?.id).toBe(NOTICE)
+  app.shown()!.actions[0]!.onClick()
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.shown()?.id).toBe(LiveConfirm.Clipboard)
+  original.onClick()
+  expect(app.writes).toEqual([])
+  app.shown()!.actions[0]!.onClick()
+  await app.copied()
+  expect(app.writes).toEqual(['selection'])
+  expect(app.clipboard.hasPending).toBe(false)
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+})
+
+test('completing a Console copy restores the terminal error, then Save and reload', async () => {
+  using app = consoleNotices()
+  app.recovery.notice('Output failed')
+  expect(await app.deny()).toMatchObject({ denied: true })
+  expect(app.shown()?.actions[0]?.label).toBe('Copy to clipboard')
+  app.shown()!.actions[0]!.onClick()
+  await app.copied()
+  expect(app.clipboard.hasPending).toBe(false)
+  app.recovery.offer(app.session, 'Updated')
+  expect(app.shown()?.title).toBe('Output failed')
+  app.shown()!.actions[0]!.onClick()
+  const save = app.shown()!.actions[1]!
+  expect(save.label).toBe('Save and reload')
+  save.onClick()
+  expect(app.saves).toEqual([app.session.state.bootId])
+})
+
+test('withdrawn and retired Console actions stay gone when a covering notice closes', async () => {
+  using app = consoleNotices()
+  app.recovery.offer(app.session, 'Updated')
+  await app.deny()
+  const copy = app.shown()!.actions[0]!
+  app.recovery.notice('Shell download failed', { untilShell: true })
+  app.clipboard.cancel()
+  app.recovery.shellStarted()
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+
+  await app.deny()
+  app.recovery.notice('Terminal unavailable')
+  app.bar.cancelAll()
+  copy.onClick()
+  expect(app.writes).toEqual([])
+  expect(app.shown()).toBeNull()
 })
 
 test('desktop refs expire individually and require current availability and consent', () => {

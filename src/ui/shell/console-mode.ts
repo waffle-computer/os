@@ -198,7 +198,7 @@ export class ConsoleUi implements ShellUi {
       bar.dismissBanner(LiveConfirm.Clipboard)
       return
     }
-    bar.showBanner({
+    bar.showNotice({
       id: LiveConfirm.Clipboard,
       title: 'A program copied text.',
       current: () => !signal.aborted && this.#pending,
