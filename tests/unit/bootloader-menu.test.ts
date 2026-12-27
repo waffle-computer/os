@@ -16,6 +16,7 @@ import {
 } from '../../src/bootloader/contract'
 import { formatDiagnosticsReport } from '../../src/bootloader/diagnostics'
 import { MenuActionKind, mountBootMenu, resolveMenuKey } from '../../src/bootloader/menu'
+import { FailedLoad } from '../../src/session/load'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm/core'
 import {
@@ -23,6 +24,7 @@ import {
   collectButtons,
   flushMicrotasks,
   pressKey,
+  slowBootLoad,
   TEST_FIRMWARE,
 } from './fixtures/bootloader'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
@@ -58,18 +60,20 @@ function mountFixture(
   const doc = new FakeDocument()
   const root = doc.createElement('section')
   doc.body.append(root)
+  const staleDetails: string[] = []
   const handle = mountBootMenu({
     root: root as unknown as HTMLElement,
     defaultMode: options.defaultMode ?? ShellMode.Desktop,
     firmware: TEST_FIRMWARE,
     interrupt: options.interrupt,
     onBoot: options.onBoot ?? (async () => {}),
+    onStaleLoad: (detail) => staleDetails.push(detail),
     runDiagnostics: options.runDiagnostics ?? (async () => sampleReport()),
     clipboard: options.clipboard,
   })
   const rows = collectButtons(root)
   const status = () => root.findFirst((el) => el.attributes.get('aria-live') === 'polite')!
-  return { doc, root, handle, rows, status }
+  return { doc, root, handle, rows, status, staleDetails }
 }
 
 test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/Space', () => {
@@ -289,6 +293,84 @@ test('unverified boot errors release the lock, show inline status, and allow ret
   expect(attempts).toEqual([ShellMode.Desktop, ShellMode.Console])
   handle.dispose()
 })
+
+test('an expired target goes straight to Reload when the check answers immediately', async () => {
+  const { doc, staleDetails, status, handle } = mountFixture({
+    onBoot: () =>
+      Promise.reject(new FailedLoad(new Error('Missing target'), Promise.resolve(true))),
+  })
+  pressKey(doc, BootKey.Enter)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual(['Missing target'])
+  expect(status().dataset[BootDataset.Error]).toBeUndefined()
+  handle.dispose()
+})
+
+test('disposing the menu cancels the check even before its first deadline', async () => {
+  const check = Promise.withResolvers<boolean>()
+  const stopped = new AbortController()
+  const load = new FailedLoad(new Error('Missing target'), check.promise, check.promise, () =>
+    stopped.abort(),
+  )
+  const { doc, staleDetails, handle } = mountFixture({ onBoot: () => Promise.reject(load) })
+  pressKey(doc, BootKey.Enter)
+  await flushMicrotasks()
+  handle.dispose()
+  expect(stopped.signal.aborted).toBe(true)
+  check.resolve(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual([])
+})
+
+test('only the latest failed selection can offer Reload after a retry', async () => {
+  const first = slowBootLoad('Missing target')
+  const retry = slowBootLoad('Missing target')
+  const attempts = [first, retry]
+  const { doc, rows, status, staleDetails, handle } = mountFixture({
+    onBoot: () => attempts.shift()!.fail(),
+  })
+  pressKey(doc, BootKey.Two)
+  await flushMicrotasks()
+  expect(allText(status())).toContain('Boot failed: Missing target')
+  expect(doc.activeElement).toBe(rows[1]!)
+  expect(first.stop).not.toHaveBeenCalled()
+  pressKey(doc, BootKey.Enter)
+  expect(first.stop).toHaveBeenCalledTimes(1)
+  await flushMicrotasks()
+  first.answer(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual([])
+  expect(retry.stop).not.toHaveBeenCalled()
+  retry.answer(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual(['Missing target'])
+  handle.dispose()
+})
+
+test.each(['move', 'focus', 'diagnostics', 'reset', 'dispose', 'boot'])(
+  '%s retires the slow check of a failed target',
+  async (action) => {
+    const check = slowBootLoad('Missing target')
+    let attempts = 0
+    const { doc, rows, staleDetails, handle } = mountFixture({
+      onBoot: () => (++attempts === 1 ? check.fail() : Promise.resolve()),
+    })
+    pressKey(doc, BootKey.Enter)
+    await flushMicrotasks()
+    expect(check.stop).not.toHaveBeenCalled()
+    if (action === 'move') pressKey(doc, BootKey.ArrowDown)
+    if (action === 'focus') rows[1]!.dispatchEvent(new FakeEvent('focus'))
+    if (action === 'diagnostics') pressKey(doc, BootKey.Three)
+    if (action === 'reset') pressKey(doc, BootKey.Four)
+    if (action === 'dispose') handle.dispose()
+    if (action === 'boot') pressKey(doc, BootKey.Enter)
+    expect(check.stop).toHaveBeenCalledTimes(1)
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual([])
+    handle.dispose()
+  },
+)
 
 test('transient boot failure moves DEFAULT badge to the attempted target and preserves Diagnostics READ-ONLY badge', async () => {
   const { doc, rows, handle } = mountFixture({

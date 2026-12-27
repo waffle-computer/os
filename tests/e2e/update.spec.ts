@@ -279,6 +279,41 @@ for (const [name, failure] of [
   })
 }
 
+for (const [name, action] of [
+  ['desktop', 'manual boot'],
+  ['browser', 'workspace reset'],
+] as const) {
+  test(`a slow check during ${action} replaces the firmware error with one reload offer`, async ({
+    page,
+  }) => {
+    test.setTimeout(HANG_CAP)
+    await using site = await switchSite(stages, name, Scenario.SlowCheck)
+    await navigate(page, site.origin + '/?boot=menu')
+    const boot = page.locator('#bootloader')
+    if (name === 'browser') {
+      await page.getByRole('button', { name: /Reset workspace/ }).click()
+      const reset = boot.getByRole('button', { name: /^Reset \/home\/user$/i })
+      await Promise.all([reset.click(), site.switch()])
+      await expect(boot.getByRole('button', { name: /^Retry reset$/i })).toBeEnabled()
+      await expect(boot.getByRole('button', { name: /^Back to menu$/i })).toBeFocused()
+    } else {
+      const target = boot.getByRole('button', { name: /Boot Console/ })
+      await Promise.all([target.click(), site.switch()])
+      await expect(boot).toContainText('Boot failed:')
+      await expect(target).toBeFocused()
+    }
+    await expect(boot).not.toContainText('[object Object]')
+    await expect(button(page)).toHaveCount(0)
+    site.answer()
+    await expect(button(page)).toBeVisible()
+    await expect(boot).toBeHidden()
+    await expect(page.locator('#panic')).toContainText(UPDATED)
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    expectProof(site, Scenario.Isolated)
+    expect(site.documents).toBe(1)
+  })
+}
+
 test('Retry of the entry ends its check while the page loads again', async ({ page }) => {
   await using site = await switchSite(stages, 'index', Scenario.SlowCheck)
   const checking = page.waitForRequest((request) => request.method() === 'HEAD')

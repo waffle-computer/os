@@ -5,12 +5,12 @@ import {
   BootDataset,
   BootKey,
   BootState,
+  bootFailure,
   cleanBootUrl,
   type BootMenuHandle,
   type BootSessionContext,
 } from './bootloader/contract'
 import { askForFirstFiles, cancelEarlyDownloads } from './early/downloads'
-import { FailedLoad } from './session/load'
 import { reloadPage } from './session/reload'
 import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
@@ -151,13 +151,12 @@ function showPanic(
   panic: HTMLElement | null,
   title: StartupError,
   error: unknown,
-  load?: FailedLoad,
+  controller: AbortController,
 ): void {
   cancelEarlyDownloads()
   hideBootloader(bootloader)
-  if (!panic) return
+  if (!panic) return controller.abort()
   const message = `${title}\n${describe(error)}\n\nPress Enter to retry.`
-  const controller = new AbortController()
   const { signal } = controller
   const retry = () => {
     controller.abort()
@@ -168,13 +167,6 @@ function showPanic(
     }
     void autoBoot(bootloader, panic)
   }
-  // A retry or the boot menu takes the panic down, and the check of its file goes with it.
-  signal.addEventListener('abort', () => load?.stop(), { once: true })
-  void load?.late.then((updated) => {
-    if (!updated || signal.aborted) return
-    controller.abort()
-    abortToReload(bootloader, panic, describe(error))
-  })
   panic.hidden = false
   panic.setAttribute('role', 'alert')
   const retryButton = document.createElement('button')
@@ -200,21 +192,18 @@ function showPanic(
   bindPanicKeys(panic, retry, openBootMenu, signal)
 }
 
-async function handleStartupFailure(
+function handleStartupFailure(
   bootloader: Bootloader | null,
   panic: HTMLElement | null,
   cause: unknown,
   title: StartupError,
 ): Promise<void> {
-  if (!(cause instanceof FailedLoad)) {
-    showPanic(bootloader, panic, title, cause)
-    return
-  }
-  if (await cause.verified) {
-    abortToReload(bootloader, panic, describe(cause.error))
-    return
-  }
-  showPanic(bootloader, panic, title, cause.error, cause)
+  const controller = new AbortController()
+  const failure = bootFailure(controller.signal, (detail) => {
+    controller.abort()
+    abortToReload(bootloader, panic, detail)
+  })
+  return failure.report(cause, (error) => showPanic(bootloader, panic, title, error, controller))
 }
 
 function showFirmware({ root, post }: Bootloader, mode?: ShellModeValue): void {
@@ -240,7 +229,7 @@ async function bootSelectedTarget(
   mod: BootloaderModule,
   bootloader: Bootloader,
   panic: HTMLElement | null,
-  getHandle: () => BootMenuHandle | undefined,
+  handle: BootMenuHandle,
 ): Promise<void> {
   if (context.sessionTouched) {
     await mod.navigatePostResetBoot({
@@ -257,20 +246,8 @@ async function bootSelectedTarget(
   }
   const saved = rememberShellMode(mode, () => localStorage)
   replaceBootUrl(mode, saved)
-  let start: StartTarget
-  try {
-    start = await loadTarget(mode)
-  } catch (cause) {
-    if (!(cause instanceof FailedLoad)) throw cause
-    if (await cause.verified) {
-      getHandle()?.dispose()
-      abortToReload(bootloader, panic, describe(cause.error))
-      return
-    }
-    cause.stop()
-    throw cause.error
-  }
-  getHandle()?.dispose()
+  const start = await loadTarget(mode)
+  handle.dispose()
   await startHost(start, bootloader, panic)
 }
 
@@ -331,8 +308,7 @@ function mountSelector(
     interrupt:
       automatic && !automatic.target.signal.aborted ? () => interrupt(automatic) : undefined,
     loadSession,
-    onBoot: (mode, context) =>
-      bootSelectedTarget(mode, context, mod, bootloader, panic, () => handle),
+    onBoot: (mode, context) => bootSelectedTarget(mode, context, mod, bootloader, panic, handle),
     onStaleLoad: (detail) => {
       handle.dispose()
       abortToReload(bootloader, panic, detail)

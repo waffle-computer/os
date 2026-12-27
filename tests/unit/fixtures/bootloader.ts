@@ -1,4 +1,6 @@
+import { mock } from 'bun:test'
 import type { FirmwareInfo } from '../../../src/bootloader/contract'
+import { FailedLoad } from '../../../src/session/load'
 import { FakeEvent, type FakeDocument, type FakeElement } from '../wm/fake-dom'
 
 export const TEST_FIRMWARE: FirmwareInfo = {
@@ -7,6 +9,14 @@ export const TEST_FIRMWARE: FirmwareInfo = {
   releaseTag: 'programs-v0.0.42',
   hostInterface: 8,
   familyCount: 14,
+}
+
+/** A check that missed its first deadline. The answer can race even a successful cancellation. */
+export function slowBootLoad(message: string) {
+  const late = Promise.withResolvers<boolean>()
+  const stop = mock(() => {})
+  const failure = new FailedLoad(new Error(message), Promise.resolve(false), late.promise, stop)
+  return { fail: () => Promise.reject(failure), answer: late.resolve, stop }
 }
 
 export function collectButtons(root: FakeElement): FakeElement[] {

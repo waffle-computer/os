@@ -1,4 +1,4 @@
-import { FailedLoad, type ObserveLoad } from '../session/load'
+import type { ObserveLoad } from '../session/load'
 import {
   describe,
   Phase,
@@ -11,7 +11,7 @@ import {
 } from '../session/state'
 import { requiredLoad } from '../update/load'
 import { ShellMode, type ShellModeValue } from '../wm/contract'
-import { cleanBootUrl, errorText, type BootSession } from './contract'
+import { bootFailure, cleanBootUrl, errorText, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 
 const FOLLOWING_LEAD_DEFAULT = 'Waffle OS is running in another tab.'
@@ -315,6 +315,7 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     })
   const observeLoad = options.observeLoad ?? requiredLoad
   const subView = new AbortController()
+  const failure = bootFailure(subView.signal, options.onStaleLoad)
 
   let state: ResetViewState = { stage: ResetStage.Confirm }
   let inFlight = false
@@ -351,19 +352,6 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     )
   }
 
-  async function reportLoadError(cause: unknown): Promise<null> {
-    if (subView.signal.aborted) return null
-    if (cause instanceof FailedLoad && (await cause.verified)) {
-      if (!subView.signal.aborted) options.onStaleLoad?.(describe(cause.error))
-      return null
-    }
-    if (cause instanceof FailedLoad) cause.stop()
-    const error = cause instanceof FailedLoad ? cause.error : cause
-    inFlight = false
-    publish({ stage: ResetStage.Failed, message: describe(error) })
-    return null
-  }
-
   async function ensureSession(): Promise<BootSession | null> {
     options.onSessionTouched(session)
     if (session) return session
@@ -374,12 +362,17 @@ export function createResetController(options: ResetControllerOptions): ResetCon
       options.onSessionTouched(loaded)
       return loaded
     } catch (cause) {
-      return reportLoadError(cause)
+      await failure.report(cause, (error) => {
+        inFlight = false
+        publish({ stage: ResetStage.Failed, message: describe(error) })
+      })
+      return null
     }
   }
 
   async function runOfflineReset(): Promise<void> {
     if (inFlight || subView.signal.aborted) return
+    failure.clear()
     inFlight = true
     publish({
       stage: ResetStage.Running,

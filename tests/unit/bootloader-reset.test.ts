@@ -26,6 +26,7 @@ import {
   collectButtons,
   flushMicrotasks,
   pressKey,
+  slowBootLoad,
   TEST_FIRMWARE,
 } from './fixtures/bootloader'
 import { FakeDocument, type FakeElement } from './wm/fake-dom'
@@ -790,6 +791,43 @@ describe('Reset workspace sub-view', () => {
     expect(findAction(unverified.root, ResetAction.Retry)).not.toBeNull()
     expect(findAction(unverified.root, ResetAction.Back)).not.toBeNull()
     unverified.handle.dispose()
+  })
+
+  test('an expired session can offer Reload while the reset failure is still visible', async () => {
+    const check = slowBootLoad('Missing session')
+    const session = new FakeBootSession()
+    const { root, doc, staleDetails, handle } = await openAndConfirm(session, {
+      loadSession: check.fail,
+    })
+    expect(allText(root)).toContain('Missing session')
+    expect(doc.activeElement).toBe(findAction(root, ResetAction.Back)!)
+    expect(check.stop).not.toHaveBeenCalled()
+    expect(staleDetails).toEqual([])
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual(['Missing session'])
+    expect(session.resetCalls).toBe(0)
+    expect(session.eraseCalls).toEqual([])
+    handle.dispose()
+  })
+
+  test.each(['back', 'retry', 'dispose'])('%s ends the failed session check', async (action) => {
+    const check = slowBootLoad('Missing session')
+    const session = new FakeBootSession()
+    let attempts = 0
+    const { root, doc, staleDetails, handle } = await openAndConfirm(session, {
+      loadSession: () => (++attempts === 1 ? check.fail() : Promise.resolve(session)),
+    })
+    expect(check.stop).not.toHaveBeenCalled()
+    if (action === 'back') pressKey(doc, BootKey.Escape)
+    if (action === 'retry') findAction(root, ResetAction.Retry)!.click()
+    if (action === 'dispose') handle.dispose()
+    expect(check.stop).toHaveBeenCalledTimes(1)
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual([])
+    expect(session.resetCalls).toBe(action === 'retry' ? 1 : 0)
+    handle.dispose()
   })
 })
 

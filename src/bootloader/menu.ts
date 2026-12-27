@@ -6,6 +6,7 @@ import {
   BootState,
   BootTarget,
   BootView,
+  bootFailure,
   errorText,
   formatFirmwareMeta,
   type BootMenuHandle,
@@ -204,6 +205,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const doc = root.ownerDocument
   const controller = new AbortController()
   const { signal } = controller
+  const failure = bootFailure(signal, onStaleLoad)
 
   const metaText = formatFirmwareMeta(firmware)
   const mobileMeta = doc.createElement('div')
@@ -288,7 +290,13 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
   }
 
-  function syncSelection(focusRow: boolean): void {
+  function select(target: number, focusRow: boolean): void {
+    if (target !== selected) failure.clear()
+    if (target !== selected && status.dataset[BootDataset.Error]) {
+      delete status.dataset[BootDataset.Error]
+      status.replaceChildren()
+    }
+    selected = target
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]!
       const active = index === selected
@@ -303,14 +311,13 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   function showRoot(focusIndex: number): void {
     disposeSubViews()
     view = BootView.Root
-    selected = focusIndex
     root.hidden = false
     root.dataset[BootDataset.State] = interrupt ? BootState.Post : BootState.Menu
     root.dataset[BootDataset.View] = BootView.Root
     delete root.dataset[BootDataset.Busy]
     root.replaceChildren()
     root.append(rootFrame)
-    syncSelection(!interrupt)
+    select(focusIndex, !interrupt)
   }
 
   function pause(): void {
@@ -329,7 +336,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     // A pointer's default focus transfer would blur the row after its trigger disappears.
     event.preventDefault()
     pause()
-    syncSelection(true)
+    select(selected, true)
   }
 
   const pauseButton =
@@ -373,14 +380,13 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     subView.focusInitial()
   }
 
-  function restoreAfterResetBootFailure(mode: ShellModeValue, error: unknown): void {
+  function restoreAfterBootFailure(mode: ShellModeValue, error: unknown): void {
     if (signal.aborted) return
     if (!(error instanceof PostResetCloseError)) {
       effectiveDefault = mode
       syncDefaultBadges()
     }
-    booting = false
-    delete root.dataset[BootDataset.Busy]
+    setBusy(false)
   }
 
   async function bootFromReset(mode: ShellModeValue): Promise<void> {
@@ -390,7 +396,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     try {
       await onBoot(mode, { sessionTouched: true, session: touchedSession })
     } catch (error) {
-      restoreAfterResetBootFailure(mode, error)
+      restoreAfterBootFailure(mode, error)
       throw error
     }
   }
@@ -482,11 +488,17 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     status.append(row)
   }
 
-  function renderError(message: string): void {
+  function renderError(mode: ShellModeValue, error: unknown): void {
+    if (error instanceof PostResetCloseError && error.unavailable) {
+      lockRootForUnavailable(error.sessionState)
+      return
+    }
+    restoreAfterBootFailure(mode, error)
     stopLoader()
     status.dataset[BootDataset.Error] = 'true'
     status.replaceChildren()
-    status.append(createAlertBanner(doc, `Boot failed: ${message}`, AlertTone.Error))
+    status.append(createAlertBanner(doc, `Boot failed: ${errorText(error)}`, AlertTone.Error))
+    rows[selected]?.item.button.focus()
   }
 
   async function activate(index: number): Promise<void> {
@@ -494,8 +506,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const target = rows[index]
     if (!target) return
     pause()
-    selected = index
-    syncSelection(false)
+    select(index, false)
     const { entry } = target
     if (entry.target === BootTarget.Diagnostics) {
       openDiagnostics()
@@ -505,23 +516,13 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       openReset()
       return
     }
+    failure.clear()
     setBusy(true)
     renderStarting(entry.startingText)
     try {
       await onBoot(entry.mode, { sessionTouched, session: touchedSession })
-    } catch (error) {
-      if (signal.aborted) return
-      if (error instanceof PostResetCloseError && error.unavailable) {
-        lockRootForUnavailable(error.sessionState)
-        return
-      }
-      if (!(error instanceof PostResetCloseError)) {
-        effectiveDefault = entry.mode
-        syncDefaultBadges()
-      }
-      setBusy(false)
-      renderError(errorText(error))
-      rows[selected]?.item.button.focus()
+    } catch (cause) {
+      await failure.report(cause, (error) => renderError(entry.mode, error))
     }
   }
 
@@ -533,8 +534,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
         if (booting || view !== BootView.Root) return
         pause()
         if (selected === index) return
-        selected = index
-        syncSelection(false)
+        select(index, false)
       },
       { signal },
     )
@@ -568,8 +568,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     event.preventDefault()
     pause()
     if (action.kind === MenuActionKind.Move) {
-      selected = action.index
-      syncSelection(true)
+      select(action.index, true)
       return
     }
     if (event.repeat) return

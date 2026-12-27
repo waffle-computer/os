@@ -1,5 +1,5 @@
-import type { ObserveLoad } from '../session/load'
-import type { ResetOutcome, State } from '../session/state'
+import { FailedLoad, type ObserveLoad } from '../session/load'
+import { describe, type ResetOutcome, type State } from '../session/state'
 import type { ShellModeValue } from '../wm/core'
 
 export const BOOT_QUERY_PARAM = 'boot'
@@ -161,6 +161,41 @@ export interface BootMenuOptions {
 
 export interface BootMenuHandle {
   readonly dispose: () => void
+}
+
+/** Only the failure still on screen may turn into a reload offer after the first deadline. */
+export function bootFailure(signal: AbortSignal, onStaleLoad?: BootMenuOptions['onStaleLoad']) {
+  let current: FailedLoad | undefined
+
+  function clear(): void {
+    current?.stop()
+    current = undefined
+  }
+  signal.addEventListener('abort', clear, { once: true })
+
+  async function report(cause: unknown, show: (error: unknown) => void): Promise<void> {
+    if (signal.aborted) {
+      if (cause instanceof FailedLoad) cause.stop()
+      return
+    }
+    if (!(cause instanceof FailedLoad)) return show(cause)
+    if (!onStaleLoad) {
+      cause.stop()
+      return show(cause.error)
+    }
+    current = cause
+    const finish = (updated: boolean) => {
+      if (current !== cause) return
+      clear()
+      if (updated) onStaleLoad(describe(cause.error))
+    }
+    if (await cause.verified) return finish(true)
+    if (current !== cause) return
+    show(cause.error)
+    void cause.late.then(finish)
+  }
+
+  return { report, clear }
 }
 
 /** Format the runtime version and host ABI metadata badge text. */
