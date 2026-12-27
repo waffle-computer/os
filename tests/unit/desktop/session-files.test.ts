@@ -19,6 +19,18 @@ async function seed(disk: ReturnType<typeof fixture>['disk']) {
   )
 }
 
+function interceptHome(
+  fs: ReturnType<typeof fixture>['fs'],
+  wrap: (root: RootedFilesystem) => void | Promise<void>,
+) {
+  const open = fs.root
+  fs.root = async (path, options) => {
+    const root = await open(path, options)
+    if (path === HOME) await wrap(root)
+    return root
+  }
+}
+
 test('opening a view borrows the running guest home and detaching releases only that root', async () => {
   const { session, disk } = fixture()
   const view = new AbortController()
@@ -84,12 +96,7 @@ test('a file replaced after the final stat survives confirmation', async () => {
   await session.open()
   try {
     await seed(disk)
-    const original = fs.root
-    fs.root = async (path, options) => {
-      const root = await original(path, options)
-      if (path === HOME) replaceBeforeUnlink(root)
-      return root
-    }
+    interceptHome(fs, replaceBeforeUnlink)
     const files = await session.openDesktopFiles(new AbortController().signal)
     const model = await FilesModel.create(files)
     expect(await model.remove(model.state.entries[0]!)).toBe(false)
@@ -166,13 +173,9 @@ test('a power request stops new Files views before the guest exits', async () =>
 test('losing leadership revokes writes and discards a preview still in flight', async () => {
   const { session, disk, fs } = fixture()
   await session.open()
-  await seed(disk)
-  const original = fs.root
   const reading = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  fs.root = async (path, options) => {
-    const root = await original(path, options)
-    if (path !== HOME) return root
+  interceptHome(fs, (root) => {
     const read = root.readFile.bind(root)
     root.readFile = async (name, request) => {
       const result = await read(name, request)
@@ -180,9 +183,9 @@ test('losing leadership revokes writes and discards a preview still in flight', 
       await release.promise
       return result
     }
-    return root
-  }
+  })
   try {
+    await seed(disk)
     const files = await session.openDesktopFiles(new AbortController().signal)
     const [entry] = await files.list(HOME_PATH)
     const preview = files.read(entry!.path).catch(failureName)
@@ -221,12 +224,9 @@ test('reset revokes the old port before replacing Home and exposes a fresh root'
 test('a late root closes once and before the final save even when its view has gone', async () => {
   const { session, fs, events } = fixture()
   await session.open()
-  const original = fs.root
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  fs.root = async (path, options) => {
-    const root = await original(path, options)
-    if (path !== HOME) return root
+  interceptHome(fs, async (root) => {
     const close = root.close.bind(root)
     root.close = async () => {
       await close()
@@ -234,18 +234,22 @@ test('a late root closes once and before the final save even when its view has g
     }
     started.resolve()
     await release.promise
-    return root
+  })
+  try {
+    const view = new AbortController()
+    const opening = session.openDesktopFiles(view.signal)
+    await started.promise
+    view.abort()
+    const closing = session.close()
+    release.resolve()
+    expect(await opening.catch(failureName)).toBe('AbortError')
+    await closing
+    expect(events.filter((event) => event === 'desktop root closed')).toHaveLength(1)
+    expect(events.indexOf('desktop root closed')).toBeLessThan(events.lastIndexOf('flush'))
+  } finally {
+    release.resolve()
+    await session.close()
   }
-  const view = new AbortController()
-  const opening = session.openDesktopFiles(view.signal)
-  await started.promise
-  view.abort()
-  const closing = session.close()
-  release.resolve()
-  expect(await opening.catch(failureName)).toBe('AbortError')
-  await closing
-  expect(events.filter((event) => event === 'desktop root closed')).toHaveLength(1)
-  expect(events.indexOf('desktop root closed')).toBeLessThan(events.lastIndexOf('flush'))
 })
 
 test('a detached root that failed to close is reported only on its own boot', async () => {
@@ -253,17 +257,14 @@ test('a detached root that failed to close is reported only on its own boot', as
   await session.open()
   const original = fs.root
   const failure = new Error('Could not close the Home root')
-  fs.root = async (path, options) => {
-    const root = await original(path, options)
-    if (path !== HOME) return root
+  interceptHome(fs, (root) => {
     fs.root = original
     const close = root.close.bind(root)
     root.close = async () => {
       await close()
       throw failure
     }
-    return root
-  }
+  })
   try {
     const view = new AbortController()
     const files = await session.openDesktopFiles(view.signal)
@@ -285,15 +286,11 @@ test('a detached root that failed to close is reported only on its own boot', as
 test('powering down joins an admitted deletion before the final save', async () => {
   const { session, fs, disk, events } = fixture()
   await session.open()
-  await seed(disk)
-  const original = fs.root
   const writing = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const stopped = Promise.withResolvers<void>()
   session.onStopping = async () => stopped.resolve()
-  fs.root = async (path, options) => {
-    const root = await original(path, options)
-    if (path !== HOME) return root
+  interceptHome(fs, (root) => {
     const unlink = root.unlink.bind(root)
     root.unlink = async (name, condition) => {
       writing.resolve()
@@ -302,17 +299,22 @@ test('powering down joins an admitted deletion before the final save', async () 
       events.push('file removed')
       return removed
     }
-    return root
+  })
+  try {
+    await seed(disk)
+    const files = await session.openDesktopFiles(new AbortController().signal)
+    const [entry] = await files.list(HOME_PATH)
+    const removed = files.removeFile(entry!)
+    await writing.promise
+    const closing = session.close()
+    await stopped.promise
+    release.resolve()
+    await removed
+    await closing
+    expect(events.indexOf('file removed')).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf('file removed')).toBeLessThan(events.lastIndexOf('flush'))
+  } finally {
+    release.resolve()
+    await session.close()
   }
-  const files = await session.openDesktopFiles(new AbortController().signal)
-  const [entry] = await files.list(HOME_PATH)
-  const removed = files.removeFile(entry!)
-  await writing.promise
-  const closing = session.close()
-  await stopped.promise
-  release.resolve()
-  await removed
-  await closing
-  expect(events.indexOf('file removed')).toBeGreaterThanOrEqual(0)
-  expect(events.indexOf('file removed')).toBeLessThan(events.lastIndexOf('flush'))
 })
