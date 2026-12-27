@@ -1,0 +1,314 @@
+import { expect, test } from 'bun:test'
+import {
+  DEFAULT_VIEWPORT,
+  LayerKind,
+  LayoutMode,
+  MAIN_OUTPUT,
+  SplitAxis,
+  WindowStateKey,
+  WmCommandKind as Cmd,
+  type WmCommand,
+} from '../../../src/wm'
+import { defaultWindowParts } from '../../../src/wm/defaults'
+import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
+import {
+  addTerminal,
+  addWayland,
+  clearLog,
+  createViews,
+  fakeFooter,
+  MOBILE_VIEWPORT,
+  rectOf,
+  type ViewHarness,
+} from './harness'
+
+const focus = (id: string): WmCommand => ({ kind: Cmd.Focus, id })
+const output = (h: ViewHarness) => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
+const layer = (h: ViewHarness) => h.root.children[0]!
+const client = (h: ViewHarness) => h.frameOf(h.engine.focusedId!).querySelector('canvas')!
+const settle = (h: ViewHarness) => h.doc.defaultView.runTimers()
+
+function run(h: ViewHarness, ...commands: WmCommand[]) {
+  h.engine.run(commands)
+  h.engine.frame.flush()
+}
+
+function open(viewport = DEFAULT_VIEWPORT) {
+  const h = createViews({ layout: LayoutMode.Scrolling, viewport })
+  h.mount(addTerminal('a'))
+  for (const id of ['b', 'c', 'd']) h.mount(addWayland(id, { width: 400, height: 300 }))
+  run(h, focus('a'))
+  clearLog(h.log)
+  return h
+}
+
+function wheel(node: FakeElement, init: FakeEventInit) {
+  const event = new FakeEvent('wheel', init)
+  node.dispatchEvent(event)
+  return event
+}
+
+function scroll(h: ViewHarness, left: number) {
+  layer(h).scrollLeft = left
+  layer(h).dispatchEvent(new FakeEvent('scroll', { bubbles: false }))
+}
+
+function end(h: ViewHarness) {
+  layer(h).dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
+}
+
+function expectColumn(h: ViewHarness, id: string) {
+  expect(h.engine.focusedId).toBe(id)
+  expect(output(h).activeId).toBe(id)
+  expect(layer(h).scrollLeft).toBe(output(h).scrollLeft!)
+  const origin = rectOf(h, id)!.x - layer(h).scrollLeft
+  expect(h.views.placeOf(id)!.atRest.x).toBe(origin)
+  expect(h.frameOf(id).classList.contains('is-focused')).toBe(true)
+}
+
+test('a wheel burst moves the live strip and commits just one focus when the coast ends', () => {
+  const h = open()
+  const initial = h.engine.frame.get()
+  for (const deltaX of [100, 250, 350, 70]) {
+    const event = wheel(client(h), { deltaX })
+    expect(event.defaultPrevented).toBe(true)
+    // Instant scroll writes can produce scrollend between two wheel events.
+    end(h)
+    expect(h.engine.frame.get()).toBe(initial)
+    expect(h.log.configures).toEqual([])
+  }
+  expect(layer(h).scrollLeft).toBe(770)
+  expect(settle(h)).toBe(1)
+  expectColumn(h, 'c')
+  expect(h.log.focusChanged).toEqual(['c'])
+  expect(h.engine.windowIds).toEqual(['a', 'b', 'c', 'd'])
+  expect(layer(h).scrollBehavior).toBe('instant')
+  end(h)
+  expect(settle(h)).toBe(0)
+  expect(h.log.focusRefreshed).toEqual([])
+})
+
+test('short strokes step from the last focus, reverse and stop at both ends', () => {
+  const h = open()
+  for (const [deltaX, id] of [
+    [5, 'a'],
+    [90, 'b'],
+    [90, 'c'],
+    [-90, 'b'],
+    [2500, 'd'],
+    [90, 'd'],
+    [-2500, 'a'],
+    [-90, 'a'],
+  ] as const) {
+    wheel(client(h), { deltaX })
+    settle(h)
+    expectColumn(h, id)
+  }
+  expect(h.log.focusChanged).toEqual(['b', 'c', 'b', 'd', 'a'])
+})
+
+test('a second stroke can catch a slide before it has reached the previous column', () => {
+  const h = open()
+  h.doc.defaultView.prefersReducedMotion = false
+  const strip = layer(h)
+  const scrollTo = strip.scrollTo.bind(strip)
+  strip.scrollTo = (options) => {
+    if (options.behavior === 'instant') scrollTo(options)
+  }
+  for (const id of ['b', 'c']) {
+    wheel(client(h), { deltaX: 90 })
+    settle(h)
+    expect(h.engine.focusedId).toBe(id)
+    expect(strip.scrollLeft).toBeLessThan(output(h).scrollLeft!)
+    expect(h.views.placeOf(id)!.atRest.x).toBe(rectOf(h, id)!.x - output(h).scrollLeft!)
+    end(h)
+  }
+  expect(strip.scrollLeft).toBe(180)
+  scroll(h, output(h).scrollLeft!)
+  end(h)
+  expectColumn(h, 'c')
+  expect(settle(h)).toBe(0)
+})
+
+test('uneven widths, safe insets and minimized windows use the same targets as keyboard focus', () => {
+  const h = open({ ...DEFAULT_VIEWPORT, width: 1321, safeLeft: 30, safeRight: 80 })
+  run(
+    h,
+    { kind: Cmd.Size, id: 'a', axis: SplitAxis.Horizontal, delta: -1 },
+    { kind: Cmd.Size, id: 'c', axis: SplitAxis.Horizontal, delta: 1 },
+    { kind: Cmd.ToggleState, id: 'b', state: WindowStateKey.Minimized },
+    { kind: Cmd.FocusAdjacent, delta: 1 },
+  )
+  const centered = layer(h).scrollLeft
+  expectColumn(h, 'c')
+  run(h, focus('a'))
+  wheel(client(h), { deltaX: centered + 40 })
+  settle(h)
+  expectColumn(h, 'c')
+  expect(layer(h).scrollLeft).toBe(centered)
+  run(h, { kind: Cmd.FocusAdjacent, delta: 1 })
+  expectColumn(h, 'd')
+  expect(h.engine.frame.get().windows.get('b')!.minimized).toBe(true)
+})
+
+test.each([true, false])('native panning settles with scrollend available = %o', (supported) => {
+  const h = open()
+  scroll(h, 280)
+  if (supported) end(h)
+  else settle(h)
+  expectColumn(h, 'b')
+  scroll(h, layer(h).scrollLeft - 15)
+  if (supported) end(h)
+  else settle(h)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged).toEqual(['b'])
+})
+
+test('wheel ownership separates the desktop from client scrolling and browser zoom', () => {
+  const h = open()
+  const app = client(h)
+  const received: number[] = []
+  app.addEventListener('wheel', (event) => received.push(event.deltaY))
+  wheel(app, { deltaY: 100 })
+  wheel(app, { deltaY: 90, deltaX: 2 })
+  wheel(app, { deltaX: 50, deltaY: 1, ctrlKey: true })
+  wheel(app, { deltaX: 80, deltaY: 3, metaKey: true })
+  expect(settle(h)).toBe(0)
+  expectColumn(h, 'a')
+  wheel(app, { deltaY: 3, deltaMode: 1, shiftKey: true })
+  expect(layer(h).scrollLeft).toBe(48)
+  settle(h)
+  expectColumn(h, 'b')
+  wheel(h.part('b', 'wos-win-bar'), { deltaY: 100 })
+  settle(h)
+  expectColumn(h, 'c')
+  wheel(h.root, { deltaX: -1, deltaMode: 2 })
+  settle(h)
+  expectColumn(h, 'a')
+  expect(received).toEqual([100, 90, 1, 3])
+})
+
+test('new keyboard focus wins over an unfinished wheel burst and its late scrollend', () => {
+  const h = open()
+  wheel(client(h), { deltaX: 900 })
+  h.doc.body.dispatchEvent(new FakeEvent('keydown', { altKey: true, shiftKey: true, code: 'KeyL' }))
+  end(h)
+  expect(settle(h)).toBe(0)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged).toEqual(['b'])
+})
+
+test('a pending pan cannot steal focus under a layer or revive a removed window', () => {
+  const h = open()
+  wheel(client(h), { deltaX: 900 })
+  run(h, {
+    kind: Cmd.OpenLayer,
+    layer: {
+      id: 'search',
+      kind: LayerKind.Launcher,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: true,
+      dismissOnOutside: true,
+    },
+  })
+  expect(h.engine.focusedId).toBeNull()
+  expect(settle(h)).toBe(0)
+  expect(layer(h).scrollLeft).toBe(0)
+  run(h, { kind: Cmd.LayerEscape })
+  expectColumn(h, 'a')
+  wheel(client(h), { deltaX: 900 })
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: 'c' }])
+  settle(h)
+  h.engine.frame.flush()
+  expectColumn(h, 'a')
+})
+
+test('a window that withdrew its mount during a pan cannot take keyboard focus', () => {
+  const h = open()
+  wheel(client(h), { deltaX: 900 })
+  const mount = h.views.mountOf('c')!
+  expect(h.views.unregisterMount('c', mount)).toBe(true)
+  settle(h)
+  expectColumn(h, 'a')
+  expect(h.log.focusChanged).toEqual([])
+})
+
+test('a window drag takes over a wheel gesture without a snap under the pointer', () => {
+  const h = open()
+  wheel(client(h), { deltaX: 100 })
+  const title = h.part('a', 'wos-win-bar')
+  const press = { pointerType: 'mouse', clientY: 28, buttons: 1 }
+  title.dispatchEvent(new FakeEvent('pointerdown', { ...press, clientX: 180 }))
+  h.doc.body.dispatchEvent(new FakeEvent('pointermove', { ...press, clientX: 220 }))
+  expect(h.held).toBe('a')
+  end(h)
+  expect(settle(h)).toBe(0)
+  expect(layer(h).scrollLeft).toBe(100)
+  h.doc.body.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', code: 'Escape' }))
+  expectColumn(h, 'a')
+  expect(h.log.reports).toEqual([])
+})
+
+test('maximizing, changing layout or changing workspace retires the wheel gesture', () => {
+  const h = open()
+  const maximize: WmCommand = { kind: Cmd.ToggleState, id: 'a', state: WindowStateKey.Maximized }
+  const scrolling: WmCommand = {
+    kind: Cmd.SetLayout,
+    output: MAIN_OUTPUT,
+    layout: LayoutMode.Scrolling,
+  }
+  wheel(client(h), { deltaX: 300 })
+  run(h, maximize)
+  expect(settle(h)).toBe(0)
+  expectColumn(h, 'a')
+  expect(wheel(client(h), { deltaX: 300 }).defaultPrevented).toBe(false)
+  run(h, maximize)
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Floating]) {
+    wheel(client(h), { deltaX: 300 })
+    run(h, { ...scrolling, layout })
+    expect(settle(h)).toBe(0)
+    expect(wheel(client(h), { deltaX: 300 }).defaultPrevented).toBe(false)
+    run(h, scrolling)
+    expectColumn(h, 'a')
+  }
+  wheel(client(h), { deltaX: 300 })
+  run(h, { kind: Cmd.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'elsewhere' })
+  expect(settle(h)).toBe(0)
+  expect(h.engine.focusedId).toBeNull()
+  expect(layer(h).scrollLeft).toBe(0)
+})
+
+test('phone, locked pointer and one-window outputs keep their own input', () => {
+  const phone = open(MOBILE_VIEWPORT)
+  expect(wheel(client(phone), { deltaX: 100 }).defaultPrevented).toBe(false)
+  expect(phone.root.listenerCount('wheel')).toBe(0)
+  const h = createViews({ layout: LayoutMode.Scrolling })
+  h.mount(addTerminal('a'))
+  expect(wheel(client(h), { deltaX: 100 }).defaultPrevented).toBe(false)
+  h.mount(addTerminal('b'))
+  h.doc.pointerLockElement = client(h)
+  expect(wheel(client(h), { deltaX: -100 }).defaultPrevented).toBe(false)
+  expect(settle(h)).toBe(0)
+})
+
+test('exclusive input and presentation replacement stop a pending gesture and remove listeners', () => {
+  const h = open()
+  wheel(client(h), { deltaX: 400 })
+  h.views.setExclusiveInput(h.doc.createElement('div') as unknown as HTMLElement)
+  expect(settle(h)).toBe(0)
+  expectColumn(h, 'a')
+  h.views.setExclusiveInput(null)
+  wheel(client(h), { deltaX: 400 })
+  h.presentation.abort()
+  expect(h.root.listenerCount('wheel')).toBe(0)
+  expect(settle(h)).toBe(0)
+  h.output.present({ ...defaultWindowParts, footer: fakeFooter(h) }, h.abort.signal)
+  expectColumn(h, 'a')
+  expect(h.root.listenerCount('wheel')).toBe(1)
+  wheel(client(h), { deltaX: 400 })
+  h.abort.abort()
+  expect(settle(h)).toBe(0)
+  expect(h.root.listenerCount('wheel')).toBe(0)
+})

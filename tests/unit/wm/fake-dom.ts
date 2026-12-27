@@ -29,6 +29,7 @@ export interface FakeEventInit {
   metaKey?: boolean
   deltaX?: number
   deltaY?: number
+  deltaMode?: number
   /** Milliseconds; gestures read their velocity from it. */
   timeStamp?: number
   /** A click's press count: 0 for keyboard and scripted clicks, as `el.click()` makes. */
@@ -57,8 +58,7 @@ export class FakeEvent {
   readonly metaKey: boolean
   readonly deltaX: number
   readonly deltaY: number
-  /** Always pixels. */
-  readonly deltaMode = 0
+  readonly deltaMode: number
   readonly timeStamp: number
   readonly detail: number
   readonly relatedTarget: FakeElement | null
@@ -91,6 +91,7 @@ export class FakeEvent {
     this.metaKey = init.metaKey ?? false
     this.deltaX = init.deltaX ?? 0
     this.deltaY = init.deltaY ?? 0
+    this.deltaMode = init.deltaMode ?? 0
     this.timeStamp = init.timeStamp ?? 0
     this.detail = init.detail ?? 0
     this.relatedTarget = init.relatedTarget ?? null

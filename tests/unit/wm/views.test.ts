@@ -652,12 +652,14 @@ describe('the place of a window', () => {
       expect(h.views.placeOf('wl-1')).toBeNull()
     })
 
-    test('is where the user stops the strip', () => {
+    test('keeps the keyboard destination when an earlier scrollend arrives mid-slide', () => {
       const { h, moveTo, atRest, inStrip, target } = open()
       moveTo(target + 50)
       const { layoutApplied } = h
       h.root.children[0]!.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
-      expect(atRest()).toBe(inStrip - target - 50)
+      expect(atRest()).toBe(inStrip - target)
+      h.doc.defaultView.runTimers()
+      expect(atRest()).toBe(inStrip - target)
       expect(h.layoutApplied).toBe(layoutApplied + 1)
     })
   })

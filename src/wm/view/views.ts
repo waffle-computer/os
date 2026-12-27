@@ -455,7 +455,7 @@ export class WmViews {
           engine.frame.flush()
         },
         allows: (command) => engine.check(command) === null,
-        currentWindow: (id) => engine.frame.get().windows.get(id),
+        currentFrame: () => engine.frame.get(),
         held: (id) => this.#options.onWindowHeld(id),
         takeActivation: (event, hit) =>
           this.#documents.get(root.ownerDocument)?.pointer.takeActivation(event, hit) ?? false,

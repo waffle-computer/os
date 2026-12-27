@@ -45,7 +45,7 @@ export const DomPointer = {
 } as const
 
 const LISTENED: readonly string[] = Object.values(PointerDomEvent)
-/** Nothing here cancels a wheel, so the strip scrolls without waiting for this page's scripts. */
+/** This document listener only shields a drag. The free desktop strip claims its own wheel input. */
 const PASSIVE: ReadonlySet<string> = new Set([PointerDomEvent.Wheel])
 
 /** What sensors need from the engine; `WmEngine` satisfies it structurally. */
