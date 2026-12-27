@@ -5,9 +5,8 @@ import { HOME } from './storage'
 
 export const ETC_DIR = 'etc'
 const ETC_DRAFT = `${ETC_DIR}/.draft`
-export const DEMO_BIN_DIR = '/run/waffle-demos'
 export const DEFAULT_SHELL = '/bin/bash'
-export const DEFAULT_PATH = `/usr/bin:/bin:/sbin:${DEMO_BIN_DIR}`
+export const DEFAULT_PATH = '/usr/bin:/bin:/sbin'
 export const DEFAULT_TERM = 'xterm-256color'
 /**
  * `infocmp -C xterm-256color` without `mm` and `mo`, which set a mode Ghostty lacks (1034). The

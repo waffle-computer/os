@@ -6,7 +6,6 @@ import type {
 } from '@waffle-os/runtime'
 import type { Attempt } from './attempt'
 import type { Image, Manifest } from './catalog'
-import { PreviewDemos } from './demos'
 import type { HostCommandDelegate, StatusSnapshot } from './host-commands'
 import { HostControlServer, type InitLifecycleEvent } from './host-control'
 import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
@@ -48,7 +47,6 @@ export class GuestServices {
   private lazyRegistration?: LazyPathRegistration
   private serving?: ReturnType<Runtime['filesystem']['servePending']>
   private hostControlServer?: HostControlServer
-  private demos = new PreviewDemos()
   private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
   private waylandOpening?: Promise<WaylandRuntimePort>
   private slot = Promise.resolve()
@@ -69,16 +67,14 @@ export class GuestServices {
     return this.waylandOpening
   }
 
-  async mountImage(
+  mountImage(
     runtime: Runtime,
     catalog: Image,
     record: Manifest,
     held: string[],
     pending: PendingPrograms,
-    signal: AbortSignal,
     onFatal: (error: Error) => void,
-  ): Promise<void> {
-    this.demos = new PreviewDemos()
+  ): void {
     this.image = new Provisioner(
       runtime.filesystem,
       catalog,
@@ -93,12 +89,7 @@ export class GuestServices {
       },
     )
     this.serving = runtime.filesystem.servePending(this.image.serve.bind(this.image))
-    this.lazyRegistration = await registerCatalogLazyPaths(
-      runtime.filesystem,
-      this.image,
-      this.demos,
-      signal,
-    )
+    this.lazyRegistration = registerCatalogLazyPaths(runtime.filesystem, this.image)
   }
 
   prepareServices(runtime: Runtime, signal: AbortSignal, observeLoad?: ObserveLoad): ServiceWarmup {
@@ -251,7 +242,6 @@ export class GuestServices {
     this.lazyRegistration = undefined
     this.serving = undefined
     this.hostControlServer = undefined
-    this.demos = new PreviewDemos()
     this.waylandPort = undefined
     this.waylandOpening = undefined
     await attempt.step(() => serving?.dispose())

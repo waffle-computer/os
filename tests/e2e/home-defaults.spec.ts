@@ -102,6 +102,15 @@ test('a fresh home gets one private, guest-editable profile without downloading 
     directory,
     { ...GUEST, kind: Kind.File, mode: 0o600 },
   ])
+  const tree = await runShellCapture(page, 'find /home -print')
+  expect(tree.code).toBe(0)
+  expect(tree.stderr).toBe('')
+  // Interactive Bash can save its first command at the next prompt.
+  const paths = tree.stdout
+    .trimEnd()
+    .split('\n')
+    .filter((name) => name !== `${HOME}/.bash_history`)
+  expect(paths).toEqual(['/home', HOME].concat(PROFILE_TREE.paths.map((path) => `${HOME}/${path}`)))
   const edit = `command -v btop && cat ${PROFILE.path} && echo edited > ${PROFILE.path}`
   expect(await runShellCapture(page, edit)).toEqual({
     code: 0,

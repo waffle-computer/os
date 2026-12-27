@@ -115,21 +115,31 @@ Up to four downloads run at once. A command can look up names and permissions im
 
 When a fill finishes, the oldest live request with a verified program gets first choice. If it passes an older ready program, that program goes next. An interruption removes only that caller’s preference. The active fill always finishes its turn.
 
-Python runs from `/usr/bin/python`. Its two aliases are hard links. When its library arrives, the session publishes the library in a separate generation, records its digest under `python/stdlib` in the manifest's payload map, then fills the executable. The session registers `/usr/local/lib/python3.15/` and its path under `/.waffle/current` until publication. Staged preview demos resolve on demand from `/run/waffle-demos/` into `/var/cache/waffle-demos/`.
+Python runs from `/usr/bin/python`. Its two aliases are hard links. When its library arrives, the session publishes the library in a separate generation, records its digest under `python/stdlib` in the manifest's payload map, then fills the executable. The session registers `/usr/local/lib/python3.15/` and its path under `/.waffle/current` until publication.
 
 Before switching to the library generation, the publisher saves a hold on the current one. A guest can still replace a file after the publisher has linked it into the new image. Once the link switches, the provisioner adopts the new inventory. It can retire the old image automatically only if the initial scan was clean, the switch has a committed receipt and the original directories still have the same identities and metadata versions. A restart loses that scan, so recovery leaves the hold for explicit cleanup.
 
 The kernel owns `/usr/share/zoneinfo`. The desktop leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. Packages can also publish a subtree such as `/usr/share/blender`. The desktop verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
 
+### Command lookup
+
+The release catalog is the only source of automatic program downloads. The session registers lazy paths only for missing payloads that installed programs require. With no such paths, Waffle still serves pending executables by inode. Bash searches `/usr/bin:/bin:/sbin` and reports unknown commands itself.
+
+The [stage](../preview.md) records the build ID, current assets and retained assets. It provides no extra commands, manifest or executable cache. Browser tests install their own Wasm clients in a disposable home and launch them by path.
+
 ### Threat model and non-goals
 
 Trust the build, Waffle's exclusive lease, and durable receipts. Treat downloads, guest edits, and interrupted writes as fallible. Use rooted handles that reject traversal through symlinks. A durable intent identifies unfinished work. Reconcile an uncertain switch before reclaiming space. Preserve unknown entries and stop on unexpected anchors.
+
+An unknown command must never give a preview server a chance to supply an executable. Leave files already on disk and user-owned startup scripts alone. Users can still run their own binaries and change their search path.
 
 A changed image or a partial inventory from an earlier release triggers an upgrade. The session hashes complete files, checks metadata for pending files and hard-links matching files into the next generation. Only missing or changed boot programs need to download before startup. Keep edited generations until the user has copied their changes and confirmed removal via the host confirmation bar. Reset validates the selected generation and home ancestors, replaces only `/home/user`, and reopens the same image. Neither operation promises offline delivery of the web application.
 
 ### Prior art and verification
 
 [OSTree](https://ostreedev.github.io/ostree/atomic-upgrades/) publishes deployments as complete trees. [Nix profiles](https://nix.dev/manual/nix/stable/package-management/profiles.html) switch generations through links. Waffle supplies the durable switch and disk recovery. The Python package verifies and expands its own archive.
+
+Use [Bash command search](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html) and follow [JSWASI's shell tests](https://github.com/antmicro/jswasi/blob/d76fe95f6e2e3fc55a69ea7f323de2643fbbe841/README.md#testing) in running a test executable inside the guest. Waffle already supplies the filesystem and process APIs. Check a missing command on a fresh boot, a second boot with all payloads present and a graphics client launched twice. Verify the [desktop gates](desktop.md#acceptance-gates) and compare the built session size.
 
 Test closed-tab remounts with payload requests blocked, cancelled lazy waits, executable copies, logical directories, interrupted upgrades, quota failures, edit retention, and the handoff from a leading tab to a following one.
 

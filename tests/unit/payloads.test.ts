@@ -16,29 +16,28 @@ import { readPayloadArchive } from '../../src/session/archive.ts'
 import {
   CURRENT,
   imagePath,
-  Mode,
   PYTHON,
   PYTHON_STDLIB_KEY,
   ROOT_MOUNT,
   SKEL_MOUNT,
   type Image,
-  type Unit,
 } from '../../src/session/catalog.ts'
 import { decode, encode, rooted, stat } from '../../src/session/disk.ts'
 import { readManifest } from '../../src/session/inventory.ts'
 import { fixture } from './fixture'
 import { buildRawTarEntry, buildTar, PYTHON_PATH, VALID_ENTRIES } from './fixtures/python-archive'
+import {
+  BLENDER,
+  BLENDER_CONFIG_PATH,
+  BLENDER_CONFIG_REL,
+  BLENDER_ENTRIES,
+  BLENDER_MOUNT,
+  BLENDER_RESOURCES_KEY,
+  BLENDER_SCRIPT_REL,
+  dualFamilyImage,
+  makeUnit,
+} from './fixtures/payloads'
 
-const BLENDER = 'blender'
-const BLENDER_RESOURCES_KEY = 'blender/resources'
-const BLENDER_MOUNT = '/usr/share/blender/5.2'
-const BLENDER_CONFIG_REL = 'datafiles/colormanagement/config.ocio'
-const BLENDER_CONFIG_PATH = `${BLENDER_MOUNT}/${BLENDER_CONFIG_REL}`
-const BLENDER_SCRIPT_REL = 'scripts/startup/init.py'
-const BLENDER_ENTRIES: readonly (readonly [string, string])[] = [
-  [BLENDER_CONFIG_REL, 'ocio_profile_version: 2\n'],
-  [BLENDER_SCRIPT_REL, 'print("blender ready")\n'],
-]
 const BTOP_CONF_PATH = '.config/btop/btop.conf'
 const BTOP_CONF_TEXT = `shown_boxes = "cpu proc"
 proc_mem_bytes = True
@@ -164,79 +163,6 @@ function syntheticCatalog() {
   }
   const fetchHome = async () => new Response(new Uint8Array(BTOP_ARCHIVE))
   return { catalog, pythonFamily, blenderFamily, btopFamily, fetchHome }
-}
-
-function makeUnit(
-  name: string,
-  family: string,
-  path: string,
-  payloads: readonly string[],
-  aliases: readonly string[] = [],
-): { readonly unit: Unit; readonly bytes: Uint8Array; readonly url: string } {
-  const bytes = encode(name + '-binary-bytes')
-  const sha256 = sha256Hex(bytes)
-  return {
-    bytes,
-    url: 'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64'),
-    unit: {
-      name,
-      family,
-      base: false,
-      file: { path, mode: Mode.Executable, bytes: bytes.byteLength, sha256 },
-      links: aliases.map((alias) => ({ path: alias, target: path })),
-      payloads,
-      receipt: receipt({ bytes: bytes.length, sha256 }),
-    },
-  }
-}
-
-function dualFamilyImage(options: {
-  readonly id: string
-  readonly stdlibEntries?: readonly (readonly [string, string])[]
-  readonly blenderEntries?: readonly (readonly [string, string])[]
-  readonly stdlibUrl?: string
-  readonly blenderResourcesUrl?: string
-  readonly pythonUrl?: string
-  readonly blenderUrl?: string
-}) {
-  const stdlib = buildTar(options.stdlibEntries ?? VALID_ENTRIES)
-  const resources = buildTar(options.blenderEntries ?? BLENDER_ENTRIES, {
-    family: BLENDER,
-    name: 'resources',
-    mountPath: BLENDER_MOUNT,
-  })
-  const py = makeUnit(
-    PYTHON,
-    PYTHON,
-    PYTHON_PATH,
-    [PYTHON_STDLIB_KEY],
-    ['/usr/bin/python3', '/bin/python3'],
-  )
-  const bl = makeUnit(
-    BLENDER,
-    BLENDER,
-    '/usr/bin/blender',
-    [BLENDER_RESOURCES_KEY, PYTHON_STDLIB_KEY],
-    ['/bin/blender'],
-  )
-  const image: Image = {
-    id: options.id.repeat(64),
-    release: RELEASE_TAG,
-    host: HOST_INTERFACE,
-    units: [py.unit, bl.unit],
-    urls: {
-      [PYTHON]: options.pythonUrl ?? py.url,
-      [BLENDER]: options.blenderUrl ?? bl.url,
-    },
-    payloads: {
-      [PYTHON_STDLIB_KEY]: { ...stdlib.descriptor, url: options.stdlibUrl ?? stdlib.dataUrl },
-      [BLENDER_RESOURCES_KEY]: {
-        ...resources.descriptor,
-        url: options.blenderResourcesUrl ?? resources.dataUrl,
-      },
-    },
-  }
-  return { image, stdlib, resources, py, bl }
 }
 
 test('buildImage supports non-root subtree payloads, cross-family requires, and content-hashed identity', async () => {
@@ -642,7 +568,6 @@ test('upgrades reuse unchanged payloads independently in both directions without
     platform.image = v2.image
     await session.open()
     expect(lazyCalls[1]!.spec.prefixes).toEqual([
-      '/run/waffle-demos/',
       `${BLENDER_MOUNT}/`,
       `/${CURRENT}${BLENDER_MOUNT}/`,
     ])
@@ -679,7 +604,6 @@ test('upgrades reuse unchanged payloads independently in both directions without
     platform.image = v3.image
     await session.open()
     expect(lazyCalls[2]!.spec.prefixes).toEqual([
-      '/run/waffle-demos/',
       '/usr/local/lib/python3.15/',
       `/${CURRENT}/usr/local/lib/python3.15/`,
     ])
@@ -724,7 +648,6 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
     expect(pythonError).toBeInstanceOf(Error)
     const registration = lazyCalls[0]!
     expect(registration.spec.prefixes).toEqual([
-      '/run/waffle-demos/',
       '/usr/local/lib/python3.15/',
       `/${CURRENT}/usr/local/lib/python3.15/`,
       `${BLENDER_MOUNT}/`,
@@ -760,7 +683,8 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
     await session.close()
 
     await session.open()
-    expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
+    expect(registration.disposed).toBe(true)
+    expect(lazyCalls).toHaveLength(1)
   } finally {
     await session.close()
   }
@@ -797,11 +721,7 @@ test('lazy-path matches exact mountPath lookups, rejects sibling prefixes, and d
     await session.installProgram('alpha').catch(() => {})
     await session.installProgram('beta').catch(() => {})
     const registration = lazyCalls[0]!
-    expect(registration.spec.prefixes).toEqual([
-      '/run/waffle-demos/',
-      `${sharedMount}/`,
-      `/${CURRENT}${sharedMount}/`,
-    ])
+    expect(registration.spec.prefixes).toEqual([`${sharedMount}/`, `/${CURRENT}${sharedMount}/`])
 
     // Sibling prefix must NOT trigger hydration even when payloads are restored.
     platform.image.payloads = {

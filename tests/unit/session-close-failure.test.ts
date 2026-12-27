@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { HaltReason, Phase } from '../../src/session/state'
 import { exitGuestHoldingFlush, fixture } from './fixture'
+import { dualFamilyImage } from './fixtures/payloads'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -21,7 +22,8 @@ function failHook({ session }: Harness) {
 }
 
 /** Fail to unregister the lazy paths of every boot from here on. */
-function failLazyPaths({ fs }: Harness) {
+function failLazyPaths({ fs, platform }: Harness) {
+  platform.image = dualFamilyImage({ id: 'a' }).image
   const register = fs.registerLazyPaths.bind(fs)
   fs.registerLazyPaths = (spec, materialize) => ({
     ...register(spec, materialize),

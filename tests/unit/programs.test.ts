@@ -2,13 +2,13 @@ import { receipt } from './fixtures/receipt'
 import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { BootFamily, imagePath, Mode, type Image, type Unit } from '../../src/session/catalog'
-import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
-import { DEMO_BIN_DIR } from '../../src/session/etc'
+import { decode, digest, encode, names, rooted, stat, sync, write } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
 import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
+import { dualFamilyImage } from './fixtures/payloads'
 import { intercept } from './fixtures/publication'
 
 async function syntheticUnit(
@@ -142,11 +142,12 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     expect(status.installed).toBe(4)
     expect(status.pending).toBe(1)
 
-    expect(lazyCalls).toHaveLength(1)
-    const reg = lazyCalls[0]!
-    expect(reg.spec).toEqual({ prefixes: [DEMO_BIN_DIR + '/'] })
+    expect(lazyCalls).toBeEmpty()
     const base = imagePath(status.generation)
     const info = await rooted(await disk, async (root) => {
+      expect(await names(root, 'home/user')).toEqual([])
+      expect(await stat(root, 'run/waffle-demos')).toBeUndefined()
+      expect(await stat(root, 'var/cache/waffle-demos')).toBeUndefined()
       const record = await readManifest(root, status.generation)
       expect(record.installed).toEqual(['init', 'hostctl', 'dash', 'bash', 'grep'])
       const file = await root.stat(base + '/usr/bin/grep')
@@ -170,7 +171,6 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     holdGrep.resolve()
     await liveWait
     expect(await session.status()).toMatchObject({ installed: 5, generation: status.generation })
-    expect(reg.marked).toEqual([])
     await rooted(await disk, async (root) => {
       const ready = await root.stat(base + '/usr/bin/grep')
       expect(ready.pending).toBeUndefined()
@@ -184,21 +184,38 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
         payloads.get('https://unit.test/grep.wasm')!,
       )
     })
-    const demoDir = await rooted(await disk, (root) => stat(root, DEMO_BIN_DIR.slice(1)))
-    expect(demoDir?.kind).toBe(Kind.Directory)
   } finally {
     holdGrep.resolve()
     await session.close()
     expect(pendingCalls[0]?.disposed).toBe(true)
-    expect(lazyCalls[0]?.disposed).toBe(true)
+    expect(lazyCalls).toBeEmpty()
   }
 })
 
-test('unknown program install rejects cleanly', async () => {
-  const { session } = fixture()
-  await session.open()
-  await expect(session.installProgram('nonexistent')).rejects.toThrow('Unknown')
-  await session.close()
+test('unrelated paths and unknown programs never trigger a download or publish commands', async () => {
+  const { session, lazyCalls, disk } = fixture(dualFamilyImage({ id: 'a' }).image)
+  const fetch = mockFetch(async () => new Response(null, { status: 404 }))
+  try {
+    await session.open()
+    const registration = lazyCalls[0]!
+    const signal = new AbortController().signal
+    for (const path of [
+      '/usr/bin/missing',
+      '/home/user/wink-gears',
+      '/run/waffle-demos/wink-gears',
+    ]) {
+      await registration.materialize(path, signal)
+    }
+    await expect(session.installProgram('wink-gears')).rejects.toThrow('Unknown')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(registration.marked).toBeEmpty()
+    await rooted(await disk, async (root) => {
+      expect(await stat(root, 'run/waffle-demos')).toBeUndefined()
+      expect(await stat(root, 'var/cache/waffle-demos')).toBeUndefined()
+    })
+  } finally {
+    await session.close()
+  }
 })
 
 test('a failed boot download publishes nothing and a retry starts from a clean selection', async () => {

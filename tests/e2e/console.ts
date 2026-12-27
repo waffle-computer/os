@@ -175,11 +175,9 @@ export async function cat(page: Page) {
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {
   const session = await current(page)
   await session.evaluate(
-    (s, args) =>
-      s.runtime.filesystem.writeFile(args.path, new Uint8Array(args.bytes), {
-        mode: 0o755,
-      }),
-    { path, bytes: Array.from(bytes) },
+    (s, args) => s.runtime.filesystem.writeFile(args.path, args.bytes, { mode: 0o755 }),
+    // Use Playwright's typed-array transport even when readFile returned a Node Buffer.
+    { path, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) },
   )
 }
 

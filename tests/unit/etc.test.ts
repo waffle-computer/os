@@ -92,6 +92,16 @@ test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async 
   expect(caught).toEqual(new Error(`Unexpected workspace entry at /${path}`))
 })
 
+test('login Bash searches only system directories and owns the interactive prompt', () => {
+  const { env, console } = Bun.TOML.parse(DEFAULT_INIT_TOML) as {
+    env: Record<string, string>
+    console: { command: string[] }
+  }
+  expect(console.command).toEqual(['/bin/bash', '--login'])
+  expect(env.PATH).toBe('/usr/bin:/bin:/sbin')
+  expect(env.PS1).toBeUndefined()
+})
+
 test('init.toml defaults to UTF-8 without setting locale categories', () => {
   const { env } = Bun.TOML.parse(DEFAULT_INIT_TOML) as { env: Record<string, string> }
   expect(env.LANG).toBe('C.UTF-8')

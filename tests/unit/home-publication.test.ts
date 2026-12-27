@@ -42,6 +42,10 @@ test('fresh disk publishes a complete home, then leaves edits and deletions alon
       const mode = dir.includes('.config') ? 0o700 : 0o755
       expect(await stat(root, dir)).toMatchObject({ kind: 'directory', mode })
     }
+    expect(await names(root, 'home')).toEqual(['user'])
+    expect(await names(root, 'home/user')).toEqual(['.config'])
+    expect(await names(root, 'home/user/.config')).toEqual(['btop'])
+    expect(await names(root, 'home/user/.config/btop')).toEqual(['btop.conf'])
     expect(await stat(root, file)).toMatchObject({ kind: 'file', mode: 0o600 })
     expect((await root.readFile(file)).bytes).toEqual(encode(initial.text))
   })

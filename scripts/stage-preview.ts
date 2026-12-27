@@ -1,27 +1,13 @@
 import { execFile } from 'node:child_process'
-import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { parseArgs, promisify } from 'node:util'
 import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
-import {
-  DEMO_MANIFEST_MAX_BYTES,
-  DEMO_MANIFEST_SCHEMA,
-  DEMO_MAX_BYTES,
-  DEMO_WASM_EXTENSION,
-  hasWasmMagic,
-  isValidDemoName,
-  type PreviewDemoEntry,
-  type PreviewDemoManifest,
-} from '../src/session/demo-contract.ts'
-import { readMetadata } from './preview-build.ts'
 import { stageAssets, stageFiles, writeInventory, type PreviousStage } from './preview-inventory.ts'
 import { isCompressiblePath } from './preview-server.ts'
-import { sha256Hex } from './release-pin.ts'
-
-export { DEMO_MANIFEST_MAX_BYTES, DEMO_MANIFEST_SCHEMA, DEMO_MAX_BYTES }
 
 const USAGE =
-  'Usage: bun run preview:stage <empty directory> [--previous <stage> [--bootstrap-inventory <file>]] [--demos <dir> [--replace-demos]]'
+  'Usage: bun run preview:stage <empty directory> [--previous <stage> [--bootstrap-inventory <file>]]'
 const MIN_COMPRESS_BYTES = 1024
 const BROTLI_QUALITY = 6
 const GZIP_LEVEL = 6
@@ -34,16 +20,10 @@ const execFileAsync = promisify(execFile)
 const brotliCompressAsync = promisify(brotliCompress)
 const gzipAsync = promisify(gzip)
 
-export type StagedDemoEntry = PreviewDemoEntry
-export type StagedDemoManifest = PreviewDemoManifest
-
 export interface StagePreviewOptions extends PreviousStage {
   readonly target: string
-  readonly demosDir?: string
   readonly sourceDir?: string
   readonly serverScript?: string
-  readonly maxWasmBytes?: number
-  readonly maxManifestBytes?: number
 }
 
 export function parseStageArgs(argv: readonly string[]): StagePreviewOptions {
@@ -53,10 +33,8 @@ export function parseStageArgs(argv: readonly string[]): StagePreviewOptions {
       args: argv.slice(),
       allowPositionals: true,
       options: {
-        demos: path,
         previous: path,
         'bootstrap-inventory': path,
-        'replace-demos': { type: 'boolean' },
       },
     })
     if (!positionals[0] || positionals.length !== 1) throw new Error(USAGE)
@@ -65,88 +43,12 @@ export function parseStageArgs(argv: readonly string[]): StagePreviewOptions {
     }
     return {
       target: positionals[0],
-      demosDir: values.demos?.[0],
       previous: values.previous?.[0],
       bootstrapInventory: values['bootstrap-inventory']?.[0],
-      replaceDemos: values['replace-demos'],
     }
   } catch {
     throw new Error(USAGE)
   }
-}
-
-function commandNameForFile(file: string): string {
-  const name = file.slice(0, -DEMO_WASM_EXTENSION.length)
-  if (!isValidDemoName(name)) {
-    throw new Error(`Invalid preview demo command name: ${file}`)
-  }
-  return name
-}
-
-async function readDemoEntry(
-  demosDir: string,
-  file: string,
-  maxWasmBytes: number,
-): Promise<StagedDemoEntry> {
-  const fullPath = join(demosDir, file)
-  const info = await lstat(fullPath)
-  if (!info.isFile() || info.nlink !== 1)
-    throw new Error(`Demo entry is not a regular file: ${fullPath}`)
-  if (info.size > maxWasmBytes) {
-    throw new Error(`Demo file exceeds ${maxWasmBytes} bytes: ${fullPath}`)
-  }
-  const bytes = await readFile(fullPath)
-  if (bytes.byteLength > maxWasmBytes) {
-    throw new Error(`Demo file exceeds ${maxWasmBytes} bytes: ${fullPath}`)
-  }
-  if (!hasWasmMagic(bytes)) throw new Error(`Demo file is not a WebAssembly binary: ${fullPath}`)
-  return {
-    name: commandNameForFile(file),
-    file,
-    bytes: bytes.byteLength,
-    sha256: sha256Hex(bytes),
-  }
-}
-
-async function stageDemos(
-  demosDir: string,
-  distDir: string,
-  maxWasmBytes: number,
-  maxManifestBytes: number,
-  preserve: boolean,
-): Promise<StagedDemoManifest> {
-  const dirInfo = await lstat(demosDir)
-  if (!dirInfo.isDirectory()) throw new Error(`Demo directory not found: ${demosDir}`)
-  const wasmFiles = (await readdir(demosDir))
-    .filter((file) => file.endsWith(DEMO_WASM_EXTENSION))
-    .toSorted((left, right) => left.localeCompare(right))
-  if (wasmFiles.length === 0) throw new Error(`No .wasm demo files found in ${demosDir}`)
-
-  const commands: StagedDemoEntry[] = []
-  for (const file of wasmFiles) {
-    commands.push(await readDemoEntry(demosDir, file, maxWasmBytes))
-  }
-
-  const manifest: StagedDemoManifest = {
-    schema: DEMO_MANIFEST_SCHEMA,
-    commands,
-  }
-  const serialized = JSON.stringify(manifest, null, 2) + '\n'
-  if (Buffer.byteLength(serialized, 'utf8') > maxManifestBytes) {
-    throw new Error(`Demo manifest exceeds ${maxManifestBytes} bytes`)
-  }
-
-  if (preserve && readMetadata(join(demosDir, 'manifest.json')) !== serialized) {
-    throw new Error('Previous demo files differ from their manifest')
-  }
-
-  const targetDemosDir = join(distDir, 'demos')
-  await mkdir(targetDemosDir, { recursive: true })
-  for (const file of wasmFiles) {
-    await copyFile(join(demosDir, file), join(targetDemosDir, file))
-  }
-  await writeFile(join(targetDemosDir, 'manifest.json'), serialized)
-  return manifest
 }
 
 async function compressFile(filePath: string): Promise<void> {
@@ -192,38 +94,15 @@ async function bundleServer(source: string, target: string): Promise<void> {
   await execFileAsync('bun', ['build', source, '--target=bun', `--outfile=${target}`])
 }
 
-export async function stagePreview(
-  options: StagePreviewOptions,
-): Promise<StagedDemoManifest | undefined> {
-  const {
-    previous,
-    target,
-    demosDir,
-    sourceDir = 'dist',
-    serverScript = 'scripts/preview-server.ts',
-    maxWasmBytes = DEMO_MAX_BYTES,
-    maxManifestBytes = DEMO_MANIFEST_MAX_BYTES,
-  } = options
+export async function stagePreview(options: StagePreviewOptions): Promise<void> {
+  const { target, sourceDir = 'dist', serverScript = 'scripts/preview-server.ts' } = options
   await mkdir(target, { recursive: true })
   if ((await readdir(target)).length) throw new Error('Choose an empty preview directory.')
-  const targetDist = join(target, 'dist')
   const assets = stageAssets(sourceDir, target, options)
-  if (options.replaceDemos && !demosDir) throw new Error('Supply replacement demos with --demos')
-  const preserve =
-    previous !== undefined &&
-    !options.replaceDemos &&
-    (await readdir(join(previous, 'dist'))).includes('demos')
-  if (preserve && (!demosDir || resolve(demosDir) !== resolve(previous, 'dist/demos'))) {
-    throw new Error('Pass the previous dist/demos with --demos or explicitly use --replace-demos')
-  }
   await bundleServer(serverScript, join(target, 'server.ts'))
-  const manifest = demosDir
-    ? await stageDemos(demosDir, targetDist, maxWasmBytes, maxManifestBytes, preserve)
-    : undefined
   writeInventory(target, assets)
-  await precompressTree(targetDist)
+  await precompressTree(join(target, 'dist'))
   stageFiles(target)
-  return manifest
 }
 
 if (import.meta.main) {

@@ -897,13 +897,12 @@ export class Session {
       this.waiting.signal.addEventListener('abort', () => this.terminals?.cancelWaits(), {
         once: true,
       })
-      await this.services.mountImage(
+      this.services.mountImage(
         runtime,
         this.platform.image,
         record,
         held,
         pending,
-        signal,
         (error) => void this.stop(error.message),
       )
       signal.throwIfAborted()

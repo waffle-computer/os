@@ -4,6 +4,7 @@ import { RuntimeStartupStage, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { bootImage } from '../../src/session/boot'
 import { Phase } from '../../src/session/state'
 import { fixture, joining } from './fixture'
+import { dualFamilyImage } from './fixtures/payloads'
 import { ControlledOwner } from './fixtures/runtime-owner'
 import { changed, View } from './fixtures/terminal-view'
 
@@ -140,6 +141,7 @@ test('waiting for a previous runtime to retire rules out first-home settings', a
 
 test('a mirrored console becomes a leader without inheriting first-home settings or download handlers', async () => {
   const app = startup()
+  app.platform.image = dualFamilyImage({ id: 'a' }).image
   const { session, pendingCalls, lazyCalls, eligible } = app
   const { presence, opened } = await joining(app)
   const view = new View()

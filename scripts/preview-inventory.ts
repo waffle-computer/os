@@ -19,11 +19,12 @@ import {
   readMetadata,
   stamp,
 } from './preview-build.ts'
-import { BUILD_ID_PATTERN } from './preview-contract.ts'
 import { sha256Hex } from './release-pin.ts'
 
 const MAX_STAGE_BYTES = 256 * 1024 * 1024
 const MAX_FILES = 10_000
+// Reject mixed builds before copying assets from a new or previous stage.
+const NON_PRODUCT_TREES = new Set(['demos', 'desktop', 'desktop-preview', 'tests'])
 
 interface Asset {
   readonly path: string
@@ -35,16 +36,6 @@ interface BuildAssets {
   readonly id: string
   readonly current: readonly Asset[]
   readonly previous: readonly Asset[]
-}
-
-interface Inventory extends BuildAssets {
-  readonly demoManifest: string | null
-}
-
-function demoDigest(dist: string): string | null {
-  const demos = join(dist, 'demos')
-  if (!lstatSync(demos, { throwIfNoEntry: false })) return null
-  return sha256Hex(readMetadata(join(demos, 'manifest.json')))
 }
 
 export function stageFiles(root: string): string[] {
@@ -70,6 +61,8 @@ export function stageFiles(root: string): string[] {
 }
 
 function inventory(dist: string, files: readonly string[]): Asset[] {
+  const unexpected = readdirSync(dist).find((name) => NON_PRODUCT_TREES.has(name))
+  if (unexpected) throw new Error(`Expected a clean build without ${unexpected}/`)
   const assets: Asset[] = []
   const paths = new Set(files)
   for (const path of files.toSorted()) {
@@ -90,32 +83,13 @@ function identify(index: string, current: readonly Asset[]): string {
   return sha256Hex(JSON.stringify([sha256Hex(index), current]))
 }
 
-function serialize(manifest: Inventory): string {
+function serialize(manifest: BuildAssets): string {
   const text = JSON.stringify(manifest) + '\n'
   if (Buffer.byteLength(text) > MAX_METADATA_BYTES) throw new Error('Preview inventory too large')
   return text
 }
 
-function matchesBootstrap(
-  text: string,
-  assets: readonly Asset[],
-  dist: string,
-  replace: boolean,
-): boolean {
-  const sums = assets.map((asset) => `${asset.sha256}  ${asset.path}\n`).join('')
-  if (!text.startsWith(sums)) return false
-  const tail = text.slice(sums.length)
-  const digest = tail ? tail.split(' ', 1)[0] : null
-  if (
-    tail &&
-    (!digest || !BUILD_ID_PATTERN.test(digest) || tail !== `${digest}  demos/manifest.json\n`)
-  )
-    return false
-  return replace || digest === demoDigest(dist)
-}
-
-function readPrevious(stage: string, options: PreviousStage): BuildAssets {
-  const { bootstrapInventory: bootstrap, replaceDemos } = options
+function readPrevious(stage: string, bootstrap?: string): BuildAssets {
   const files = stageFiles(stage)
   const dist = join(stage, 'dist')
   const assets = inventory(
@@ -124,10 +98,8 @@ function readPrevious(stage: string, options: PreviousStage): BuildAssets {
   )
   const index = readMetadata(join(dist, INDEX))
   if (bootstrap !== undefined) {
-    if (
-      files.includes(INVENTORY) ||
-      !matchesBootstrap(readMetadata(bootstrap), assets, dist, Boolean(replaceDemos))
-    ) {
+    const sums = assets.map((asset) => `${asset.sha256}  ${asset.path}\n`).join('')
+    if (files.includes(INVENTORY) || readMetadata(bootstrap) !== sums) {
       throw new Error('Invalid bootstrap inventory')
     }
     const id = identify(index, assets)
@@ -138,20 +110,13 @@ function readPrevious(stage: string, options: PreviousStage): BuildAssets {
   // Manifest paths never reach the filesystem. Reconstruct the canonical manifest
   // from disk, using the supplied partition only as a hint, then compare every byte.
   const text = readMetadata(join(stage, INVENTORY))
-  const parsed = JSON.parse(text) as Inventory
+  const parsed = JSON.parse(text) as BuildAssets
   const retained = new Set(parsed.previous.map((asset) => asset.path))
   const current = assets.filter((asset) => !retained.has(asset.path))
   const previous = assets.filter((asset) => retained.has(asset.path))
   const original = originalIndex(index)
   const id = identify(original, current)
-  const demoManifest = replaceDemos ? parsed.demoManifest : demoDigest(dist)
-  if (
-    demoManifest !== null &&
-    (typeof demoManifest !== 'string' || !BUILD_ID_PATTERN.test(demoManifest))
-  ) {
-    throw new Error('Invalid demo manifest digest')
-  }
-  const manifest = { id, current, previous, demoManifest }
+  const manifest = { id, current, previous }
   if (!current.length || index !== stamp(original, id) || text !== serialize(manifest)) {
     throw new Error('Invalid previous preview inventory or index')
   }
@@ -159,7 +124,6 @@ function readPrevious(stage: string, options: PreviousStage): BuildAssets {
 }
 
 export interface PreviousStage {
-  readonly replaceDemos?: boolean
   readonly previous?: string
   readonly bootstrapInventory?: string
 }
@@ -170,7 +134,7 @@ export function stageAssets(source: string, target: string, options: PreviousSta
     throw new Error('Bootstrap requires a previous stage')
   }
   const files = stageFiles(source)
-  if (files.some((path) => isSidecar(path) || path.startsWith('demos/'))) {
+  if (files.some(isSidecar)) {
     throw new Error('Expected a clean build')
   }
   const current = inventory(source, files)
@@ -178,7 +142,7 @@ export function stageAssets(source: string, target: string, options: PreviousSta
   const id = identify(index, current)
   let retained: readonly Asset[] = []
   if (previous !== undefined) {
-    const old = readPrevious(previous, options)
+    const old = readPrevious(previous, bootstrapInventory)
     const byPath = new Map(current.map((asset) => [asset.path, asset.sha256]))
     for (const asset of old.current.concat(old.previous)) {
       const digest = byPath.get(asset.path)
@@ -201,6 +165,5 @@ export function stageAssets(source: string, target: string, options: PreviousSta
 }
 
 export function writeInventory(target: string, assets: BuildAssets): void {
-  const demoManifest = demoDigest(join(target, 'dist'))
-  writeFileSync(join(target, INVENTORY), serialize({ ...assets, demoManifest }))
+  writeFileSync(join(target, INVENTORY), serialize(assets))
 }

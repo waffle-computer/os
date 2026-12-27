@@ -359,7 +359,7 @@ test('a full disk after library publication leaves Python pending and reuses the
   await session.open()
   const registration = lazyCalls[0]!
   const library = ['/usr/local/lib/python3.15/', '/.waffle/current/usr/local/lib/python3.15/']
-  expect(registration.spec.prefixes).toEqual(expect.arrayContaining(library))
+  expect(registration.spec.prefixes).toEqual(library)
   const failure = await session.installProgram(PYTHON).catch((error: unknown) => error)
   expect(failure).toMatchObject({ errno: Errno.ENOSPC })
   expect(registration.marked).toEqual([{ prefixes: library }])
@@ -383,7 +383,8 @@ test('a full disk after library publication leaves Python pending and reuses the
   full = false
   setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, 'data:,must-not-fetch')
   await session.open()
-  expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
+  expect(registration.disposed).toBe(true)
+  expect(lazyCalls).toHaveLength(1)
   await session.installProgram('/bin/python3')
   expect(await session.status()).toMatchObject({ generation: before.generation, installed: 1 })
   await rooted(await disk, async (root) => {

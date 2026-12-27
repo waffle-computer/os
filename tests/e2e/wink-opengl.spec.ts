@@ -1,13 +1,16 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { expect, type Page } from '@playwright/test'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import getPort from 'get-port'
-import { stagePreview } from '../../scripts/stage-preview.ts'
+import { readFile, stat } from 'node:fs/promises'
+import { sha256Hex } from '../../scripts/release-pin'
 import { LayoutMode, type LayoutModeValue } from '../../src/wm'
-import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
+import {
+  command,
+  installBinary,
+  runShellCapture,
+  sampleCanvasPixel,
+  screen,
+  submit,
+} from './console'
 import {
   canvasDigest,
   clickUncovered,
@@ -23,7 +26,7 @@ import {
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test, typeLikeAMac, WorkspaceProfile } from './workspace'
+import { current, test, withPersistentContext, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -35,16 +38,16 @@ const ENV_WESTON_SHM = 'WESTON_SIMPLE_SHM_WASM'
 const PROMPT_PATTERN = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
 const MIN_NON_BLACK_PIXELS = 100
-const DEMO_REQUEST_PATTERN = /\/demos\//
+const MAX_CLIENT_BYTES = 64 * 1024 * 1024
 const WEBGPU_UNAVAILABLE_DIAGNOSTIC =
   /(?:wink:\s*adapter request failed:\s*(?:No adapter available|GPU connection (?:unavailable|closed))|wink_init failed:\s*no WebGPU adapter or device|(?:missing|no)\s+waffle_webgpu_manager_v1\s+global|waffle_webgpu_manager_v1\s+(?:global\s+)?(?:missing|unavailable|not advertised))/i
 
-const DemoCommand = {
-  Sdl3Studio: 'sdl3-gl-studio',
-  WinkGears: 'wink-gears',
-  WinkScene: 'wink-gl33-scene',
-  WestonShm: 'weston-simple-shm',
-  StagedShm: 'staged-shm-demo',
+const Client = {
+  Sdl3Studio: '/home/user/sdl3-gl-studio',
+  WinkGears: '/home/user/wink-gears',
+  WinkScene: '/home/user/wink-gl33-scene',
+  WestonShm: '/home/user/weston-simple-shm',
+  BuiltInShm: '/home/user/shm',
 } as const
 
 const WindowTitle = {
@@ -61,21 +64,16 @@ const RETINA_VIEWPORT = { width: 1440, height: 900 } as const
 const RETINA_SCALE_FACTOR = 2
 const RETINA_STUDIO_VIEWPORT_PX = { width: 640, height: 480 } as const
 const RETINA_STUDIO_MONITOR_PX = { width: 480, height: 480 } as const
-const SERVER_START_TIMEOUT_MS = 15_000
 const FRAME_POLL_TIMEOUT_MS = 60_000
 const OUTPUT_POLL_TIMEOUT_MS = 60_000
 
 type Desktop = Awaited<ReturnType<typeof loadDesktopModule>>
 
-interface StagedServer {
-  readonly url: string
-  close(): Promise<void>
-}
-
-interface StagedDemoSpec {
-  readonly name: string
-  readonly sourcePath?: string
-  readonly bytes?: Uint8Array
+interface GraphicsBinaries {
+  readonly studio?: string
+  readonly gears?: string
+  readonly scene?: string
+  readonly weston?: string
 }
 
 function optionalBinaryPath(envName: string): string | undefined {
@@ -93,103 +91,36 @@ function trackRequests(page: Page, match: (url: string) => boolean): string[] {
   return hits
 }
 
-async function isHttpReady(url: string): Promise<boolean> {
-  try {
-    return (await fetch(url)).ok
-  } catch {
-    return false
+async function installCompiledClient(page: Page, path: string, source: string) {
+  const info = await stat(source)
+  if (!info.isFile() || info.size > MAX_CLIENT_BYTES) throw new Error(`Invalid client: ${source}`)
+  const bytes = await readFile(source)
+  if (bytes.length !== info.size || !WebAssembly.validate(bytes)) {
+    throw new Error(`Invalid WebAssembly client: ${source}`)
   }
+  await installBinary(page, path, bytes)
+  const owner = await current(page)
+  const digest = await owner.evaluate(async ({ runtime }, file) => {
+    const data = await runtime.filesystem.readFile(file)
+    if (!data) throw new Error(`Missing client: ${file}`)
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(data)))
+  }, path)
+  expect(Buffer.from(digest).toString('hex')).toBe(sha256Hex(bytes))
 }
 
-async function waitForHttpReady(url: string, child: ChildProcess): Promise<void> {
-  const deadline = Date.now() + SERVER_START_TIMEOUT_MS
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`Staged preview server exited early with code ${child.exitCode}`)
-    }
-    if (await isHttpReady(url)) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  throw new Error(`Timed out waiting for staged preview server at ${url}`)
+async function installOpenGlClients(page: Page, { studio, gears, scene }: GraphicsBinaries) {
+  if (studio) await installCompiledClient(page, Client.Sdl3Studio, studio)
+  if (gears) await installCompiledClient(page, Client.WinkGears, gears)
+  if (scene) await installCompiledClient(page, Client.WinkScene, scene)
 }
 
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return
-  child.kill('SIGTERM')
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolve()
-    }, 3_000)
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-  })
-}
-
-async function writeStagedDemoInputs(
-  demosDir: string,
-  demos: readonly StagedDemoSpec[],
-): Promise<void> {
-  await mkdir(demosDir, { recursive: true })
-  for (const demo of demos) {
-    const dest = join(demosDir, `${demo.name}.wasm`)
-    if (demo.sourcePath) {
-      await copyFile(demo.sourcePath, dest)
-      continue
-    }
-    if (demo.bytes) await writeFile(dest, demo.bytes)
-  }
-}
-
-async function startStagedPreview(demos: readonly StagedDemoSpec[]): Promise<StagedServer> {
-  const root = await mkdtemp(join(tmpdir(), 'waffle-w4b-preview-'))
-  const demosDir = join(root, 'demos-in')
-  const stageDir = join(root, 'staged')
-  let child: ChildProcess | undefined
-  try {
-    await writeStagedDemoInputs(demosDir, demos)
-    await stagePreview({ target: stageDir, demosDir })
-    const port = await getPort({ host: '127.0.0.1' })
-    const url = `http://127.0.0.1:${port}`
-    child = spawn('bun', [join(stageDir, 'server.ts')], {
-      env: { ...process.env, HOST: '127.0.0.1', PORT: String(port) },
-      stdio: 'ignore',
-    })
-    await waitForHttpReady(url, child)
-    const liveChild = child
-    return {
-      url,
-      async close() {
-        await stopChild(liveChild)
-        await rm(root, { recursive: true, force: true })
-      },
-    }
-  } catch (error) {
-    if (child) await stopChild(child)
-    await rm(root, { recursive: true, force: true })
-    throw error
-  }
-}
-
-async function collectStagedDemos(paths: {
-  readonly studio?: string
-  readonly gears?: string
-  readonly scene?: string
-  readonly weston?: string
-}): Promise<StagedDemoSpec[]> {
-  const demos: StagedDemoSpec[] = []
-  if (paths.studio) demos.push({ name: DemoCommand.Sdl3Studio, sourcePath: paths.studio })
-  if (paths.gears) demos.push({ name: DemoCommand.WinkGears, sourcePath: paths.gears })
-  if (paths.scene) demos.push({ name: DemoCommand.WinkScene, sourcePath: paths.scene })
-  if (paths.weston) demos.push({ name: DemoCommand.WestonShm, sourcePath: paths.weston })
-  else demos.push({ name: DemoCommand.StagedShm, bytes: await buildWaylandShmGuestWasm() })
-  return demos
+async function installShmClient(page: Page, weston?: string) {
+  if (weston) return installCompiledClient(page, Client.WestonShm, weston)
+  await installBinary(page, Client.BuiltInShm, await buildWaylandShmGuestWasm())
 }
 
 async function launchStudioWindows(page: Page): Promise<void> {
-  await submit(page, DemoCommand.Sdl3Studio)
+  await submit(page, Client.Sdl3Studio)
   await expect(waylandWindow(page, WindowTitle.StudioViewport)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
   })
@@ -383,64 +314,40 @@ async function clickCenterViewport(page: Page, canvasSelector: string): Promise<
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
 }
 
-test('idle boot, system commands, and SHM fetch zero GPU replay, and staged demos load lazily on demand', async ({
+test('a missing command and explicit SHM launches fetch neither preview programs nor GPU replay', async ({
   page,
 }) => {
   test.setTimeout(180_000)
-  const shmBytes = await buildWaylandShmGuestWasm()
-  const staged = await startStagedPreview([{ name: DemoCommand.StagedShm, bytes: shmBytes }])
-  try {
-    const replayRequests = trackRequests(page, isGpuReplayUrl)
-    const demoRequests = trackRequests(page, (url) => DEMO_REQUEST_PATTERN.test(url))
+  const replayRequests = trackRequests(page, isGpuReplayUrl)
+  const previewRequests = trackRequests(page, (url) => new URL(url).pathname.startsWith('/demos/'))
+  const desktop = await openDesktop(page)
+  expect(await screen(page)).not.toMatch(/[▀▄█]|⑂ main/)
+  await command(page, 'echo W4B_IDLE_OK', 'W4B_IDLE_OK')
+  await command(page, 'pwd', '/home/user')
+  await command(page, 'echo "$PATH"', '/usr/bin:/bin:/sbin')
 
-    await openDesktop(page, staged.url)
-    expect(replayRequests).toEqual([])
-    expect(demoRequests).toEqual([])
+  await installShmClient(page)
+  // A file in the current directory is executable only by explicit path on the default PATH.
+  const missing = await runShellCapture(page, 'shm')
+  expect(missing.code).toBe(127)
+  expect(missing.stderr).toContain('shm: command not found')
+  const owner = await current(page)
+  for (const path of ['/run/waffle-demos', '/var/cache/waffle-demos']) {
+    expect(await owner.evaluate((s, name) => s.runtime.filesystem.stat(name), path)).toBeUndefined()
+  }
+  expect(previewRequests).toEqual([])
+  expect(replayRequests).toEqual([])
 
-    await command(page, 'echo W4B_IDLE_OK', 'W4B_IDLE_OK')
-    await command(page, 'pwd', '/home/user')
-    expect(replayRequests).toEqual([])
-    expect(demoRequests).toEqual([])
-
-    // Explicit path-qualified SHM guest never fetches GPU replay or /demos/manifest.json.
-    await installBinary(page, '/home/user/shm', shmBytes)
-    await submit(page, './shm')
+  for (const path of ['./shm', Client.BuiltInShm]) {
+    await submit(page, path)
     await expect(waylandWindow(page, WindowTitle.BuiltInShm)).toBeVisible()
-    const directCanvas = await canvasSelectorOf(page, WindowTitle.BuiltInShm)
-    await expect.poll(() => sampleCanvasPixel(page, directCanvas, 32, 32)).toEqual([...SHM_RED])
+    const canvas = await canvasSelectorOf(page, WindowTitle.BuiltInShm)
+    await expect.poll(() => sampleCanvasPixel(page, canvas, 32, 32)).toEqual([...SHM_RED])
     await closeWaylandByTitle(page, WindowTitle.BuiltInShm)
     await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
-    expect(replayRequests).toEqual([])
-    expect(demoRequests).toEqual([])
-
-    // Bare staged demo command fetches manifest + verified binary lazily on demand.
-    await submit(page, DemoCommand.StagedShm)
-    await expect(waylandWindow(page, WindowTitle.BuiltInShm)).toBeVisible()
-    const stagedCanvas = await canvasSelectorOf(page, WindowTitle.BuiltInShm)
-    await expect.poll(() => sampleCanvasPixel(page, stagedCanvas, 32, 32)).toEqual([...SHM_RED])
-    expect(replayRequests).toEqual([])
-    expect(demoRequests.some((url) => url.endsWith('/demos/manifest.json'))).toBe(true)
-    expect(demoRequests.some((url) => url.endsWith(`/demos/${DemoCommand.StagedShm}.wasm`))).toBe(
-      true,
-    )
-    const fetchCountAfterFirstLaunch = demoRequests.length
-
-    await closeWaylandByTitle(page, WindowTitle.BuiltInShm)
-    await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
-
-    // Second launch reuses cached manifest + verified /var/cache/waffle-demos binary without re-fetching.
-    await submit(page, DemoCommand.StagedShm)
-    await expect(waylandWindow(page, WindowTitle.BuiltInShm)).toBeVisible()
-    const reopenCanvas = await canvasSelectorOf(page, WindowTitle.BuiltInShm)
-    await expect.poll(() => sampleCanvasPixel(page, reopenCanvas, 32, 32)).toEqual([...SHM_RED])
-    expect(demoRequests).toHaveLength(fetchCountAfterFirstLaunch)
-    expect(replayRequests).toEqual([])
-
-    await closeWaylandByTitle(page, WindowTitle.BuiltInShm)
-    const desktop = await loadDesktopModule(page)
     await expectNoWaylandLeaks(page, desktop)
-  } finally {
-    await staged.close()
+    expect(replayRequests).toEqual([])
+    expect(previewRequests).toEqual([])
   }
 })
 
@@ -587,7 +494,7 @@ async function runRealOpenGlMultiWindowGate(
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
-  const shmCommand = binaries.weston ? DemoCommand.WestonShm : DemoCommand.StagedShm
+  const shmCommand = binaries.weston ? Client.WestonShm : Client.BuiltInShm
   const shmTitle = binaries.weston ? WindowTitle.WestonShm : WindowTitle.BuiltInShm
   const shmAnimated = Boolean(binaries.weston)
   const replayRequests = trackRequests(page, isGpuReplayUrl)
@@ -599,6 +506,9 @@ async function runRealOpenGlMultiWindowGate(
 
   const desktop = await loadDesktopModule(page)
 
+  await installOpenGlClients(page, binaries)
+  await installShmClient(page, binaries.weston)
+
   // Launch SDL3 multi-window GL studio (2 shared-context GL windows).
   await launchStudioWindows(page)
   await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SDL3_READY')
@@ -606,7 +516,7 @@ async function runRealOpenGlMultiWindowGate(
 
   // Launch wink-gears concurrently in terminal 2.
   const gearsTerm = await openTerminalWindow(page, desktop)
-  await submit(page, DemoCommand.WinkGears)
+  await submit(page, Client.WinkGears)
   await expect(waylandWindow(page, WindowTitle.WinkGears)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
   })
@@ -626,7 +536,7 @@ async function runRealOpenGlMultiWindowGate(
   const gearsCanvas = await canvasSelectorOf(page, WindowTitle.WinkGears)
   const shmCanvas = await canvasSelectorOf(page, shmTitle)
 
-  // Verify independent non-blank pixels (and stable-dimension animation on continuous GL demos).
+  // Verify independent non-blank pixels (and stable-dimension animation on continuous GL clients).
   const h1 = await expectAnimatedAdvance(page, win1Canvas)
   const h2 = await expectAnimatedAdvance(page, win2Canvas)
   const hGears = await waitNonBlankHash(page, gearsCanvas)
@@ -687,7 +597,7 @@ async function runRealOpenGlMultiWindowGate(
   // Optional wink-gl33-scene OpenGL 3.2 Core FBO + GL_R32UI picking verification.
   if (binaries.scene) {
     await focusWindow(page, desktop, FIRST_TERMINAL)
-    await submit(page, DemoCommand.WinkScene)
+    await submit(page, Client.WinkScene)
     await expect(waylandWindow(page, WindowTitle.WinkScene)).toBeVisible({
       timeout: FRAME_POLL_TIMEOUT_MS,
     })
@@ -748,7 +658,7 @@ async function verifyRetinaStudio(page: Page, desktop: Desktop): Promise<void> {
 
 async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
   await focusWindow(page, desktop, FIRST_TERMINAL)
-  await submit(page, DemoCommand.WinkGears)
+  await submit(page, Client.WinkGears)
   await expect(waylandWindow(page, WindowTitle.WinkGears)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
   })
@@ -773,7 +683,7 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
 
 async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   await focusWindow(page, desktop, FIRST_TERMINAL)
-  await submit(page, DemoCommand.WinkScene)
+  await submit(page, Client.WinkScene)
   await expect(waylandWindow(page, WindowTitle.WinkScene)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
   })
@@ -798,10 +708,7 @@ async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   await expectNoWaylandLeaks(page, desktop)
 }
 
-async function runRetinaOpenGlGate(
-  page: Page,
-  binaries: { readonly scene?: string },
-): Promise<void> {
+async function runRetinaOpenGlGate(page: Page, binaries: GraphicsBinaries): Promise<void> {
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
@@ -810,6 +717,7 @@ async function runRetinaOpenGlGate(
   expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
 
   const desktop = await loadDesktopModule(page)
+  await installOpenGlClients(page, binaries)
   await verifyRetinaStudio(page, desktop)
   await verifyRetinaGears(page, desktop)
   if (binaries.scene) await verifyRetinaScene(page, desktop)
@@ -824,6 +732,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
 
   test('runs sdl3-gl-studio, wink-gears, SHM and Ghostty concurrently across all layouts with input and reopen lifecycle', async ({
     playwright,
+    baseURL,
   }) => {
     const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
     const gears = optionalBinaryPath(ENV_WINK_GEARS)
@@ -835,32 +744,20 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
     const weston = optionalBinaryPath(ENV_WESTON_SHM)
 
     test.setTimeout(360_000)
-    const demos = await collectStagedDemos({ studio: studio!, gears: gears!, scene, weston })
-    const staged = await startStagedPreview(demos)
-    let context: BrowserContext | undefined
-    try {
-      context = await playwright.chromium.launchPersistentContext('', {
-        baseURL: staged.url,
-        viewport: STUDIO_VIEWPORT,
-        args: SOFTWARE_WEBGPU_ARGS,
-      })
-      await typeLikeAMac(context)
-      const page = await context.newPage()
-      await openDesktop(page, staged.url)
-      await runRealOpenGlMultiWindowGate(page, {
-        studio: studio!,
-        gears: gears!,
-        scene,
-        weston,
-      })
-    } finally {
-      await context?.close()
-      await staged.close()
-    }
+    await withPersistentContext(
+      playwright.chromium,
+      { baseURL, viewport: STUDIO_VIEWPORT, args: SOFTWARE_WEBGPU_ARGS },
+      async (context) => {
+        const page = await context.newPage()
+        await openDesktop(page)
+        await runRealOpenGlMultiWindowGate(page, { studio: studio!, gears: gears!, scene, weston })
+      },
+    )
   })
 
   test('runs sdl3-gl-studio, wink-gears, and wink-gl33-scene cleanly at Retina deviceScaleFactor=2', async ({
     playwright,
+    baseURL,
   }) => {
     const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
     const gears = optionalBinaryPath(ENV_WINK_GEARS)
@@ -871,24 +768,20 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
     const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
 
     test.setTimeout(360_000)
-    const demos = await collectStagedDemos({ studio: studio!, gears: gears!, scene })
-    const staged = await startStagedPreview(demos)
-    let context: BrowserContext | undefined
-    try {
-      context = await playwright.chromium.launchPersistentContext('', {
-        baseURL: staged.url,
+    await withPersistentContext(
+      playwright.chromium,
+      {
+        baseURL,
         viewport: RETINA_VIEWPORT,
         deviceScaleFactor: RETINA_SCALE_FACTOR,
         args: SOFTWARE_WEBGPU_ARGS,
-      })
-      await typeLikeAMac(context)
-      const page = await context.newPage()
-      await openDesktop(page, staged.url)
-      await runRetinaOpenGlGate(page, { scene })
-    } finally {
-      await context?.close()
-      await staged.close()
-    }
+      },
+      async (context) => {
+        const page = await context.newPage()
+        await openDesktop(page)
+        await runRetinaOpenGlGate(page, { studio, gears, scene })
+      },
+    )
   })
 })
 
@@ -926,7 +819,7 @@ async function verifyNonWebGpuShmFlow(
   weston: string | undefined,
   replayRequests: readonly string[],
 ): Promise<void> {
-  const shmCommand = weston ? DemoCommand.WestonShm : DemoCommand.StagedShm
+  const shmCommand = weston ? Client.WestonShm : Client.BuiltInShm
   const shmTitle = weston ? WindowTitle.WestonShm : WindowTitle.BuiltInShm
   await submit(page, shmCommand)
   await expect(waylandWindow(page, shmTitle)).toBeVisible()
@@ -941,46 +834,38 @@ async function verifyNonWebGpuShmFlow(
   expect(replayRequests).toEqual([])
 }
 
-async function verifyUnavailableOpenGlDemos(
+async function verifyUnavailableOpenGlClients(
   page: Page,
   hasWebGpu: boolean,
-  binaries: {
-    readonly gears?: string
-    readonly studio?: string
-    readonly scene?: string
-  },
+  binaries: GraphicsBinaries,
 ): Promise<void> {
   if (hasWebGpu) return
   if (binaries.gears) {
-    await expectWebGpuUnavailableExit(page, DemoCommand.WinkGears, 'GEARS_FAIL')
+    await expectWebGpuUnavailableExit(page, Client.WinkGears, 'GEARS_FAIL')
   }
   if (binaries.studio) {
-    await expectWebGpuUnavailableExit(page, DemoCommand.Sdl3Studio, 'SDL_CreateWindow')
+    await expectWebGpuUnavailableExit(page, Client.Sdl3Studio, 'SDL_CreateWindow')
   }
   if (binaries.scene) {
-    await expectWebGpuUnavailableExit(page, DemoCommand.WinkScene, 'SCENE_FAIL')
+    await expectWebGpuUnavailableExit(page, Client.WinkScene, 'SCENE_FAIL')
   }
 }
 
 async function runNonWebGpuBrowserRegression(
   page: Page,
-  url: string,
-  binaries: {
-    readonly weston?: string
-    readonly gears?: string
-    readonly studio?: string
-    readonly scene?: string
-  },
+  binaries: GraphicsBinaries,
 ): Promise<void> {
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   const replayRequests = trackRequests(page, isGpuReplayUrl)
-  await openDesktop(page, url)
+  await openDesktop(page)
+  await installOpenGlClients(page, binaries)
+  await installShmClient(page, binaries.weston)
   const hasWebGpu = await hasWorkerWebGpuAdapter(page)
 
   await verifyNonWebGpuShmFlow(page, binaries.weston, replayRequests)
-  await verifyUnavailableOpenGlDemos(page, hasWebGpu, binaries)
+  await verifyUnavailableOpenGlClients(page, hasWebGpu, binaries)
 
   const desktop = await loadDesktopModule(page)
   await expectNoWaylandLeaks(page, desktop)
@@ -994,7 +879,7 @@ test.describe('Non-WebGPU browser regression gate', () => {
     'Non-WebGPU browser regression runs on Firefox and WebKit',
   )
 
-  test('keeps Ghostty and SHM green and fails OpenGL demos cleanly without hanging', async ({
+  test('keeps Ghostty and SHM green and fails OpenGL clients cleanly without hanging', async ({
     page,
   }) => {
     test.setTimeout(240_000)
@@ -1002,12 +887,6 @@ test.describe('Non-WebGPU browser regression gate', () => {
     const gears = optionalBinaryPath(ENV_WINK_GEARS)
     const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
     const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
-    const demos = await collectStagedDemos({ studio, gears, scene, weston })
-    const staged = await startStagedPreview(demos)
-    try {
-      await runNonWebGpuBrowserRegression(page, staged.url, { weston, gears, studio, scene })
-    } finally {
-      await staged.close()
-    }
+    await runNonWebGpuBrowserRegression(page, { weston, gears, studio, scene })
   })
 })

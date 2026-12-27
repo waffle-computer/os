@@ -8,6 +8,20 @@ import { fetchVerifiedCatalog, selectFamilies } from '../../scripts/release-pin.
 const APP_WASM = new Set(['ghostty-vt', 'bridge', 'canvas-compose', 'canvas-compose-scalar'])
 const RUNTIME_WASM = new Set(['wafflify'])
 
+test('the built page excludes the standalone terminal, example workspace and command resolver', () => {
+  const resolver = /waffle-demos|\/demos\/|waffle-os-preview-demos/
+  const samples = /\/Projects\/waffle-os|fastfetch  ls  pwd|⑂ main|\\u2442 main/
+  const scripts = readdirSync('dist/assets')
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => join('dist/assets', name))
+  expect(scripts.length).toBeGreaterThan(0)
+  for (const path of scripts.concat('dist/index.html')) {
+    const source = readFileSync(path, 'utf8')
+    expect(source.match(resolver)?.[0], path).toBeUndefined()
+    expect(source.match(samples)?.[0], path).toBeUndefined()
+  }
+})
+
 test('guest payloads stay on the release origin instead of bundling into dist/assets', () => {
   const files = readdirSync('dist/assets')
   expect(files.filter((name) => name.endsWith('.tgz'))).toEqual([])
