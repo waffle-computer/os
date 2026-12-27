@@ -1,5 +1,6 @@
 import { For, Show, onSettled } from 'solid-js'
 import { WindowKind, WmCommandKind } from '../wm'
+import { bindMenuNavigation } from '../ui/shell/menu-navigation'
 import { matchesApp, Panel, pinned } from './contracts'
 import {
   taskChoices,
@@ -21,13 +22,6 @@ export interface Context {
   choices: readonly Row[]
 }
 
-const Shortcut = {
-  Up: 'context.up',
-  Down: 'context.down',
-  First: 'context.first',
-  Last: 'context.last',
-  Dismiss: 'context.dismiss',
-} as const
 const INSET = 8
 const GAP = 4
 const OUTSIDE_TAB_ORDER = -1
@@ -111,31 +105,6 @@ function position(menu: HTMLElement, stage: HTMLElement, { point }: Context) {
   menu.style.top = y - host.top + 'px'
 }
 
-function navigation(d: Desktop, menu: HTMLElement, dismiss: () => void) {
-  const items = Array.from(menu.querySelectorAll('button'))
-  const focus = (index: number) => items.at(index % items.length)?.focus()
-  const step = (offset: number) => focus(items.findIndex((n) => n === d.doc.activeElement) + offset)
-  const keys = d.wm.keys.scope(menu, {
-    bindings: [
-      { keys: 'ArrowUp', command: Shortcut.Up },
-      { keys: 'ArrowDown', command: Shortcut.Down },
-      { keys: 'Home', command: Shortcut.First },
-      { keys: 'End', command: Shortcut.Last },
-      { keys: 'Tab', command: Shortcut.Dismiss },
-      { keys: 'Shift+Tab', command: Shortcut.Dismiss },
-    ],
-    commands: {
-      [Shortcut.Up]: () => step(-1),
-      [Shortcut.Down]: () => step(1),
-      [Shortcut.First]: () => focus(0),
-      [Shortcut.Last]: () => focus(-1),
-      [Shortcut.Dismiss]: dismiss,
-    },
-  })
-  items[0]?.focus({ preventScroll: true })
-  return keys.dispose
-}
-
 export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context: Context }) {
   let menu!: HTMLElement
   const current = () => d.hasContext(context)
@@ -151,7 +120,7 @@ export function ContextMenu({ desktop: d, context }: { desktop: Desktop; context
     const observer = new ResizeObserver(place)
     observer.observe(d.stage)
     observer.observe(menu)
-    const release = navigation(d, menu, dismiss)
+    const release = bindMenuNavigation(d.wm.keys, menu, dismiss, d.signal)
     const view = d.doc.defaultView!
     view.addEventListener('blur', dismiss)
     view.addEventListener('resize', dismiss)
