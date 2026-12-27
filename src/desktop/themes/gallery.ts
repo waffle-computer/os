@@ -27,7 +27,7 @@ function wallpaper(theme: string, file: string, bundled: boolean): Wallpaper {
   const url = bundled
     ? new URL(`./stills/${key}.webp`, import.meta.url).href
     : `${gallery}/${theme}/${file}`
-  const thumbnail = bundled ? new URL(`./thumbs/${key}.webp`, import.meta.url).href : url
+  const thumbnail = new URL(`./thumbs/${key}.webp`, import.meta.url).href
   return Object.freeze({ key, name, url, thumbnail })
 }
 
@@ -35,14 +35,13 @@ export function theme(
   key: string,
   name: string,
   source: string,
-  local: readonly string[],
+  [first, ...local]: readonly [string, ...string[]],
   extra: readonly string[],
 ): Theme {
-  const [first, ...rest] = local
+  const rest = local
     .map((file) => wallpaper(key, file, true))
     .concat(extra.map((file) => wallpaper(key, file, false)))
-  if (!first) throw new TypeError('Expected a wallpaper')
-  const wallpapers = [first, ...rest] as const
+  const wallpapers = [wallpaper(key, first, true), ...rest] as const
   return Object.freeze({
     key,
     name,

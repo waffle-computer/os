@@ -21,6 +21,7 @@ test('all Omarchy defaults supply validated palettes and stills from the pinned 
     expect(styles.snapshot().selection.background).toBe(theme.colors.selection)
   }
   for (const wall of walls) {
+    await checkLocal(wall.thumbnail)
     if (wall.url.startsWith('https:')) {
       expect(wall.url).toMatch(
         /^https:\/\/raw\.githubusercontent\.com\/omacom\/omarchy-themes-backgrounds\/250bfc944d55951bdc0bfdc4b64c00e7dde76919\/[a-z-]+\/[\da-z-]+\.(webp|jpg)$/,
@@ -28,9 +29,8 @@ test('all Omarchy defaults supply validated palettes and stills from the pinned 
       continue
     }
     await checkLocal(wall.url)
-    await checkLocal(wall.thumbnail)
   }
-  for (const { wallpapers } of themes.slice(0, 4)) {
+  for (const { wallpapers } of themes) {
     expect(wallpapers[0].url).toStartWith('file:')
     expect(wallpapers[0].thumbnail).not.toBe(wallpapers[0].url)
   }
