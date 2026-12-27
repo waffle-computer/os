@@ -11,7 +11,6 @@ body {
   background: #13141c;
   color: #e9edff;
 }
-.fixture-terminal,
 .fixture-editor pre {
   font: 450 var(--font)/1.52 var(--mono);
   letter-spacing: -0.015em;
@@ -19,6 +18,12 @@ body {
   -webkit-user-select: text;
 }
 .fixture-terminal {
+  font: 400 var(--font)/1.2 var(--mono);
+  font-variant-ligatures: none;
+  letter-spacing: normal;
+  color: var(--foreground);
+  user-select: text;
+  -webkit-user-select: text;
   height: 100%;
   overflow: auto;
   padding: 0;
@@ -26,7 +31,6 @@ body {
   background: color-mix(in srgb, var(--darker_background) 15%, transparent);
 }
 .terminal-record {
-  margin-bottom: 1em;
   overflow-wrap: anywhere;
 }
 .terminal-record > span,
@@ -40,12 +44,12 @@ body {
   align-items: center;
 }
 .terminal-record > span,
-.input-line {
-  gap: 0.64em;
-}
+.input-line,
 .prompt {
-  gap: 0.75em;
-  font-weight: 640;
+  gap: 1ch;
+}
+.fixture-terminal :is(b, strong) {
+  font-weight: inherit;
 }
 .fixture-terminal b {
   color: var(--bright_blue);
@@ -55,54 +59,44 @@ body {
 }
 .prompt span {
   color: var(--bright_magenta);
-  gap: 0.32em;
-  font-size: 0.94em;
+  gap: 0.5ch;
 }
 .wos-win .greeting .waffle-mark {
-  width: 8.8em;
-  max-width: 31cqw;
+  width: min(14ch, 28cqw);
 }
 .greeting {
-  padding-block: 1em 0.5em;
-  gap: clamp(15px, 6.5cqw, 48px);
+  column-gap: 3ch;
   flex-wrap: wrap;
 }
 .terminal-user {
-  padding-bottom: 0.32em;
-  border-bottom: 1px dashed var(--muted);
-  margin-bottom: 0.28em;
-  color: var(--foreground);
-  font-weight: 650;
+  box-shadow: inset 0 -1px var(--muted);
 }
 .system-info > div:not(.terminal-user) b {
   display: inline-block;
-  width: 5.8em;
-  font-weight: 550;
+  width: 8ch;
 }
 .terminal-colors {
-  gap: 0.34em;
-  margin-top: 0.65em;
+  gap: 0.5ch;
+  height: 1lh;
 }
 .terminal-colors span {
-  width: 1.08em;
-  height: 0.84em;
-  border-radius: 2px;
+  width: 1.75ch;
+  height: 0.75lh;
 }
 .input-line input {
   flex: 1;
   min-width: 2em;
+  height: 1lh;
   outline: none !important;
   caret-color: var(--fg);
 }
 .listing {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13em, 1fr));
-  gap: 0.12em 0.9em;
-  margin-top: 0.38em;
-  max-width: 1040px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19ch), 1fr));
+  max-width: 80ch;
 }
 .listing span {
-  gap: 0.58em;
+  gap: 0.5ch;
 }
 .listing span:has(.lucide-folder) {
   color: var(--accent);
@@ -136,31 +130,8 @@ body {
   text-align: right;
   padding-right: 16px;
 }
-@container (max-width:595px) {
-  .fixture-terminal {
-    font-size: max(12px, calc(var(--font) - 1px));
-  }
-  .listing {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    font-size: 0.9em;
-  }
-  .greeting {
-    padding-block: 0.9em 0.5em;
-    gap: 1.3em;
-  }
+@media (pointer: coarse) {
   .input-line input {
-    font-size: 16px;
-  }
-}
-@container (max-width:410px) {
-  .fixture-terminal {
-    font-size: max(12px, calc(var(--font) - 2px));
-  }
-  .system-info > div:not(.terminal-user) b {
-    width: 4.8em;
-  }
-  .listing {
-    font-size: 0.88em;
-    column-gap: 4px;
+    font-size: max(16px, var(--font));
   }
 }
