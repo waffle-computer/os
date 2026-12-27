@@ -1,5 +1,5 @@
-import { WM_CATALOGUE, type HostedKeys } from '../wm'
 import type { Platform } from '@shaulavo/hotkeys'
+import { ArrangeAction, WmShortcut, type CatalogueEntry, type HostedKeys } from '../wm'
 
 export const Shortcut = {
   Palette: 'desktop.palette',
@@ -44,19 +44,81 @@ export function bindDesktopKeys(
   )
 }
 
+type CommandId = (typeof Shortcut)[keyof typeof Shortcut] | CatalogueEntry['id']
+type GuideEntry = readonly [title: string, command: CommandId, ...alternatives: CommandId[]]
+
+const groups = [
+  {
+    name: 'Desktop',
+    rows: [
+      ['Command bar', Shortcut.Palette],
+      ['Show workspaces', Shortcut.Overview],
+      ['Switch workspace', Shortcut.Previous, Shortcut.Next],
+      ['Next layout', WmShortcut.CycleLayout],
+    ],
+  },
+  {
+    name: 'Windows',
+    rows: [
+      ['New terminal', WmShortcut.NewTerminal],
+      ['Close window', WmShortcut.CloseFocused],
+      ['Previous or next window', WmShortcut.FocusPrev, WmShortcut.FocusNext],
+      ['Maximize or restore', WmShortcut.ToggleMaximize],
+      ['Full screen', WmShortcut.ToggleFullscreen],
+      ['App overview', WmShortcut.ToggleOverview],
+    ],
+  },
+  {
+    name: 'Move and resize',
+    rows: [
+      [
+        'Move window',
+        ArrangeAction.StepLeft,
+        ArrangeAction.StepRight,
+        ArrangeAction.StepUp,
+        ArrangeAction.StepDown,
+      ],
+      ['Change width', ArrangeAction.Narrower, ArrangeAction.Wider],
+      ['Change height', ArrangeAction.Shorter, ArrangeAction.Taller],
+    ],
+  },
+] as const
+
+const glyphs = new Map([
+  ['ArrowLeft', '←'],
+  ['ArrowRight', '→'],
+  ['ArrowUp', '↑'],
+  ['ArrowDown', '↓'],
+  ['Minus', '−'],
+  ['-', '−'],
+  ['Equal', '='],
+  ['Left Bracket', '['],
+  ['Right Bracket', ']'],
+  ['Enter', '↵'],
+])
+
+// A trailing + is a key. Spaces separate Mac modifiers, but belong to names like "Left Bracket".
+const keySeparator = /\+(?=.)|(?<=[⌃⌥⇧⌘]) /u
+
+function keycaps(label: string) {
+  return label.split(keySeparator).map((key) => glyphs.get(key) ?? key)
+}
+
+function shortcutRow(keys: HostedKeys, [title, ...ids]: GuideEntry) {
+  const labels = ids.flatMap((id) => keys.label(id) ?? [])
+  const [first, ...rest] = labels.map(keycaps)
+  if (!first) return []
+  const modifiers = first.slice(0, -1)
+  const shared = rest.every(
+    (chord) => chord.length === first.length && modifiers.every((key, i) => key === chord[i]),
+  )
+  const alternatives = shared ? rest.map((chord) => chord.slice(-1)) : rest
+  return [{ title, label: labels.join(' or '), chords: [first].concat(alternatives) }]
+}
+
+/** Show common modifiers once, keeping the complete hosted labels for screen readers. */
 export function shortcuts(keys: HostedKeys) {
-  const entries = [
-    { title: 'Command bar', id: Shortcut.Palette },
-    { title: 'Workspaces', id: Shortcut.Overview },
-    { title: 'Previous workspace', id: Shortcut.Previous },
-    { title: 'Next workspace', id: Shortcut.Next },
-  ]
-  return entries
-    .map(({ title, id }) => ({ title, keys: keys.label(id) ?? '' }))
-    .concat(
-      WM_CATALOGUE.flatMap(({ id, title }) => {
-        const binding = keys.label(id)
-        return binding ? [{ title, keys: binding }] : []
-      }),
-    )
+  return groups
+    .map(({ name, rows }) => ({ name, rows: rows.flatMap((row) => shortcutRow(keys, row)) }))
+    .filter((group) => group.rows.length > 0)
 }

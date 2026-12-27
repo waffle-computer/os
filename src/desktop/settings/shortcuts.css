@@ -1,0 +1,83 @@
+.waffle-settings .shortcut-groups {
+  & header {
+    margin: 12px 0 6px;
+  }
+
+  & header:first-child {
+    margin-top: 0;
+  }
+
+  & dl,
+  & dd {
+    margin: 0;
+  }
+
+  & dd {
+    min-width: 0;
+  }
+
+  & dl > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+    padding: 3px var(--row-inset);
+    min-height: 30px;
+  }
+
+  & dl > div + div {
+    border-top: 1px solid var(--border);
+  }
+
+  & dt {
+    overflow-wrap: anywhere;
+  }
+
+  & .keycaps,
+  & .keycaps > span {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  & .keycaps {
+    color: var(--settings-muted);
+    font-size: 12px;
+  }
+
+  & kbd {
+    min-width: 22px;
+    max-width: none;
+    padding: 1px 6px;
+    font: 530 12px/18px var(--sans);
+    text-align: center;
+    white-space: nowrap;
+    color: var(--fg);
+  }
+}
+
+@container settings (max-width: 570px) {
+  .waffle-settings .shortcut-groups {
+    & header {
+      min-height: 0;
+      margin-block: 9px 5px;
+    }
+
+    & dl > div {
+      min-height: 28px;
+      column-gap: 8px;
+    }
+
+    & .keycaps,
+    & .keycaps > span {
+      gap: 3px;
+    }
+
+    & kbd {
+      min-width: 20px;
+      padding-inline: 5px;
+    }
+  }
+}
