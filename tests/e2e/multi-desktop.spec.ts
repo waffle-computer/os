@@ -2,6 +2,7 @@ import { expect, type CDPSession, type Page } from '@playwright/test'
 import { LayoutMode, ShellMode } from '../../src/wm'
 import { command, rendered, submit } from './console'
 import { FIRST_TERMINAL, rectOf, windowFrame } from './desktop'
+import { task as taskButton } from './desktop-controls'
 import { expectNoDrag, take } from './drag'
 import { cross, preview } from './desktop-crossing'
 import {
@@ -159,6 +160,29 @@ test('Main can leave full screen while a secondary terminal has focus', async ({
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveClass(/is-focused/)
   await checkInput(page, page, pid, 1)
   await second.close()
+})
+
+async function chooseTerminalTask(owner: Page, action: string) {
+  await owner.bringToFront()
+  await taskButton(owner, 'Terminal').click({ button: 'right' })
+  const menu = owner.getByRole('menu', { name: 'Terminal', exact: true })
+  await expect(menu.getByRole('menuitem', { name: action, exact: true })).toBeFocused()
+  await owner.keyboard.press('Enter')
+  await expect(menu).toHaveCount(0)
+}
+
+test('a taskbar right click offers terminal actions for its own desktop', async ({ page }) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  try {
+    await chooseTerminalTask(page, 'Focus window')
+    await expect(taskButton(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
+    await chooseTerminalTask(second, 'New terminal')
+    await expect(mounts(second)).toHaveAttribute('data-terminal-id', 'terminal-2')
+    await expect(mounts(page)).toHaveAttribute('data-terminal-id', FIRST_TERMINAL)
+  } finally {
+    await second.close()
+  }
 })
 
 test('a secondary wallpaper menu dismisses on a blank press and on Escape after blur', async ({

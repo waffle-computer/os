@@ -70,13 +70,10 @@ function menuPoint(e: MouseEvent, target: Element) {
 }
 
 export function openContext(d: Desktop, e: MouseEvent, task?: Task) {
-  const target = e.target
-  if (
-    e.defaultPrevented ||
-    d.doc.pointerLockElement ||
-    !(target instanceof d.doc.defaultView!.Element)
-  )
-    return
+  if (e.defaultPrevented || d.doc.pointerLockElement) return
+  // A task button adopted by the popup keeps the opener's Element prototype.
+  const target = e.target as Element | null
+  if (target?.nodeType !== Node.ELEMENT_NODE || target.ownerDocument !== d.doc) return
   if (target.closest('input, textarea, select, [contenteditable], a[href]')) return
   const panel = d.activePanel()
   if (panel && panel !== Panel.Context) return
