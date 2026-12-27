@@ -172,7 +172,7 @@ test('an already aborted signal never requests', async () => {
 test('verification keeps every library record and its bytes in archive order across turns', async () => {
   const extra = Array.from(
     { length: 600 },
-    (_, i) => [`Lib/item${i}.py`, `value = ${i}\n`] as const,
+    (_, i) => [`usr/local/lib/python3.15/item${i}.py`, `value = ${i}\n`] as const,
   )
   const entries = VALID_ENTRIES.concat(extra)
   const { compressed, descriptor } = buildTar(entries)

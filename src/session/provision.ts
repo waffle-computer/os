@@ -78,8 +78,8 @@ export class Provisioner {
     return this.image.units.map((unit) => ({
       name: unit.name,
       package: unit.family,
-      path: unit.name === PYTHON ? unit.links[0]!.path : unit.file.path,
-      aliases: unit.links.slice(unit.name === PYTHON ? 1 : 0).map((l) => l.path),
+      path: unit.file.path,
+      aliases: unit.links.map((l) => l.path),
       state: this.state(unit),
     }))
   }
@@ -252,14 +252,14 @@ export class Provisioner {
   }
   private missingPayloads(unit: Unit): readonly string[] {
     return unit.payloads.filter(
-      (key) => this.record.payloads?.[key] !== this.image.payloads[key]?.sha256,
+      (key) => this.record.payloads[key] !== this.image.payloads[key]?.sha256,
     )
   }
   private async loadPayload(
     descriptor: PayloadDescriptor,
     signal: AbortSignal,
   ): Promise<HydratedPayload | undefined> {
-    if (this.record.payloads?.[descriptor.key] === descriptor.sha256) return undefined
+    if (this.record.payloads[descriptor.key] === descriptor.sha256) return undefined
     const ready = this.readyPayloads.get(descriptor.key)
     if (ready) return ready
     const existing = this.payloadFetches.get(descriptor.key)
@@ -268,7 +268,7 @@ export class Provisioner {
     this.payloadFetches.set(descriptor.key, task)
     try {
       const hydrated = await task
-      if (!signal.aborted && this.record.payloads?.[descriptor.key] !== descriptor.sha256) {
+      if (!signal.aborted && this.record.payloads[descriptor.key] !== descriptor.sha256) {
         this.readyPayloads.set(descriptor.key, hydrated)
       }
       return hydrated
@@ -306,7 +306,7 @@ export class Provisioner {
       await this.exclusive(async () => {
         signal.throwIfAborted()
         const pendingPayloads = payloads?.filter(
-          (item) => this.record.payloads?.[item.key] !== item.sha256,
+          (item) => this.record.payloads[item.key] !== item.sha256,
         )
         if (pendingPayloads?.length) await this.publishPayloads(pendingPayloads, signal)
         if (this.missingPayloads(unit).length) {
@@ -372,7 +372,7 @@ export class Provisioner {
     this.pending = pending
     const materialized: string[] = []
     for (const item of payloads) {
-      if (record.payloads?.[item.key] !== item.sha256) continue
+      if (record.payloads[item.key] !== item.sha256) continue
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }

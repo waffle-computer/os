@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto'
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 import { isCanonicalMountPath, PAYLOAD_NAME_PATTERN, payloadKey } from '../src/session/catalog.ts'
 
-export const RELEASE_SCHEMA = 'waffle-program-release/5'
+export const RELEASE_SCHEMA = 'waffle-program-release/6'
 export const RELEASE_TAG = 'programs-v0.0.43'
 export const RELEASE_ORIGIN = 'https://packages.waffleos.dev'
 export const RELEASE_BASE = `${RELEASE_ORIGIN}/v1/program-releases/${RELEASE_TAG}/`
 export const CATALOG_URL = `${RELEASE_BASE}catalog.json`
 export const CATALOG_SHA256 = '98a99acb33904b961f6118b28e7c704ec70e3de346a607b3f0e94e4e16cddbd0'
-export const HOST_INTERFACE = 10
+export const HOST_INTERFACE = 11
 export const CATALOG_MAX_BYTES = 16 * 1024 * 1024
 
 export const SELECTED_FAMILIES = [
@@ -54,7 +54,7 @@ export interface CatalogProgram {
   readonly target: string
   readonly path: string
   readonly aliases: readonly string[]
-  readonly argv0?: string
+  readonly copies: readonly { readonly wasm: string }[]
   readonly wasm: string
   readonly prepared: PreparedReceipt
 }
@@ -252,6 +252,23 @@ export function requireArtifact(family: CatalogFamily, filename: string): Catalo
   const entry = family.artifacts.find((artifact) => artifact.filename === filename)
   assert(entry, `${family.name}: missing artifact ${filename}`)
   return entry
+}
+
+const COPY_SUFFIXES = ['.fork.wasm', '.fork-rest.wasm']
+export const WASM_MEDIA_TYPE = 'application/wasm'
+
+/** The kernel checks each download against the digest embedded in the packed program. */
+export function forkFiles(family: CatalogFamily, program: CatalogProgram): CatalogArtifact[] {
+  const { id, copies, prepared } = program
+  assert(!Object.hasOwn(prepared, 'copies'), `${id}: unexpected addresses in receipt`)
+  assert(Array.isArray(copies) && copies.length <= COPY_SUFFIXES.length, `${id}: invalid copies`)
+  return copies.map(({ wasm }, index) => {
+    assert.equal(wasm, id + COPY_SUFFIXES[index], `${id}: unexpected fork file`)
+    const file = requireArtifact(family, wasm)
+    assert.equal(file.mediaType, WASM_MEDIA_TYPE, wasm)
+    assert(Number.isSafeInteger(file.bytes) && file.bytes > 0 && SHA256_PATTERN.test(file.sha256), wasm)
+    return file
+  })
 }
 
 export function checkPayloadArtifact(family: CatalogFamily, payload: CatalogPayload) {

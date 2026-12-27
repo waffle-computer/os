@@ -32,7 +32,7 @@ test('a follower finishes the install the leader powered off during library writ
     try {
       for (;;) {
         const path = await draft()
-        if (path && (await root.stat(path + '/Lib/__future__.py').catch(() => undefined))) return
+        if (path && (await root.stat(path + '/usr/local/lib/python3.15/__future__.py').catch(() => undefined))) return
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
     } finally {

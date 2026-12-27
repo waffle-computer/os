@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import {
   DIRECTORIES,
-  Link,
   Mode,
   payloadKey,
   PYTHON,
@@ -17,11 +16,11 @@ import { BTOP, buildHomeDefault, HOME_DEFAULTS_PAYLOAD } from './home-defaults.t
 import {
   checkPayloadArtifact,
   fetchVerifiedCatalog,
+  forkFiles,
   requireArtifact,
   selectFamilies,
   sha256Hex,
   type CatalogFamily,
-  type CatalogPayload,
   type ProgramReleaseCatalog,
   type ReleaseFetch,
 } from './release-pin.ts'
@@ -92,44 +91,6 @@ function resolveFamilyPayloads(
   return Array.from(new Set(own.concat(required)))
 }
 
-function requireStdlib(family: CatalogFamily): CatalogPayload {
-  const stdlib = family.payloads.find((payload) => payload.name === STDLIB)
-  assert(stdlib, `${family.name}: missing required ${STDLIB} payload`)
-  assert.equal(stdlib.mountPath, ROOT_MOUNT, `${STDLIB} mount path`)
-  return stdlib
-}
-
-function buildPythonUnit(
-  catalog: ProgramReleaseCatalog,
-  family: CatalogFamily,
-  unitPayloads: readonly string[],
-): { readonly unit: Unit; readonly url: string } {
-  assert.equal(family.programs.length, 1, 'Expected exactly one python program')
-  const program = family.programs[0]!
-  const { argv0 } = program
-  assert(argv0, 'Catalog python program missing argv0')
-  const wasm = requireArtifact(family, program.wasm)
-  requireStdlib(family)
-  assert.equal(wasm.bytes, program.prepared.output.bytes, 'python.wasm byte mismatch')
-  assert.equal(wasm.sha256, program.prepared.output.sha256, 'python.wasm sha256 mismatch')
-  const file = { path: argv0, mode: Mode.Executable, ...program.prepared.output }
-  const links = [program.path]
-    .concat(program.aliases)
-    .map((path) => ({ path, kind: Link.Symbolic, target: file.path }))
-  return {
-    unit: {
-      name: PYTHON,
-      family: PYTHON,
-      base: false,
-      file,
-      links,
-      payloads: unitPayloads,
-      receipt: program.prepared,
-    },
-    url: catalog.assetBase + program.wasm,
-  }
-}
-
 function appendFamilyUnits(
   catalog: ProgramReleaseCatalog,
   family: CatalogFamily,
@@ -139,10 +100,10 @@ function appendFamilyUnits(
   urls: Record<string, string>,
 ) {
   if (family.name === PYTHON) {
-    const python = buildPythonUnit(catalog, family, unitPayloads)
-    units.push(python.unit)
-    urls[PYTHON] = python.url
-    return
+    assert.equal(family.programs.length, 1, 'Expected exactly one python program')
+    const stdlib = family.payloads.find((payload) => payload.name === STDLIB)
+    assert(stdlib, 'python: missing required stdlib payload')
+    assert.equal(stdlib.mountPath, ROOT_MOUNT, 'stdlib mount path')
   }
   for (const program of family.programs) {
     const wasm = requireArtifact(family, program.wasm)
@@ -150,7 +111,6 @@ function appendFamilyUnits(
     assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
     const links = program.aliases.map((alias) => ({
       path: alias,
-      kind: Link.Hard,
       target: program.path,
     }))
     units.push({
@@ -160,7 +120,10 @@ function appendFamilyUnits(
       file: { path: program.path, mode: Mode.Executable, ...program.prepared.output },
       links,
       payloads: unitPayloads,
-      receipt: program.prepared,
+      receipt: {
+        ...program.prepared,
+        copies: forkFiles(family, program).map((file) => catalog.assetBase + file.filename),
+      },
     })
     urls[program.id] = catalog.assetBase + program.wasm
   }
@@ -219,7 +182,9 @@ export async function buildImage(
     dataMode: Mode.Data,
     payloads: payloadContent,
   }
-  const image: Image = { ...content, id: sha256Hex(JSON.stringify(content)), payloads, urls }
+  // Delivery URLs can change without replacing a saved generation.
+  const id = sha256Hex(JSON.stringify(content, (key, value) => key === 'copies' ? undefined : value))
+  const image: Image = { ...content, id, payloads, urls }
   if (!btop) return image
   const homeDefault = await buildHomeDefault(catalog, btop, fetchImpl)
   return { ...image, homeDefault }

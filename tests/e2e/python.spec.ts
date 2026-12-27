@@ -16,9 +16,9 @@ test('bad archive bytes never publish Python and can be retried', async ({ page 
   const payload = () =>
     owner.evaluate(async ({ runtime: { filesystem } }) => {
       const paths = [
-        '/Lib/os.py',
-        '/Lib/json/__init__.py',
-        '/cross-build/wasm32-wasip1/pybuilddir.txt',
+        '/usr/local/lib/python3.15/os.py',
+        '/usr/local/lib/python3.15/json/__init__.py',
+        '/usr/local/lib/python3.15/lib-dynload',
       ]
       return Promise.all(paths.map(async (path) => Boolean(await filesystem.lookup(path))))
     })

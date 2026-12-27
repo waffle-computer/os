@@ -15,7 +15,7 @@ import {
   MOVED,
   PROGRAM,
   programs,
-  PYTHON_ARGV0,
+  PYTHON_PATH,
   setPayloadUrl,
 } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
@@ -28,7 +28,7 @@ async function missingPython() {
   await session.open()
   await expect(session.installProgram(PYTHON)).rejects.toThrow('length mismatch')
   const { generation } = await session.status()
-  await rooted(await disk, (root) => root.unlink(imagePath(generation) + PYTHON_ARGV0))
+  await rooted(await disk, (root) => root.unlink(imagePath(generation) + PYTHON_PATH))
   return { ...app, generation }
 }
 
@@ -40,7 +40,7 @@ test('reopen repairs a missing pending Python and waits for the library before f
   expect(boots).toHaveLength(2)
   const repaired = await session.status()
   expect(repaired.held).toEqual([generation])
-  const path = imagePath(repaired.generation) + PYTHON_ARGV0
+  const path = imagePath(repaired.generation) + PYTHON_PATH
   const before = await rooted(await disk, (root) => root.stat(path))
   expect(before.pending).toBe(true)
   await expect(session.installProgram(PYTHON)).rejects.toThrow('length mismatch')
@@ -48,10 +48,10 @@ test('reopen repairs a missing pending Python and waits for the library before f
   await session.installProgram(PYTHON)
   const ready = await session.status()
   await rooted(await disk, async (root) => {
-    expect((await readManifest(root, ready.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
+    expect((await readManifest(root, ready.generation)).payloads[PYTHON_STDLIB_KEY]).toBe(
       descriptor.sha256,
     )
-    const file = await root.stat(imagePath(ready.generation) + PYTHON_ARGV0)
+    const file = await root.stat(imagePath(ready.generation) + PYTHON_PATH)
     expect(file.ino).toBe(before.ino)
     expect(file.pending).toBeUndefined()
   })

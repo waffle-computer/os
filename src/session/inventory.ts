@@ -1,9 +1,7 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import {
-  DIRECTORIES,
   dirs,
   imagePath,
-  Link,
   Mode,
   PAYLOAD_KEY_PATTERN,
   ROOT_MOUNT,
@@ -30,7 +28,7 @@ function validPayloadsMap(payloads: unknown): payloads is Readonly<Record<string
 
 function validFile(
   file: FileRecord,
-  payloads: Readonly<Record<string, string>> | undefined,
+  payloads: Readonly<Record<string, string>>,
 ): boolean {
   if (
     file === null ||
@@ -42,14 +40,13 @@ function validFile(
     return false
   if (file.mode === Mode.Executable) return file.payload === undefined
   if (file.mode === Mode.Data) {
-    if (payloads === undefined) return file.payload === undefined
     return typeof file.payload === 'string' && Object.hasOwn(payloads, file.payload)
   }
   return false
 }
 
 const validLink = (link: Alias) =>
-  link !== null && typeof link === 'object' && Object.values(Link).includes(link.kind)
+  link !== null && typeof link === 'object' && typeof link.path === 'string' && typeof link.target === 'string'
 
 export async function readManifest(root: RootedFilesystem, id: string) {
   const path = imagePath(id) + '/' + STAMP
@@ -75,7 +72,7 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     !HASH.test(value.image) ||
     !Array.isArray(value.installed) ||
     !value.installed.every((name) => typeof name === 'string') ||
-    (value.payloads !== undefined && !validPayloadsMap(value.payloads))
+    !validPayloadsMap(value.payloads)
   )
     throw conflict(path)
   if (
@@ -97,7 +94,6 @@ function verifyPayloadMembership(
   allowedKeys: ReadonlySet<string>,
   dataFiles: readonly FileRecord[],
 ) {
-  if (record.payloads === undefined) throw conflict(imagePath(record.generation))
   const counts = new Map<string, number>()
   const totals = new Map<string, number>()
   for (const [key, sha256] of Object.entries(record.payloads)) {
@@ -169,18 +165,6 @@ async function matches(
   const { bytes } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
   return (await digest(bytes)) === file.sha256
 }
-async function aliasMatches(
-  root: RootedFilesystem,
-  base: string,
-  alias: Alias,
-  entries: Map<string, Entry>,
-) {
-  const entry = entries.get(alias.path)
-  if (alias.kind === Link.Hard)
-    return entry?.kind === Kind.File && entry.ino === entries.get(alias.target)?.ino
-  return owned(entry, Kind.Link) && decode(await root.readlink(base + alias.path)) === alias.target
-}
-
 export async function inspect(root: RootedFilesystem, record: Manifest, signal: AbortSignal) {
   const base = imagePath(record.generation)
   const entries = new Map<string, Entry>()
@@ -193,13 +177,6 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   for (const directory of dirs(record.files, record.links)) {
     expected.add(directory)
     if (!owned(entries.get(directory), Kind.Directory, Mode.Executable)) changes.add(directory)
-  }
-  // Allow clean host-created base directories (such as `/sbin` on an empty generation)
-  // without requiring them on pre-`/sbin` historical manifests.
-  for (const baseDir of DIRECTORIES) {
-    const key = '/' + baseDir
-    if (expected.has(key)) continue
-    if (owned(entries.get(key), Kind.Directory, Mode.Executable)) expected.add(key)
   }
   for (const file of record.files) {
     signal.throwIfAborted()
@@ -215,16 +192,16 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   for (const alias of record.links) {
     signal.throwIfAborted()
     expected.add(alias.path)
-    if (await aliasMatches(root, base, alias, entries)) continue
+    const entry = entries.get(alias.path)
+    if (entry?.kind === Kind.File && entry.ino === entries.get(alias.target)?.ino) continue
     changes.add(alias.path)
     // A surviving hard link can still supply the original inode. Keep the change
     // in the hold fingerprint and only use a source inside the recorded image.
-    if (alias.kind !== Link.Hard || pending.has(alias.target) || verified.has(alias.target))
+    if (pending.has(alias.target) || verified.has(alias.target))
       continue
     const file = record.files.find((file) => file.path === alias.target)
     if (!file) continue
     const source = { ...file, path: alias.path }
-    const entry = entries.get(alias.path)
     if (!(await matches(root, base, source, entry))) continue
     const files = entry?.pending ? pending : verified
     files.set(alias.target, source)

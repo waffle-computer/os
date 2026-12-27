@@ -13,26 +13,20 @@ import {
 } from '../../scripts/release-pin.ts'
 import { readPayloadArchive } from '../../src/session/archive.ts'
 import {
-  CONTROL,
   CURRENT,
   imagePath,
-  IMAGES,
-  LEGACY_DIRECTORIES,
-  LEGACY_TREES,
-  Link,
   Mode,
   PYTHON,
   PYTHON_STDLIB_KEY,
   ROOT_MOUNT,
   SKEL_MOUNT,
-  STAMP,
   type Image,
   type Unit,
 } from '../../src/session/catalog.ts'
-import { decode, encode, rooted, stat, write } from '../../src/session/disk.ts'
+import { decode, encode, rooted, stat } from '../../src/session/disk.ts'
 import { readManifest } from '../../src/session/inventory.ts'
 import { fixture } from './fixture'
-import { buildRawTarEntry, buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './fixtures/python-archive'
+import { buildRawTarEntry, buildTar, PYTHON_PATH, VALID_ENTRIES } from './fixtures/python-archive'
 
 const BLENDER = 'blender'
 const BLENDER_RESOURCES_KEY = 'blender/resources'
@@ -56,11 +50,11 @@ const BTOP_ARCHIVE = createDeterministicTarGz([
 const MUST_NOT_FETCH = 'data:,must-not-fetch'
 const signal = new AbortController().signal
 
-function syntheticProgram(id: string, extra?: { readonly argv0?: string }) {
+function syntheticProgram(id: string) {
   const bytes = encode(id + '-wasm')
   const output = { bytes: bytes.byteLength, sha256: sha256Hex(bytes) }
   const prepared = {
-    revision: 5,
+    revision: 8,
     output,
     source: output,
     profile: 'ordinary' as const,
@@ -75,7 +69,7 @@ function syntheticProgram(id: string, extra?: { readonly argv0?: string }) {
       target: 'wasm32-wasip1-threads',
       path: `/usr/bin/${id}`,
       aliases: ['/bin/' + id],
-      ...(extra?.argv0 ? { argv0: extra.argv0 } : {}),
+      copies: [] as { wasm: string }[],
       wasm,
       prepared,
     },
@@ -115,7 +109,7 @@ function catalogPayloadEntry(
 }
 
 function syntheticCatalog() {
-  const pythonExec = syntheticProgram(PYTHON, { argv0: PYTHON_ARGV0 })
+  const pythonExec = syntheticProgram(PYTHON)
   const stdlib = catalogPayloadEntry(PYTHON, 'stdlib', ROOT_MOUNT, VALID_ENTRIES)
   const blenderExec = syntheticProgram(BLENDER)
   const resources = catalogPayloadEntry(BLENDER, 'resources', BLENDER_MOUNT, BLENDER_ENTRIES)
@@ -184,7 +178,6 @@ function makeUnit(
   path: string,
   payloads: readonly string[],
   aliases: readonly string[] = [],
-  linkKind: (typeof Link)[keyof typeof Link] = Link.Hard,
 ): { readonly unit: Unit; readonly bytes: Uint8Array; readonly url: string } {
   const bytes = encode(name + '-binary-bytes')
   const sha256 = sha256Hex(bytes)
@@ -196,7 +189,7 @@ function makeUnit(
       family,
       base: false,
       file: { path, mode: Mode.Executable, bytes: bytes.byteLength, sha256 },
-      links: aliases.map((alias) => ({ path: alias, target: path, kind: linkKind })),
+      links: aliases.map((alias) => ({ path: alias, target: path })),
       payloads,
       receipt: {} as Unit['receipt'],
     },
@@ -221,10 +214,9 @@ function dualFamilyImage(options: {
   const py = makeUnit(
     PYTHON,
     PYTHON,
-    PYTHON_ARGV0,
+    PYTHON_PATH,
     [PYTHON_STDLIB_KEY],
-    ['/usr/bin/python', '/usr/bin/python3', '/bin/python3'],
-    Link.Symbolic,
+    ['/usr/bin/python3', '/bin/python3'],
   )
   const bl = makeUnit(
     BLENDER,
@@ -271,7 +263,7 @@ test('buildImage supports non-root subtree payloads, cross-family requires, and 
   const pythonUnit = image.units.find((unit) => unit.name === PYTHON)!
   const blenderUnit = image.units.find((unit) => unit.name === BLENDER)!
   const btopUnit = image.units.find((unit) => unit.name === 'btop')!
-  expect(pythonUnit.file.path).toBe(PYTHON_ARGV0)
+  expect(pythonUnit.file.path).toBe(PYTHON_PATH)
   expect(pythonUnit.payloads).toEqual([PYTHON_STDLIB_KEY])
   expect(blenderUnit.file.path).toBe('/usr/bin/blender')
   expect(blenderUnit.payloads).toEqual([BLENDER_RESOURCES_KEY, PYTHON_STDLIB_KEY])
@@ -279,13 +271,13 @@ test('buildImage supports non-root subtree payloads, cross-family requires, and 
 
   // Mirror assetBase leaves image.id unchanged; changing requires or mountPath updates image.id.
   const withoutBtop = await buildImage(catalog, [PYTHON, BLENDER])
-  const mirrored = await buildImage({ ...catalog, assetBase: 'https://mirror.example/v5/' }, [
+  const mirrored = await buildImage({ ...catalog, assetBase: 'https://mirror.example/v6/' }, [
     PYTHON,
     BLENDER,
   ])
   expect(mirrored.id).toBe(withoutBtop.id)
   expect(mirrored.payloads[BLENDER_RESOURCES_KEY]?.url).toBe(
-    'https://mirror.example/v5/blender-resources.tgz',
+    'https://mirror.example/v6/blender-resources.tgz',
   )
 
   const changedRequires = await buildImage(
@@ -512,7 +504,7 @@ test.each(crossPayloadCases)(
       expect(after.installed).toBe(1)
       await rooted(await disk, async (root) => {
         const current = await readManifest(root, after.generation)
-        expect(Object.keys(current.payloads ?? {})).toEqual(['alpha/data'])
+        expect(Object.keys(current.payloads)).toEqual(['alpha/data'])
       })
     } finally {
       await session.close()
@@ -614,7 +606,7 @@ test('concurrent hydration of two families sharing python/stdlib downloads the s
         [BLENDER_RESOURCES_KEY]: base.resources.descriptor.sha256,
       })
       const genBase = imagePath(status.generation)
-      expect(decode((await root.readFile(genBase + '/Lib/os.py')).bytes)).toBe('name = "posix"\n')
+      expect(decode((await root.readFile(genBase + '/usr/local/lib/python3.15/os.py')).bytes)).toBe('name = "posix"\n')
       expect(decode((await root.readFile(genBase + BLENDER_CONFIG_PATH)).bytes)).toBe(
         'ocio_profile_version: 2\n',
       )
@@ -637,7 +629,7 @@ test('upgrades reuse unchanged payloads independently in both directions without
     const gen1Inodes = await rooted(await disk, async (root) => {
       const base = imagePath(gen1)
       return {
-        osPy: (await root.stat(base + '/Lib/os.py')).ino,
+        osPy: (await root.stat(base + '/usr/local/lib/python3.15/os.py')).ino,
         ocio: (await root.stat(base + BLENDER_CONFIG_PATH)).ino,
       }
     })
@@ -672,7 +664,7 @@ test('upgrades reuse unchanged payloads independently in both directions without
         'v2 = True\n',
       )
       return {
-        osPy: (await root.stat(base + '/Lib/os.py')).ino,
+        osPy: (await root.stat(base + '/usr/local/lib/python3.15/os.py')).ino,
         ocio: (await root.stat(base + BLENDER_CONFIG_PATH)).ino,
       }
     })
@@ -682,7 +674,7 @@ test('upgrades reuse unchanged payloads independently in both directions without
     // Upgrade B: update python/stdlib only -> blender/resources and both .wasm binaries are reused.
     const v3 = dualFamilyImage({
       id: '8',
-      stdlibEntries: VALID_ENTRIES.concat([['Lib/v3.py', 'v3 = True\n']]),
+      stdlibEntries: VALID_ENTRIES.concat([['usr/local/lib/python3.15/v3.py', 'v3 = True\n']]),
       blenderEntries: BLENDER_ENTRIES.concat([['scripts/new.py', 'v2 = True\n']]),
       blenderResourcesUrl: MUST_NOT_FETCH,
       pythonUrl: MUST_NOT_FETCH,
@@ -690,7 +682,7 @@ test('upgrades reuse unchanged payloads independently in both directions without
     })
     platform.image = v3.image
     await session.open()
-    expect(lazyCalls[2]!.spec.prefixes).toEqual(['/run/waffle-demos/', '/Lib/', `/${CURRENT}/Lib/`])
+    expect(lazyCalls[2]!.spec.prefixes).toEqual(['/run/waffle-demos/', '/usr/local/lib/python3.15/', `/${CURRENT}/usr/local/lib/python3.15/`])
     const afterBootV3 = await session.status()
     expect(afterBootV3).toMatchObject({ installed: 0, pending: 2, failed: 0 })
     await rooted(await disk, async (root) => {
@@ -706,7 +698,7 @@ test('upgrades reuse unchanged payloads independently in both directions without
     await rooted(await disk, async (root) => {
       const base = imagePath(gen3)
       expect((await root.stat(base + BLENDER_CONFIG_PATH)).ino).toBe(gen2Inodes.ocio)
-      expect(decode((await root.readFile(base + '/Lib/v3.py')).bytes)).toBe('v3 = True\n')
+      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/v3.py')).bytes)).toBe('v3 = True\n')
     })
   } finally {
     await session.close()
@@ -731,8 +723,8 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
     const registration = lazyCalls[0]!
     expect(registration.spec.prefixes).toEqual([
       '/run/waffle-demos/',
-      '/Lib/',
-      `/${CURRENT}/Lib/`,
+      '/usr/local/lib/python3.15/',
+      `/${CURRENT}/usr/local/lib/python3.15/`,
       `${BLENDER_MOUNT}/`,
       `/${CURRENT}${BLENDER_MOUNT}/`,
     ])
@@ -749,8 +741,8 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
         prefixes: [
           `${BLENDER_MOUNT}/`,
           `/${CURRENT}${BLENDER_MOUNT}/`,
-          '/Lib/',
-          `/${CURRENT}/Lib/`,
+          '/usr/local/lib/python3.15/',
+          `/${CURRENT}/usr/local/lib/python3.15/`,
         ],
       },
     ])
@@ -759,78 +751,12 @@ test('lazy-path access under a non-root subtree hydrates the owning unit and its
       expect(decode((await root.readFile(base + BLENDER_CONFIG_PATH)).bytes)).toBe(
         'ocio_profile_version: 2\n',
       )
-      expect(decode((await root.readFile(base + '/Lib/os.py')).bytes)).toBe('name = "posix"\n')
+      expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/os.py')).bytes)).toBe('name = "posix"\n')
     })
     await session.close()
 
     await session.open()
     expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
-  } finally {
-    await session.close()
-  }
-})
-
-test('pre-v5 manifests without payloads (including untagged Mode.Data files) upgrade cleanly and can be retired', async () => {
-  const { image } = dualFamilyImage({ id: 'a' })
-  const { session, disk } = fixture(image)
-  const oldGen = '22222222-2222-4222-8222-222222222222'
-  const legacyBytes = encode('legacy-python-wasm')
-  const legacyData = encode('name = "posix"\n')
-  const legacyManifest = {
-    generation: oldGen,
-    image: 'f'.repeat(64),
-    installed: [PYTHON],
-    files: [
-      {
-        path: PYTHON_ARGV0,
-        mode: Mode.Executable,
-        bytes: legacyBytes.byteLength,
-        sha256: sha256Hex(legacyBytes),
-      },
-      {
-        path: '/Lib/os.py',
-        mode: Mode.Data,
-        bytes: legacyData.byteLength,
-        sha256: sha256Hex(legacyData),
-      },
-    ],
-    links: [{ path: '/usr/bin/python', target: PYTHON_ARGV0, kind: Link.Symbolic }],
-    archive: sha256Hex(legacyData),
-  }
-  await rooted(await disk, async (root) => {
-    await root.mkdir(CONTROL, { mode: Mode.Executable })
-    await root.mkdir(IMAGES, { mode: Mode.Executable })
-    const base = imagePath(oldGen)
-    await root.mkdir(base, { mode: Mode.Executable })
-    for (const dir of LEGACY_DIRECTORIES.concat('cross-build/wasm32-wasip1')) {
-      await root.mkdir(`${base}/${dir}`, { mode: Mode.Executable })
-    }
-    await write(root, `${base}${PYTHON_ARGV0}`, legacyBytes, Mode.Executable, signal)
-    // Edit /Lib/os.py so the pre-v5 generation is held and exercises retire() on a pre-v5 manifest.
-    await write(root, `${base}/Lib/os.py`, encode('edited-legacy'), Mode.Data, signal)
-    await root.symlink(PYTHON_ARGV0, `${base}/usr/bin/python`)
-    await write(root, `${base}/${STAMP}`, encode(JSON.stringify(legacyManifest)), Mode.Data, signal)
-    await root.symlink(`images/${oldGen}`, CURRENT)
-    for (const tree of LEGACY_TREES) await root.symlink(`/${CURRENT}/${tree}`, tree)
-    await root.sync()
-  })
-
-  try {
-    await session.open()
-    const status = await session.status()
-    expect(status.generation).not.toBe(oldGen)
-    expect(status.held).toEqual([oldGen])
-    await rooted(await disk, async (root) => {
-      const upgraded = await readManifest(root, status.generation)
-      expect(upgraded.payloads).toEqual({})
-    })
-    const cleaned = await session.cleanImages(async (paths) => {
-      expect(paths).toContain(`/${imagePath(oldGen)}/Lib/os.py`)
-      return true
-    })
-    expect(cleaned).toBe(true)
-    expect((await session.status()).held).toEqual([])
-    expect(await rooted(await disk, (root) => stat(root, imagePath(oldGen)))).toBeUndefined()
   } finally {
     await session.close()
   }
@@ -1018,7 +944,7 @@ test('tampering one file of an unchanged payload forces redownload of that paylo
   try {
     const osPyIno = await rooted(await disk, async (root) => {
       const base = imagePath(gen1)
-      const ino = (await root.stat(`${base}/Lib/os.py`)).ino
+      const ino = (await root.stat(`${base}/usr/local/lib/python3.15/os.py`)).ino
       await root.unlink(`${base}${BLENDER_CONFIG_PATH}`)
       await root.sync()
       return ino
@@ -1044,7 +970,7 @@ test('tampering one file of an unchanged payload forces redownload of that paylo
     const gen2 = (await session.status()).generation
     await rooted(await disk, async (root) => {
       const base = imagePath(gen2)
-      expect((await root.stat(`${base}/Lib/os.py`)).ino).toBe(osPyIno)
+      expect((await root.stat(`${base}/usr/local/lib/python3.15/os.py`)).ino).toBe(osPyIno)
       expect(decode((await root.readFile(`${base}${BLENDER_CONFIG_PATH}`)).bytes)).toBe(
         'ocio_profile_version: 2\n',
       )

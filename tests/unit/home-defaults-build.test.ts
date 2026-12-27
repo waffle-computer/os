@@ -28,7 +28,7 @@ const TARBALL = 'btop-home-defaults.tgz'
 function executable(id: string) {
   const output = { bytes: id.length, sha256: sha256Hex(id) }
   const prepared = {
-    revision: 5,
+    revision: 8,
     output,
     source: output,
     profile: 'ordinary' as const,
@@ -42,6 +42,7 @@ function executable(id: string) {
     target: 'wasm32-wasip1-threads',
     aliases: ['/bin/' + id],
     wasm,
+    copies: [],
     prepared,
   }
   const artifact = { filename: wasm, mediaType: 'application/wasm', ...output }
@@ -70,7 +71,7 @@ const python = executable('python')
 const stdlib = archive('stdlib', 'python-stdlib.tgz', '/', Buffer.from('stdlib'))
 const PYTHON: CatalogFamily = {
   name: 'python',
-  programs: [{ ...python.program, argv0: '/cross-build/python.wasm' }],
+  programs: [python.program],
   artifacts: [python.artifact, stdlib.artifact],
   payloads: [stdlib.payload],
   requires: [],

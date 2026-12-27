@@ -9,6 +9,8 @@ import {
   fetchVerifiedBytes,
   fetchVerifiedCatalog,
   GZIP_MEDIA_TYPE,
+  forkFiles,
+  WASM_MEDIA_TYPE,
   HOST_INTERFACE,
   RELEASE_BASE,
   RELEASE_TAG,
@@ -140,7 +142,14 @@ for (const unit of image.units) {
     typeof url === 'string' && url.startsWith(RELEASE_BASE) && url.endsWith('.wasm'),
     `Invalid unit URL: ${url}`,
   )
-  probes.push(verifyLiveHead(url, unit.file.bytes, 'application/wasm'))
+  probes.push(verifyLiveHead(url, unit.file.bytes, WASM_MEDIA_TYPE))
+}
+for (const family of families) {
+  for (const program of family.programs) {
+    for (const file of forkFiles(family, program)) {
+      probes.push(verifyLiveHead(RELEASE_BASE + file.filename, file.bytes, WASM_MEDIA_TYPE))
+    }
+  }
 }
 await Promise.all(probes)
 

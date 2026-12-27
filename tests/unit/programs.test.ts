@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { BootFamily, imagePath, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
+import { BootFamily, imagePath, Mode, type Image, type Unit } from '../../src/session/catalog'
 import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
 import { DEMO_BIN_DIR } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
@@ -23,7 +23,7 @@ async function syntheticUnit(
     family,
     base: family === 'grep',
     file: { path, mode: Mode.Executable, bytes: bytes.length, sha256 },
-    links: aliases.map((alias) => ({ path: alias, target: path, kind: Link.Hard })),
+    links: aliases.map((alias) => ({ path: alias, target: path })),
     payloads: [],
     receipt: {
       version: 1,

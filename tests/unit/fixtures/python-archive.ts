@@ -8,7 +8,7 @@ import {
 } from '../../../src/session/catalog.ts'
 
 const BLOCK = 512
-export const PYTHON_ARGV0 = '/cross-build/wasm32-wasip1/python.wasm'
+export const PYTHON_PATH = '/usr/bin/python'
 
 function encodeHeader(name: string, size: number, type = '0', linkname = ''): Uint8Array {
   const header = new Uint8Array(BLOCK)
@@ -119,11 +119,10 @@ export function buildRawTarEntry(
 }
 
 export const VALID_ENTRIES: readonly (readonly [string, string])[] = [
-  ['Lib/os.py', 'name = "posix"\n'],
-  ['cross-build/wasm32-wasip1/pybuilddir.txt', 'build/lib.wasi-wasm32-3.15\n'],
+  ['usr/local/lib/python3.15/os.py', 'name = "posix"\n'],
   [
-    'cross-build/wasm32-wasip1/build/lib.wasi-wasm32-3.15/_sysconfigdata__wasi.py',
+    'usr/local/lib/python3.15/lib-dynload/_sysconfigdata__wasi.py',
     'build_time_vars = {}\n',
   ],
-  ['cross-build/wasm32-wasip1/build/lib.wasi-wasm32-3.15/_sysconfig_vars__wasi.json', '{}\n'],
+  ['usr/local/lib/python3.15/lib-dynload/_sysconfig_vars__wasi.json', '{}\n'],
 ]

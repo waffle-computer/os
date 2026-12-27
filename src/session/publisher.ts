@@ -3,8 +3,7 @@ import {
   BOOT_CRITICAL_FAMILIES,
   CURRENT,
   imagePath,
-  Link,
-  materializeDirs,
+  dirs,
   Mode,
   ROOT_MOUNT,
   STAMP,
@@ -39,7 +38,6 @@ type Plan = {
 
 export function reusablePayloads(previous: Manifest, image: Image, scan: Scan): HydratedPayload[] {
   const previousPayloads = previous.payloads
-  if (!previousPayloads) return []
   const allowedKeys = new Set(image.units.flatMap((unit) => unit.payloads))
   const reused: HydratedPayload[] = []
   for (const [key, descriptor] of Object.entries(image.payloads)) {
@@ -170,7 +168,7 @@ async function materialize(
   const { record, members, hydratedKeys } = resolved
   const draft = draftPath(record.generation)
   const unitByFilePath = new Map(image.units.map((unit) => [unit.file.path, unit]))
-  for (const path of materializeDirs(record.files, record.links)) {
+  for (const path of dirs(record.files, record.links)) {
     signal.throwIfAborted()
     await root.mkdir(draft + path, { mode: Mode.Executable })
   }
@@ -200,8 +198,7 @@ async function materialize(
   }
   for (const alias of record.links) {
     signal.throwIfAborted()
-    if (alias.kind === Link.Hard) await root.link(draft + alias.target, draft + alias.path)
-    else await root.symlink(alias.target, draft + alias.path)
+    await root.link(draft + alias.target, draft + alias.path)
   }
   await write(root, draft + '/' + STAMP, encode(JSON.stringify(record)), Mode.Data, signal)
   await root.chmod(draft, Mode.Executable)

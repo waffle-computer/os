@@ -3,6 +3,7 @@ import {
   mountMemberPath,
   PAYLOAD_NAME_PATTERN,
   payloadKey,
+  PYTHON_LIBRARY,
   PYTHON_STDLIB_KEY,
   validImageMountPath,
   type PayloadDescriptor,
@@ -10,13 +11,8 @@ import {
 import { digest } from './disk'
 import { withPageTurns } from './page-turn'
 
-const BUILD_DIRECTORY = 'build/lib.wasi-wasm32-3.15'
-const BUILD_PREFIX = 'cross-build/wasm32-wasip1'
-const MARKER = `${BUILD_PREFIX}/pybuilddir.txt`
-const GENERATED = `${BUILD_PREFIX}/${BUILD_DIRECTORY}/`
-const MOUNTED_OS_PY = '/Lib/os.py'
-const MOUNTED_MARKER = `/${MARKER}`
-const MOUNTED_GENERATED = `/${GENERATED}`
+const MOUNTED_OS_PY = PYTHON_LIBRARY + 'os.py'
+const MOUNTED_GENERATED = PYTHON_LIBRARY + 'lib-dynload/'
 const SHA256_PATTERN = /^[a-f0-9]{64}$/
 const BLOCK = 512
 const END_BLOCKS = 2
@@ -142,10 +138,7 @@ function checkNoFileDirectoryCollision(files: ReadonlyMap<string, Uint8Array>) {
 }
 
 function checkPythonInventory(files: ReadonlyMap<string, Uint8Array>) {
-  const marker = files.get(MOUNTED_MARKER)
-  if (!files.has(MOUNTED_OS_PY) || !marker || decoder.decode(marker).trim() !== BUILD_DIRECTORY) {
-    throw new Error('Missing Python os.py or invalid pybuilddir.txt')
-  }
+  if (!files.has(MOUNTED_OS_PY)) throw new Error('Missing Python os.py')
   const generated = Array.from(files.keys())
     .filter((path) => path.startsWith(MOUNTED_GENERATED))
     .map((path) => path.slice(MOUNTED_GENERATED.length))
@@ -229,11 +222,8 @@ class PayloadTar {
   }
 
   private file(rawPath: string, size: number) {
-    if (this.descriptor.key === PYTHON_STDLIB_KEY) {
-      const allowed =
-        rawPath.startsWith('Lib/') || rawPath === MARKER || rawPath.startsWith(GENERATED)
-      if (!allowed) throw new Error('Unexpected payload tar path: ' + rawPath)
-    }
+    if (this.descriptor.key === PYTHON_STDLIB_KEY && !('/' + rawPath).startsWith(PYTHON_LIBRARY))
+      throw new Error('Unexpected payload tar path: ' + rawPath)
     if (/\.wasm$/i.test(rawPath) || /-symbols\.[^/]*$/.test(rawPath)) {
       throw new Error('Unexpected payload tar path: ' + rawPath)
     }

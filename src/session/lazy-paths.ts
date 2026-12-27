@@ -7,6 +7,7 @@ import {
 import {
   CURRENT,
   PYTHON_STDLIB_KEY,
+  PYTHON_LIBRARY,
   ROOT_MOUNT,
   type Image,
   type Manifest,
@@ -20,14 +21,13 @@ import { DEMO_BIN_DIR } from './etc'
 import type { Provisioner } from './provision'
 import { DIRECTORY } from './storage'
 
-const LIB_PREFIX = '/Lib/'
-const CURRENT_LIB_PREFIX = `/${CURRENT}${LIB_PREFIX}`
+const CURRENT_LIB_PREFIX = `/${CURRENT}${PYTHON_LIBRARY}`
 const DEMO_PREFIX = `${DEMO_BIN_DIR}/`
 const DEMO_DIR_CHAIN = ['/run', DEMO_BIN_DIR] as const
 
 export function payloadLazyPrefixes(descriptor: PayloadDescriptor): readonly string[] {
   if (descriptor.mountPath === ROOT_MOUNT) {
-    if (descriptor.key === PYTHON_STDLIB_KEY) return [LIB_PREFIX, CURRENT_LIB_PREFIX]
+    if (descriptor.key === PYTHON_STDLIB_KEY) return [PYTHON_LIBRARY, CURRENT_LIB_PREFIX]
     return []
   }
   const prefix = descriptor.mountPath + '/'
@@ -54,7 +54,7 @@ function unhydratedRequiredKeys(image: Image, record: Manifest): readonly string
   return Object.values(image.payloads)
     .filter(
       (descriptor) =>
-        required.has(descriptor.key) && record.payloads?.[descriptor.key] !== descriptor.sha256,
+        required.has(descriptor.key) && record.payloads[descriptor.key] !== descriptor.sha256,
     )
     .map((descriptor) => descriptor.key)
 }

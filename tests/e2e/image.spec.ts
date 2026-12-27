@@ -77,7 +77,6 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
     '/usr/bin/python',
     '/usr/bin/python3',
     '/bin/python3',
-    '/cross-build/wasm32-wasip1/python.wasm',
   ]) {
     const out = await runShellCapture(
       next,
@@ -108,7 +107,7 @@ test('logical cwd follows public directories and survives switches', async ({ pa
   await expect.poll(() => screen(page)).toMatch(/pwd\n\/usr\/bin\n\/usr\/bin \$$/)
   await submit(page, 'env')
   await expect.poll(() => screen(page)).toMatch(/PWD=\/usr\/bin[\s\S]*\n\/usr\/bin \$$/)
-  for (const path of ['/bin', '/sbin', '/Lib', '/cross-build']) await cd(path, path)
+  for (const path of ['/bin', '/sbin', '/usr/local/lib/python3.15']) await cd(path, path)
   await cd('/usr/bin/..', '/usr')
   await cd('..', '/')
   await owner.evaluate(async (s) => {

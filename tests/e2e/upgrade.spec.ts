@@ -141,69 +141,6 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   ).toEqual(['changed-mid-review', 'home', false])
 })
 
-test('clean pre-/sbin workspace upgrades on reboot without falsely holding old generation', async ({
-  page,
-}) => {
-  test.setTimeout(180_000)
-  await open(page)
-  const owner = await current(page)
-  await owner.evaluate((s) => s.installProgram('python'))
-  await expectSettledImage(owner)
-  const oldGen = await owner.evaluate(async (s) => {
-    const state = await s.status()
-    const fs = s.runtime.filesystem
-    const root = await fs.root('/', { symlinks: 'reject' })
-    // Simulate a clean pre-/sbin generation: remove /sbin symlink and remove /sbin dir & init from old manifest.
-    const genDir = `.waffle/images/${state.generation}`
-    const manifestBytes = (await root.readFile(`${genDir}/manifest.json`)).bytes
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
-      generation: string
-      image: string
-      installed: string[]
-      files: { path: string }[]
-      links: { path: string; target: string }[]
-      payloads: Record<string, string>
-    }
-    const legacyManifest = {
-      ...manifest,
-      image: '2'.repeat(64),
-      installed: manifest.installed.filter((name) => name !== 'init'),
-      files: manifest.files.filter((file) => !file.path.startsWith('/sbin/')),
-      links: manifest.links.filter(
-        (link) => !link.path.startsWith('/sbin/') && !link.target.startsWith('/sbin/'),
-      ),
-    }
-    for (const rel of [
-      `${genDir}/usr/bin/reboot`,
-      `${genDir}/usr/bin/poweroff`,
-      `${genDir}/usr/bin/halt`,
-      `${genDir}/usr/bin/sync`,
-      `${genDir}/sbin/reboot`,
-      `${genDir}/sbin/poweroff`,
-      `${genDir}/sbin/halt`,
-      `${genDir}/sbin/init`,
-    ]) {
-      await root.unlink(rel).catch(() => {})
-    }
-    await root.rmdir(`${genDir}/sbin`)
-    const file = await root.open(`${genDir}/manifest.json`, { access: 'write', truncate: true })
-    await file.write(new TextEncoder().encode(JSON.stringify(legacyManifest)))
-    await file.close()
-    await root.unlink('sbin')
-    await root.sync()
-    await root.close()
-    return state.generation
-  })
-
-  await page.reload()
-  await ready(page)
-  const fresh = await current(page)
-  const after = await fresh.evaluate((s) => s.status())
-  expect(after.generation).not.toBe(oldGen)
-  expect(after.held).toEqual([])
-  await command(page, 'echo MIGRATED_OK', 'MIGRATED_OK')
-})
-
 test('a workspace with an old default /etc/init.toml gets the new one after a reload', async ({
   page,
 }) => {

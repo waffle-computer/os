@@ -1,6 +1,7 @@
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
 export const PYTHON = 'python'
+export const PYTHON_LIBRARY = '/usr/local/lib/python3.15/'
 export const PYTHON_STDLIB_KEY = 'python/stdlib'
 export const ROOT_MOUNT = '/'
 export const SKEL_MOUNT = '/etc/skel'
@@ -21,10 +22,7 @@ export const BOOT_CRITICAL_FAMILIES: readonly string[] = [
   BootFamily.Bash,
 ]
 export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permissions: 0o7777 } as const
-export const Link = { Hard: 'hard', Symbolic: 'symbolic' } as const
-export const LEGACY_TREES: readonly string[] = ['usr', 'bin', 'Lib', 'cross-build']
-export const TREES: readonly string[] = ['usr', 'bin', SBIN, 'Lib', 'cross-build']
-export const LEGACY_DIRECTORIES: readonly string[] = LEGACY_TREES.concat('usr/bin')
+export const TREES: readonly string[] = ['usr', 'bin', SBIN]
 export const DIRECTORIES: readonly string[] = TREES.concat('usr/bin')
 export const CONTROL = '.waffle'
 export const IMAGES = CONTROL + '/images'
@@ -42,7 +40,6 @@ export interface FileRecord {
 export interface Alias {
   path: string
   target: string
-  kind: (typeof Link)[keyof typeof Link]
 }
 export interface Unit {
   name: string
@@ -84,8 +81,7 @@ export interface Manifest {
   installed: string[]
   files: FileRecord[]
   links: Alias[]
-  /** Present on all v5+ generations; omitted only on pre-v5 manifests read for upgrade or retirement. */
-  payloads?: Readonly<Record<string, string>>
+  payloads: Readonly<Record<string, string>>
 }
 
 export function payloadKey(family: string, name: string): string {
@@ -104,7 +100,7 @@ export function isCanonicalMountPath(mountPath: string): boolean {
 export function validImageMountPath(mountPath: string): boolean {
   if (mountPath === ROOT_MOUNT) return true
   if (!isCanonicalMountPath(mountPath)) return false
-  return /^\/(usr|bin|sbin|Lib|cross-build)(?:\/|$)/.test(mountPath)
+  return /^\/(usr|bin|sbin)(?:\/|$)/.test(mountPath)
 }
 
 export function mountMemberPath(mountPath: string, memberPath: string): string {
@@ -115,12 +111,11 @@ export function member(unit: Unit, path: string) {
   return unit.file.path === path || unit.links.some((link) => link.path === path)
 }
 
-function collectDirs(
-  base: readonly string[],
+export function dirs(
   files: readonly FileRecord[],
   links: readonly Alias[],
 ): string[] {
-  const set = new Set(base.map((path) => '/' + path))
+  const set = new Set(DIRECTORIES.map((path) => '/' + path))
   const addParents = (path: string) => {
     let parent = path.slice(0, path.lastIndexOf('/'))
     while (parent && !set.has(parent)) {
@@ -135,26 +130,9 @@ function collectDirs(
   return paths
 }
 
-/**
- * Derive required directories for inspecting a manifest.
- * Pre-`/sbin` generations only contained `LEGACY_DIRECTORIES`, so `/sbin` is required
- * only when the manifest itself contains files or links under `/sbin/`.
- */
-export function dirs(files: readonly FileRecord[], links: readonly Alias[] = []): string[] {
-  return collectDirs(LEGACY_DIRECTORIES, files, links)
-}
-
-/** All directories materialized for a newly published generation (includes `/sbin`). */
-export function materializeDirs(
-  files: readonly FileRecord[],
-  links: readonly Alias[] = [],
-): string[] {
-  return collectDirs(DIRECTORIES, files, links)
-}
-
 export const isSafeImagePath = (path: string) =>
   typeof path === 'string' &&
-  /^\/(usr|bin|sbin|Lib|cross-build)\//.test(path) &&
+  /^\/(usr|bin|sbin)\//.test(path) &&
   path
     .slice(1)
     .split('/')
@@ -169,7 +147,7 @@ export function validImagePaths(files: readonly FileRecord[], links: readonly Al
     .map((file) => file.path)
     .concat(
       links.map((link) => link.path),
-      materializeDirs(files, links),
+      dirs(files, links),
     )
   return new Set(paths).size === paths.length
 }

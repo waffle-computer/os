@@ -14,9 +14,7 @@ import {
   CURRENT,
   imagePath,
   IMAGES,
-  LEGACY_DIRECTORIES,
-  LEGACY_TREES,
-  Link,
+  DIRECTORIES,
   Mode,
   SBIN,
   STAMP,
@@ -75,7 +73,7 @@ async function withinCap<T>(task: Promise<T>): Promise<T> {
 
 async function seedCommittedWorkspace(
   disk: Harness['disk'],
-  options: { readonly includeSbin?: boolean; readonly sbinEntry?: 'file' | 'wrong-link' } = {},
+  sbinEntry?: 'file' | 'wrong-link' | 'missing',
 ) {
   const signal = new AbortController().signal
   const binary = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x03)
@@ -85,18 +83,16 @@ async function seedCommittedWorkspace(
     image: 'c'.repeat(64),
     installed: ['true'],
     files: [{ path: '/usr/bin/true', mode: Mode.Executable, bytes: binary.length, sha256 }],
-    links: [{ path: '/bin/true', target: '/usr/bin/true', kind: Link.Hard }],
+    links: [{ path: '/bin/true', target: '/usr/bin/true' }],
+    payloads: {},
   }
-  const trees = options.includeSbin === false ? LEGACY_TREES : TREES
+  const trees = sbinEntry ? TREES.filter((tree) => tree !== SBIN) : TREES
   await rooted(await disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
     await root.mkdir(IMAGES, { mode: Mode.Executable })
     await root.mkdir(imagePath(GEN_ID), { mode: Mode.Executable })
-    for (const dir of LEGACY_DIRECTORIES) {
+    for (const dir of DIRECTORIES) {
       await root.mkdir(`${imagePath(GEN_ID)}/${dir}`, { mode: Mode.Executable })
-    }
-    if (options.includeSbin !== false) {
-      await root.mkdir(`${imagePath(GEN_ID)}/${SBIN}`, { mode: Mode.Executable })
     }
     await write(root, `${imagePath(GEN_ID)}/usr/bin/true`, binary, Mode.Executable, signal)
     await root.link(`${imagePath(GEN_ID)}/usr/bin/true`, `${imagePath(GEN_ID)}/bin/true`)
@@ -109,8 +105,8 @@ async function seedCommittedWorkspace(
     )
     await root.symlink(`images/${GEN_ID}`, CURRENT)
     for (const tree of trees) await root.symlink(`/${CURRENT}/${tree}`, tree)
-    if (options.sbinEntry === 'file') await write(root, SBIN, encode('rogue'), Mode.Data, signal)
-    if (options.sbinEntry === 'wrong-link') await root.symlink('/tmp', SBIN)
+    if (sbinEntry === 'file') await write(root, SBIN, encode('rogue'), Mode.Data, signal)
+    if (sbinEntry === 'wrong-link') await root.symlink('/tmp', SBIN)
     await root.sync()
   })
 }
@@ -328,25 +324,14 @@ test('PresenceRole.Ended after lead() returns while replaceOfflineHome is runnin
   await harness.session.close()
 })
 
-test('pre-/sbin workspace resets /home/user without creating or mutating /sbin', async () => {
-  const harness = fixture()
-  await seedCommittedWorkspace(harness.disk, { includeSbin: false })
-  await seedHomeFiles(harness.disk, { 'legacy.txt': 'old' })
-
-  const outcome = await withinCap(harness.session.resetOfflineHome())
-  await expectResetDone(outcome, harness)
-  await rooted(await harness.disk, async (root) => {
-    expect(await stat(root, SBIN)).toBeUndefined()
-  })
-})
-
 for (const [label, sbinEntry] of [
+  ['missing entry', 'missing'],
   ['regular file', 'file'],
   ['wrong-target symlink', 'wrong-link'],
 ] as const) {
-  test(`pre-/sbin workspace rejects a rogue ${label} at /sbin`, async () => {
+  test(`committed workspace rejects a ${label} at /sbin`, async () => {
     const harness = fixture()
-    await seedCommittedWorkspace(harness.disk, { includeSbin: false, sbinEntry })
+    await seedCommittedWorkspace(harness.disk, sbinEntry)
     await seedHomeFiles(harness.disk, { 'keep.txt': 'untouched' })
 
     const outcome = await withinCap(harness.session.resetOfflineHome())
