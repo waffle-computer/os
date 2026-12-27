@@ -83,6 +83,16 @@ function optionalBinaryPath(envName: string): string | undefined {
   return value
 }
 
+function openGlBinaries() {
+  const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
+  const gears = optionalBinaryPath(ENV_WINK_GEARS)
+  test.skip(
+    !studio || !gears,
+    `Set ${ENV_SDL3_STUDIO} and ${ENV_WINK_GEARS} to run the real OpenGL/SDL3 browser gate`,
+  )
+  return { studio: studio!, gears: gears!, scene: optionalBinaryPath(ENV_WINK_GL33_SCENE) }
+}
+
 function trackRequests(page: Page, match: (url: string) => boolean): string[] {
   const hits: string[] = []
   page.on('request', (request) => {
@@ -725,6 +735,7 @@ async function runRetinaOpenGlGate(page: Page, binaries: GraphicsBinaries): Prom
 }
 
 test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
+  test.describe.configure({ timeout: 360_000 })
   test.skip(
     ({ browserName }) => browserName !== 'chromium',
     'WebGPU worker adapter gate is Chromium-only',
@@ -734,23 +745,16 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
     playwright,
     baseURL,
   }) => {
-    const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
-    const gears = optionalBinaryPath(ENV_WINK_GEARS)
-    test.skip(
-      !studio || !gears,
-      `Set ${ENV_SDL3_STUDIO} and ${ENV_WINK_GEARS} to run the real OpenGL/SDL3 browser gate`,
-    )
-    const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
+    const binaries = openGlBinaries()
     const weston = optionalBinaryPath(ENV_WESTON_SHM)
 
-    test.setTimeout(360_000)
     await withPersistentContext(
       playwright.chromium,
       { baseURL, viewport: STUDIO_VIEWPORT, args: SOFTWARE_WEBGPU_ARGS },
       async (context) => {
         const page = await context.newPage()
         await openDesktop(page)
-        await runRealOpenGlMultiWindowGate(page, { studio: studio!, gears: gears!, scene, weston })
+        await runRealOpenGlMultiWindowGate(page, { ...binaries, weston })
       },
     )
   })
@@ -759,15 +763,8 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
     playwright,
     baseURL,
   }) => {
-    const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
-    const gears = optionalBinaryPath(ENV_WINK_GEARS)
-    test.skip(
-      !studio || !gears,
-      `Set ${ENV_SDL3_STUDIO} and ${ENV_WINK_GEARS} to run the real OpenGL/SDL3 browser gate`,
-    )
-    const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
+    const binaries = openGlBinaries()
 
-    test.setTimeout(360_000)
     await withPersistentContext(
       playwright.chromium,
       {
@@ -779,7 +776,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
       async (context) => {
         const page = await context.newPage()
         await openDesktop(page)
-        await runRetinaOpenGlGate(page, { studio, gears, scene })
+        await runRetinaOpenGlGate(page, binaries)
       },
     )
   })
