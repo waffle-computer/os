@@ -137,7 +137,11 @@ test('only approved text enters the page and stays outside image identity and do
   const payloadContent = Object.fromEntries(
     Object.entries(payloads).map(([key, { url: _url, ...descriptor }]) => [key, descriptor]),
   )
-  const layout = { ...rest, payloads: payloadContent }
+  const units = rest.units.map(({ receipt: { copies, ...receipt }, ...unit }) => {
+    expect(copies).toEqual([])
+    return { ...unit, receipt }
+  })
+  const layout = { ...rest, units, payloads: payloadContent }
   expect(requests).toEqual([RELEASE_BASE + TARBALL])
   expect(homeDefault).toEqual({ path: PATH, text: TEXT })
   expect(id).toBe(sha256Hex(JSON.stringify(layout)))
