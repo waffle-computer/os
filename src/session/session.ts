@@ -19,7 +19,7 @@ import {
 } from '@waffle-os/runtime/workspaces'
 import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
-import { checkpoint } from './disk'
+import { Saves } from './saves'
 import { bootImage } from './boot'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
@@ -58,7 +58,6 @@ import {
   ERASING_MESSAGE,
   lateReload,
   offlineSupersededFailure,
-  OWNERSHIP_LOST_MESSAGE,
   RELOADING_MESSAGE,
   replaceHomeFailureState,
   RESET_CLOSED,
@@ -150,7 +149,7 @@ export class Session {
   private transition?: Promise<void>
   private closing?: Promise<void>
   private updating?: Update
-  private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
+  private readonly saves = new Saves()
   private snapshot: State = UNOPENED
   private ownerTeardown = false
   private readonly announcer = new Announcer((state) => this.onChange?.(state))
@@ -1149,9 +1148,9 @@ export class Session {
   }
 
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
-    const download =
-      cause instanceof RuntimeFileError && this.observeLoad?.file?.(cause, attempt.signal)
-    const load = cause instanceof FailedLoad ? cause : download || undefined
+    let load: FailedLoad | undefined
+    if (cause instanceof FailedLoad) load = cause
+    if (cause instanceof RuntimeFileError) load = this.observeLoad?.file?.(cause, attempt.signal)
     const error = load ? load.error : cause
     this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
@@ -1319,27 +1318,11 @@ export class Session {
 
   private save(): Promise<CheckpointResult> {
     const runtime = this.runtime
-    if (!runtime) return Promise.resolve({ ok: false, error: 'Session unavailable.' })
-    this.saving = this.saving.then(async (): Promise<CheckpointResult> => {
-      if (runtime.filesystem.ownershipLost) {
-        return { ok: false, error: OWNERSHIP_LOST_MESSAGE }
-      }
-      const isLive = () =>
-        this.runtime === runtime && this.state.phase === Phase.Ready && !this.closing
-      try {
-        await checkpoint(runtime.filesystem)
-        if (isLive()) this.update({ saveError: undefined })
-        return { ok: true }
-      } catch (error) {
-        const saveError = `Could not save. ${describe(error)}`
-        if (isLive()) {
-          this.update({ saveError })
-          notifySafely(() => this.onSaveError?.(saveError))
-        }
-        return { ok: false, error: saveError }
-      }
+    return this.saves.save(runtime, (saveError) => {
+      if (this.runtime !== runtime || this.state.phase !== Phase.Ready || this.closing) return
+      this.update({ saveError })
+      if (saveError) notifySafely(() => this.onSaveError?.(saveError))
     })
-    return this.saving
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
@@ -1421,7 +1404,7 @@ export class Session {
     await this.drainAllTerminals()
     await provision
     await this.services.waitSlot()
-    await this.saving
+    await this.saves.drain()
     const failures = (strict ? [hook, stop] : [hook])
       .filter((step) => step.status === 'rejected')
       .map((step): unknown => step.reason)

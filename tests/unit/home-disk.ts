@@ -10,7 +10,7 @@ import { Mode } from '../../src/session/catalog'
 import { encode, rooted } from '../../src/session/disk'
 
 export const mounts = ['dev', 'proc', 'run']
-export const initialEntries = mounts.concat('etc', 'home', 'tmp', 'work').sort()
+export const initialEntries = mounts.concat('etc', 'home', 'tmp', 'work').toSorted()
 
 async function writeFile(
   root: RootedFilesystem,
