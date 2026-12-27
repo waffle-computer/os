@@ -130,8 +130,16 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   add(CommandGroup.Workspaces, CommandIcon.Workspace, providers.workspaces)
   add(CommandGroup.Window, CommandIcon.Window)
   add(CommandGroup.Layout, CommandIcon.Layout, providers.layouts)
-  add(CommandGroup.Files, CommandIcon.File, providers.files)
-  return list
+  return providers.files ? list.concat(fileCommands(providers.files)) : list
+}
+
+/** Files may arrive after the command panel already has a keyboard selection. */
+export function fileCommands(files: readonly CommandItem[]): Command[] {
+  return files.map((item) => ({
+    ...item,
+    group: CommandGroup.Files,
+    icon: item.icon ?? CommandIcon.File,
+  }))
 }
 
 const METADATA_WEIGHT = 0.8

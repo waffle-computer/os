@@ -163,10 +163,11 @@ export class Desktop {
   #search() {
     const target = this.wm.engine.focusedId
     const request = ++this.#request
-    this.#items[1](menuItems(this, target))
+    const commands = menuItems(this, target)
+    this.#items[1](commands)
     void fileItems(this)
       .then((files) => {
-        if (this.#request === request) this.#items[1](menuItems(this, target, files))
+        if (this.#request === request) this.#items[1](commands.concat(files))
       })
       .catch(() => {
         if (request === this.#request) this.notice('Files are unavailable')

@@ -1,10 +1,17 @@
-import { commandList, CommandIcon, type CommandItem, type Command } from './commands/list'
+import {
+  commandList,
+  CommandIcon,
+  fileCommands,
+  type CommandItem,
+  type Command,
+} from './commands/list'
 import { layoutTitles, desktopNumber, layouts } from './actions'
 import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
 import { ARRANGE_ENTRIES } from '../wm'
+import { Kind } from '../session/desktop-files'
 
 function workspaces(d: Desktop, target: string | null) {
   const { spaces } = d
@@ -46,11 +53,7 @@ export function themeItems(d: Desktop): CommandItem[] {
   }))
 }
 
-export function menuItems(
-  d: Desktop,
-  target: string | null,
-  files: readonly CommandItem[] = [],
-): readonly Command[] {
+export function menuItems(d: Desktop, target: string | null): readonly Command[] {
   const { wm, spaces, clients } = d
   const output = spaces.current()
   const windows = wm.engine.frame.get().windows
@@ -82,7 +85,6 @@ export function menuItems(
       hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
     })),
     themes: themeItems(d),
-    files,
   })
   if (!target) return list
   const unavailable = new Set<string>()
@@ -92,16 +94,19 @@ export function menuItems(
   return list.filter((item) => !item.command || !unavailable.has(item.command))
 }
 
-export async function fileItems(d: Desktop): Promise<CommandItem[]> {
+export async function fileItems(d: Desktop): Promise<Command[]> {
   const model = d.services.files
   const entries = await model.search()
-  return entries.map((entry) => ({
-    title: entry.name,
-    keywords: entry.path,
-    hint: entry.path,
-    run() {
-      d.clients.open(App.Files)
-      d.perform(model.open(entry.path))
-    },
-  }))
+  return fileCommands(
+    entries.map((entry) => ({
+      title: entry.name,
+      icon: entry.kind === Kind.Directory ? CommandIcon.Folder : CommandIcon.File,
+      keywords: entry.path,
+      hint: entry.path,
+      run() {
+        d.clients.open(App.Files)
+        d.perform(model.open(entry.path))
+      },
+    })),
+  )
 }

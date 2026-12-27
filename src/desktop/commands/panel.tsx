@@ -36,13 +36,17 @@ export function CommandPanel(props: CommandPanelProps) {
   const [query, setQuery] = createSignal('')
   const search = createMemo(() => commandSearch(props.items))
   const items = createMemo(() => search()(query()))
-  // A new query or provider snapshot starts selection at the first result.
-  const [active, setActive] = createSignal<number>(() => {
-    items()
-    return 0
+  // Keep the highlighted command when file results join the current query.
+  const [selected, setSelected] = createSignal<Command | undefined>(() => {
+    query()
+    return undefined
+  })
+  const active = createMemo(() => {
+    const row = selected()
+    return row ? Math.max(0, items().indexOf(row)) : 0
   })
   createEffect(
-    items,
+    query,
     () => {
       list.scrollTop = 0
     },
@@ -50,7 +54,7 @@ export function CommandPanel(props: CommandPanelProps) {
   )
 
   function select(index: number) {
-    setActive(index)
+    setSelected(items()[index])
     list.children.item(index)?.scrollIntoView({ block: 'nearest' })
   }
 
@@ -138,7 +142,7 @@ export function CommandPanel(props: CommandPanelProps) {
                   tabindex={OUTSIDE_TAB_ORDER}
                   onMouseDown={(event) => event.preventDefault()}
                   onPointerMove={(event) => {
-                    if (event.pointerType === 'mouse') setActive(index())
+                    if (event.pointerType === 'mouse') setSelected(item)
                   }}
                   onClick={() => props.onPick(item)}
                 >
