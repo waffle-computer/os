@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
+import { PageLoad } from '../../scripts/update-contract'
 import { BootKey } from '../../src/bootloader/contract'
 import { SystemLoad } from '../../src/session/load'
 import { RecoveryBanner } from '../../src/ui/recovery'
@@ -16,12 +17,14 @@ import { closeSession, confirmBar, ready, shellUrl, test, WorkspaceProfile } fro
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 test.describe.configure({ timeout: 120_000 })
 
-/** Files that no list names: a stylesheet, what libraries fetch by themselves, and Workers. */
-const UNNAMED =
-  /^\/assets\/(?:mode|wafflify|canvas-compose|disk-worker|worker|service-worker|runner)-/
+/** Files that no list names: what libraries fetch by themselves, and Workers. */
+const UNNAMED = /^\/assets\/(?:wafflify|canvas-compose|disk-worker|worker|service-worker|runner)-/
 const SUPPORT_WORKER = /^\/assets\/support-/
-/** Nothing else runs until the desktop is there, so whatever loads before it is the page's own doing. */
+/** The host must arrive before a terminal, guest or desktop control can start. */
 const DESKTOP = /^\/assets\/desktop-/
+const PRESENTATION = requiredAssets('dist', PageLoad.Presentation)[0]!
+/** Settings and the bars fetch these after the boot. They must never be named ahead of it. */
+const DESKTOP_IMAGES_AND_FONTS = /^\/assets\/(?:geist-[\w-]+\.woff2|[^/]+\.(?:webp|png|svg))$/
 const EMULATOR = /^\/assets\/ghostty-vt-/
 // Both the rooted filesystem and networking have a start.ts entry.
 const NETWORK_PATH = requiredAssets('dist', SystemLoad.Network)[0]!
@@ -52,7 +55,14 @@ async function neededFiles(page: Page, baseURL: string, mode: ShellModeValue) {
   await using site = await startFirstFilesSite(baseURL, { names: false })
   await navigate(page, shellUrl(`${site.origin}/`, mode))
   await ready(page)
-  return Array.from(site.downloads.keys())
+  const fetched = Array.from(site.downloads.keys())
+  if (mode === ShellMode.Console) {
+    expect(fetched).not.toContain(PRESENTATION)
+    expect(fetched.filter((path) => DESKTOP_IMAGES_AND_FONTS.test(path))).toEqual([])
+    return fetched
+  }
+  expect(fetched).toContain(PRESENTATION)
+  return fetched.filter((path) => !DESKTOP_IMAGES_AND_FONTS.test(path))
 }
 
 for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
@@ -105,6 +115,8 @@ test('the boot menu asks for none of the files', async ({ page, baseURL }) => {
   expect(programs).toEqual([])
   // The menu has a chunk and a stylesheet of its own.
   const downloads = Array.from(site.downloads.keys())
+  expect(downloads).not.toContain(PRESENTATION)
+  expect(downloads.filter((path) => DESKTOP_IMAGES_AND_FONTS.test(path))).toEqual([])
   expect(downloads.filter((path) => FIRST_FILE.test(path))).toEqual([])
 })
 
