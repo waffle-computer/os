@@ -161,6 +161,7 @@ export class FirstShell implements FirstShellPort {
 
   /** Release backpressure before the boot starts draining either master. */
   retire(): void {
+    this.printed.freezeLog()
     this.releaseWindow()
     this.known.resolve(undefined)
   }
@@ -190,10 +191,11 @@ export class FirstShell implements FirstShellPort {
 
   private adopt(entry: TrackedTerminal, callbacks: ExtraTerminalCallbacks): void {
     this.window.resolve(callbacks)
-    if (entry.closed) return this.unbind()
+    // Both bindings can belong to the very same display.
+    this.unbind()
+    if (this.closed || entry.closed) return
     entry.bindReply = callbacks.bindReply
     entry.bindReply?.((bytes) => entry.io.reply(bytes))
-    this.unbind()
     if (this.closed || entry.closed) return
     if (entry === this.meant) {
       this.display.clear()

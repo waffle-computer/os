@@ -89,6 +89,7 @@ function targets({ membership, view, leader, dismissed }: Source, windowed: bool
 /** Owns only the local ends of a follower's grants. Presence owns the view itself. */
 export class TerminalMirrors {
   private source?: Source
+  private revision = 0
   private readonly live = new Map<RemoteTerminal, Binding>()
   private readonly retired = new WeakSet<RemoteTerminal>()
   private readonly drains = new Set<Promise<void>>()
@@ -143,6 +144,8 @@ export class TerminalMirrors {
   }
 
   refresh(): void {
+    // Aborting a parser can synchronously replace grants and publish a newer snapshot.
+    const revision = ++this.revision
     const source = this.source
     const wanted = source && targets(source, this.windowed())
     for (const binding of this.live.values()) {
@@ -152,6 +155,7 @@ export class TerminalMirrors {
         (primary && binding.console?.display !== this.primary.output)
       )
         void this.retire(binding)
+      if (revision !== this.revision) return
     }
     let console: ShellSignal | undefined
     const extras: MirroredTerminalOffer[] = []
@@ -163,10 +167,12 @@ export class TerminalMirrors {
       }
       if (source.dismissed.has(remote.id)) {
         void this.retire(binding)
+        if (revision !== this.revision) return
         continue
       }
       if (primary) console = this.attachConsole(binding)
       else extras.push(this.offer(binding))
+      if (revision !== this.revision) return
     }
     const prior = this.snapshot
     if (

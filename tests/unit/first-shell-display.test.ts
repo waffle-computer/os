@@ -39,20 +39,17 @@ function reserve() {
       screen.display.write(bytes)
       events.push('parsed')
     },
-    bindReply(send) {
-      events.push(send ? 'provisional' : 'unbound')
-      if (send) replyTo = send
+    bindReply(send, report) {
+      if (send) events.push(report ? 'provisional' : 'adopt')
+      else events.push('unbound')
+      replyTo = send
     },
     clear() {
       events.push('reset')
       screen.display.clear()
     },
   }
-  const adopt = (send: Send) => {
-    events.push('adopt')
-    replyTo = send
-  }
-  return { display, writing: writing.promise, release: finish.resolve, events, adopt }
+  return { display, writing: writing.promise, release: finish.resolve, events }
 }
 
 async function leader(display?: FirstShellDisplay) {
@@ -109,7 +106,7 @@ test('first PTY waits for pending console parsing and resets to its own origin b
     await screen.writing
     const opening = login.open(geometry, {
       output: screen.display,
-      bindReply: screen.adopt,
+      bindReply: screen.display.bindReply,
       onExited() {},
     })
     login.resize(NARROW.cols, NARROW.rows)
@@ -127,20 +124,20 @@ test('first PTY waits for pending console parsing and resets to its own origin b
     const port = await opening
     expect(await login.ready).toBe(ShellReadiness.Ready)
     expect(port?.tty).toBe(intended.slavePath)
+    expect(boot.consoleHandle.writes).toEqual([reply])
+    expect(intended.writes).toEqual([reply])
     expect(screen.events).toEqual([
       'provisional',
       'size 147',
       'parsed',
-      'adopt',
       'unbound',
+      'adopt',
       'reset',
       'size 147',
       'size 91',
       'size 112',
       'parsed',
     ])
-    expect(boot.consoleHandle.writes).toEqual([reply])
-    expect(intended.writes).toEqual([reply])
     boot.consoleHandle.pushOutput(encode('system'))
     await printed.promise
     expect(log).toEqual([QUERY, encode('system')])
@@ -194,8 +191,14 @@ test('fallback shares the complete console only after discovery and adoption', a
   await peer.closed
   expect(await login.ready).toBe(ShellReadiness.Ready)
   expect(live.grants()).toBeEmpty()
-  const port = await login.open(INITIAL_GRID, { output: screen.display, onExited() {} })
+  const port = await login.open(INITIAL_GRID, {
+    output: screen.display,
+    bindReply: screen.display.bindReply,
+    onExited() {},
+  })
   expect(port?.tty).toBe('/dev/console')
+  await screen.answer(reply)
+  expect(boot.consoleHandle.writes).toEqual([reply])
   expect(reset).not.toHaveBeenCalled()
   expect(live.grants()).toHaveLength(1)
   const provider = shared.mock.calls[0]![1]!.checkpoint!
@@ -206,7 +209,47 @@ test('fallback shares the complete console only after discovery and adoption', a
     state: whole,
   })
   await port!.close()
+  expect(screen.answer(reply)).toBeUndefined()
   expect(await provider.capture(request)).toBeUndefined()
+})
+
+test('a Desktop log follows live changes and keeps its final sink during drain', async () => {
+  await using live = await leader(firstDisplay().display)
+  const { session, boot } = live
+  const { terminal } = boot.consoleHandle
+  const draining = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const original = terminal.closeAndDrain.bind(terminal)
+  terminal.closeAndDrain = () => {
+    draining.resolve()
+    return original()
+  }
+  const prior: Uint8Array[] = []
+  const next: Uint8Array[] = []
+  const held = encode('held')
+  const queued = encode('queued')
+  session.output = {
+    write(bytes) {
+      prior.push(bytes)
+      started.resolve()
+      return release.promise
+    },
+  }
+  try {
+    boot.consoleHandle.pushOutput(held)
+    await started.promise
+    boot.consoleHandle.pushOutput(queued)
+    const closing = session.close()
+    await draining.promise
+    session.output = { write: (bytes) => void next.push(bytes) }
+    release.resolve()
+    await closing
+    expect(next).toBeEmpty()
+    expect(prior).toEqual([held, queued])
+  } finally {
+    release.resolve()
+  }
 })
 
 test('Console and an extra PTY checkpoint their own accepted bytes and effective grids', async () => {

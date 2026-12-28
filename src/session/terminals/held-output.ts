@@ -68,6 +68,13 @@ export class ConsoleOutput implements LocalDisplay {
     this.log = undefined
   }
 
+  /** Queued writes still belong to this boot even if the page installs its next sink. */
+  freezeLog(): void {
+    if (!this.log) return
+    const sink = this.log()
+    this.log = () => sink
+  }
+
   /** The window wraps the same parser with its own lifetime and presentation checks. */
   adopt(display: LocalDisplay): void {
     this.display = display
