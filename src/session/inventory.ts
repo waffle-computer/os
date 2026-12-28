@@ -1,6 +1,10 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import {
   dirs,
+  FASTFETCH,
+  FASTFETCH_CONFIG_KEY,
+  FASTFETCH_CONFIG_PATH,
+  FASTFETCH_PROGRAM_PATH,
   imagePath,
   Mode,
   PAYLOAD_KEY_PATTERN,
@@ -30,6 +34,7 @@ function validFile(file: FileRecord, payloads: Readonly<Record<string, string>>)
   if (
     file === null ||
     typeof file !== 'object' ||
+    typeof file.sha256 !== 'string' ||
     !HASH.test(file.sha256) ||
     !Number.isSafeInteger(file.bytes) ||
     file.bytes < 0
@@ -47,6 +52,20 @@ const validLink = (link: Alias) =>
   typeof link === 'object' &&
   typeof link.path === 'string' &&
   typeof link.target === 'string'
+
+/** A pending executable can precede its profile. A profile always belongs to Fastfetch. */
+export function validInventory(record: Manifest) {
+  if (!validImagePaths(record.files, record.links)) return false
+  if (!record.payloads[FASTFETCH_CONFIG_KEY]) return true
+  return (
+    record.installed.includes(FASTFETCH) &&
+    record.files.some((file) => file.path === FASTFETCH_CONFIG_PATH) &&
+    record.files.some(
+      (file) => file.path === FASTFETCH_PROGRAM_PATH && file.mode === Mode.Executable,
+    ) &&
+    !record.links.some((link) => link.target === FASTFETCH_PROGRAM_PATH)
+  )
+}
 
 export async function readManifest(root: RootedFilesystem, id: string) {
   const path = imagePath(id) + '/' + STAMP
@@ -69,6 +88,7 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     value.generation !== id ||
     !Array.isArray(value.files) ||
     !Array.isArray(value.links) ||
+    typeof value.image !== 'string' ||
     !HASH.test(value.image) ||
     !Array.isArray(value.installed) ||
     !value.installed.every((name) => typeof name === 'string') ||
@@ -80,10 +100,7 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     !value.links.every(validLink)
   )
     throw conflict(path)
-  if (
-    !validImagePaths(value.files, value.links) ||
-    new Set(value.installed).size !== value.installed.length
-  )
+  if (!validInventory(value) || new Set(value.installed).size !== value.installed.length)
     throw conflict(path)
   return value
 }
@@ -162,10 +179,43 @@ async function matches(
   if (!entry || !owned(entry, Kind.File, file.mode) || entry.size !== BigInt(file.bytes))
     return false
   if (entry.pending) return file.mode === Mode.Executable
-  const { bytes } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
+  const { bytes, version } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
+  if (
+    file.path === FASTFETCH_CONFIG_PATH &&
+    (version.file !== entry.version.file || version.metadata !== entry.version.metadata)
+  )
+    return false
   return (await digest(bytes)) === file.sha256
 }
-export async function inspect(root: RootedFilesystem, record: Manifest, signal: AbortSignal) {
+
+// A saved digest describes the old inventory. Only the build can approve a system default.
+function approvedProfile(image: Image, file: FileRecord) {
+  const approved = image.payloads[FASTFETCH_CONFIG_KEY]?.approvedMember
+  return approved?.bytes === file.bytes && approved.sha256 === file.sha256
+}
+
+export async function verifiedProfile(root: RootedFilesystem, image: Image, record: Manifest) {
+  const archive = record.payloads[FASTFETCH_CONFIG_KEY]
+  if (!archive) return true
+  if (archive !== image.payloads[FASTFETCH_CONFIG_KEY]?.sha256) return false
+  const file = record.files.find((file) => file.path === FASTFETCH_CONFIG_PATH)
+  if (!file || !approvedProfile(image, file)) return false
+  const base = imagePath(record.generation)
+  let slash = file.path.indexOf('/', 1)
+  while (slash !== -1) {
+    const parent = await stat(root, base + file.path.slice(0, slash))
+    if (!owned(parent, Kind.Directory, Mode.Executable)) return false
+    slash = file.path.indexOf('/', slash + 1)
+  }
+  return matches(root, base, file, await stat(root, base + file.path))
+}
+
+export async function inspect(
+  root: RootedFilesystem,
+  record: Manifest,
+  image: Image,
+  signal: AbortSignal,
+) {
   const base = imagePath(record.generation)
   const entries = new Map<string, Entry>()
   const directories = new Map([[base, (await root.stat(base, { follow: false })).version]])
@@ -176,13 +226,18 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   const pending = new Map<string, FileRecord>()
   for (const directory of dirs(record.files, record.links)) {
     expected.add(directory)
-    if (!owned(entries.get(directory), Kind.Directory, Mode.Executable)) changes.add(directory)
+    if (owned(entries.get(directory), Kind.Directory, Mode.Executable)) continue
+    changes.add(directory)
+    if (FASTFETCH_CONFIG_PATH.startsWith(directory + '/')) changes.add(FASTFETCH_CONFIG_PATH)
   }
   for (const file of record.files) {
     signal.throwIfAborted()
     expected.add(file.path)
     const entry = entries.get(file.path)
-    if (!(await matches(root, base, file, entry))) {
+    const approved =
+      file.path !== FASTFETCH_CONFIG_PATH ||
+      (!changes.has(file.path) && approvedProfile(image, file))
+    if (!approved || !(await matches(root, base, file, entry))) {
       changes.add(file.path)
       continue
     }

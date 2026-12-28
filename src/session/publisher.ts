@@ -7,7 +7,6 @@ import {
   Mode,
   ROOT_MOUNT,
   STAMP,
-  validImagePaths,
   type FileRecord,
   type Image,
   type Manifest,
@@ -15,7 +14,13 @@ import {
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
 import { sharedLinks } from './image-links'
-import { inspect, reusable, type DirectoryVersions } from './inventory'
+import {
+  inspect,
+  reusable,
+  validInventory,
+  verifiedProfile,
+  type DirectoryVersions,
+} from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import { pendingPrograms } from './pending'
 import { download, fetchUnit, SLOTS, type HydratedPayload } from './download'
@@ -107,6 +112,7 @@ function collectPayloadFiles(
     if (!hydrated) continue
     payloadMap[key] = hydrated.sha256
     for (const file of hydrated.files) {
+      if (file.payload !== key) throw conflict(file.path.slice(1))
       payloadFiles.push(file)
       const bytes = hydrated.members?.get(file.path)
       if (bytes) members.set(file.path, bytes)
@@ -130,7 +136,6 @@ function resolveGeneration(plan: Plan, generation: string, scan?: Scan): Resolve
   const { payloadMap, payloadFiles, members } = collectPayloadFiles(plan.image, byKey)
   const files = plan.image.units.map((u) => u.file).concat(payloadFiles)
   const links = plan.image.units.flatMap((u) => u.links)
-  if (!validImagePaths(files, links)) throw conflict(imagePath(generation))
   const record: Manifest = {
     generation,
     image: plan.image.id,
@@ -139,6 +144,7 @@ function resolveGeneration(plan: Plan, generation: string, scan?: Scan): Resolve
     links,
     payloads: payloadMap,
   }
+  if (!validInventory(record)) throw conflict(imagePath(generation))
   return { record, members, hydratedKeys: new Set(Object.keys(payloadMap)) }
 }
 
@@ -215,7 +221,7 @@ async function switchImage(
   plan: Plan,
 ) {
   const { version } = await pin(root, plan.previous)
-  await sharedLinks(root, record, true)
+  await sharedLinks(root, record, fs)
   const operation = record.generation
   const condition = version ? { ifVersion: version } : { exclusive: true as const }
   plan.signal.throwIfAborted()
@@ -250,15 +256,16 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
     const prior = previous?.generation
     const id = crypto.randomUUID()
     await pin(root, previous)
-    await recover(root, prior, signal)
+    await recover(fs, root, prior, signal)
     // A previous cleanup may have removed its intent but failed the final sync.
     await sync(root)
-    const scan = plan.scan ?? (previous ? await inspect(root, previous, signal) : undefined)
+    const scan =
+      plan.scan ?? (previous ? await inspect(root, previous, plan.image, signal) : undefined)
     const resolved = resolveGeneration(plan, id, scan)
     const boot = await bootFiles(plan, scan)
     signal.throwIfAborted()
     try {
-      await reserve(root, id, signal, prior)
+      await reserve(root, resolved.record, signal, previous)
       const record = await materialize(root, plan, resolved, boot, scan)
       signal.throwIfAborted()
       await root.rename(draftPath(id), imagePath(id), { noReplace: true })
@@ -266,7 +273,8 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
       await sync(root)
       signal.throwIfAborted()
       const pending = await pendingPrograms(root, plan.image, record, signal, plan.existingByUnit)
-      if (!pending) throw conflict(imagePath(id))
+      if (!pending || !(await verifiedProfile(root, plan.image, record)))
+        throw conflict(imagePath(id))
       // A guest can still replace a name until CURRENT switches. Recovery must
       // keep the old image even if we never hear back from replaceSymlink.
       if (prior && (plan.live || scan?.paths.length)) await hold(root, prior)
@@ -278,7 +286,7 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
       mayHaveSwitched ||= error instanceof Uncertain
       if (signal.aborted || fs.ownershipLost || mayHaveSwitched) throw error
       await pin(root, previous)
-      await recover(root, prior, signal)
+      await recover(fs, root, prior, signal)
       throw error
     }
   }).catch((cause) => {
@@ -296,6 +304,6 @@ export async function settle(
 ) {
   await rooted(fs, async (root) => {
     await pin(root, record)
-    await recover(root, record.generation, signal, recheck)
+    await recover(fs, root, record.generation, signal, recheck)
   })
 }

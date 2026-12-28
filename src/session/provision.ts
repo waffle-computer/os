@@ -469,7 +469,7 @@ export class Provisioner {
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
       const removed = await rooted(this.fs, (root) =>
-        retire(root, this.record, id, signal, confirm),
+        retire(root, this.image, this.record, id, signal, confirm),
       )
       if (removed) this.held = this.held.filter((held) => held !== id)
     }
