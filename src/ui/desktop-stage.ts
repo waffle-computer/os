@@ -76,7 +76,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       session: () => page.session(),
       controlChanged: () => page.controlChanged(),
       shellChanged: (readiness) => {
-        this.#ui?.shellChanged(readiness)
+        this.#notify((ui) => ui.shellChanged(readiness))
         page.shellChanged(readiness)
       },
       refused: (message) => {
@@ -114,16 +114,24 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       { once: true },
     )
     if (context.following) ui.following(context.following.mirrors)
-    page.status.subscribe(({ text, booting }) => {
-      try {
-        ui.status(text, booting)
-      } catch (error) {
-        if (!signal.aborted) binding.fail(error)
-      }
-    }, signal)
+    page.status.subscribe(
+      ({ text, booting }) => this.#notify((view) => view.status(text, booting)),
+      signal,
+    )
     wm.engine.frame.subscribe(() => this.#renderKeys(binding), signal)
     this.#renderKeys(binding)
     return wm.keys
+  }
+
+  /** A presenter may replace itself before throwing, even with the same UI object. */
+  #notify(update: (ui: ShellUi) => void): void {
+    const binding = this.page.binding()
+    if (!binding || binding.signal.aborted || !this.#ui) return
+    try {
+      update(this.#ui)
+    } catch (error) {
+      if (!binding.signal.aborted) binding.fail(error)
+    }
   }
 
   #context(binding: StageBinding, parts: DesktopParts): ShellUiContext {
@@ -225,14 +233,17 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       admitted = true
       void this.terminals.openFirst()
     }
-    this.#ui?.booted(admit)
-    admit()
+    try {
+      this.#notify((ui) => ui.booted(admit))
+    } finally {
+      admit()
+    }
   }
 
   follow(mirrors: MirrorSet | undefined): void {
     this.#following = { mirrors }
     this.terminals.follow(mirrors)
-    this.#ui?.following(mirrors)
+    this.#notify((ui) => ui.following(mirrors))
     this.terminals.checkShell()
   }
 
@@ -246,7 +257,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     // A follower may become the local boot before any grant has used the prepared terminal.
     const phase = this.page.session()?.state.phase
     if (phase !== Phase.Following && phase !== Phase.Booting) this.terminals.discardPrepared()
-    this.#ui?.stopped()
+    this.#notify((ui) => ui.stopped())
   }
 
   dispose(): void {
@@ -275,7 +286,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
           if (current()) this.page.status.announce(message)
         },
         onClipboardPending: (pending) => {
-          if (current()) this.#ui?.setPendingClipboard(pending)
+          if (current()) this.#notify((ui) => ui.setPendingClipboard(pending))
         },
         onError: (message) => {
           if (current()) this.page.report(message)
@@ -301,7 +312,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     this.#compositorGeneration++
     this.#compositor?.dispose()
     this.#compositor = undefined
-    this.#ui?.setPendingClipboard(false)
+    this.#notify((ui) => ui.setPendingClipboard(false))
   }
 
   setInputEnabled(enabled: boolean): void {

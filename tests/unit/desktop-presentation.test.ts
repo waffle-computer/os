@@ -526,3 +526,94 @@ test('a presenter throwing before admission still starts exactly one shell and o
     await host.shutdown()
   }
 })
+
+test('a presenter that admits and then throws cannot open a second shell on Retry', async () => {
+  using fixture = presentationFixture()
+  const { slots, publish, ui, session } = fixture
+  const { host, panic, target } = retryHost(fixture)
+  using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
+  ui.booted = (admit) => {
+    admit()
+    throw new Error('Failed after admission')
+  }
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    const original = fixture.context()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    expect(original.signal.aborted).toBe(true)
+    await Promise.resolve()
+    expect(panic.textContent).toContain('Failed after admission')
+    panic.querySelector('button')!.click()
+    expect(fixture.context().session()).toBe(session)
+    expect(first).toHaveBeenCalledTimes(1)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
+test.each(['stopped', 'setPendingClipboard'] as const)(
+  'session recovery and Retry survive a %s exception during teardown',
+  async (callback) => {
+    using fixture = presentationFixture()
+    const { slots, publish, ui, banner, button, session } = fixture
+    const { host, panic, target } = retryHost(fixture)
+    using open = spyOn(session, 'open')
+    using update = spyOn(ui, callback).mockImplementationOnce(() => {
+      throw new Error('Could not hide controls')
+    })
+    try {
+      host.attach(slots, target.defaults)
+      await host.start()
+      publish({ phase: Phase.Failed, message: 'Disk unavailable' })
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(fixture.context().signal.aborted).toBe(true)
+      await Promise.resolve()
+      expect(panic.textContent).toContain('Could not hide controls')
+      panic.querySelector('button')!.click()
+      expect(slots.status.textContent).toBe('Disk unavailable')
+      expect(banner()).toBe(RecoveryBanner.Error)
+      expect(open).toHaveBeenCalledTimes(1)
+      button()!.click()
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(slots.status.textContent).toBe('Booting')
+    } finally {
+      publish({ phase: Phase.Closed })
+      await host.shutdown()
+    }
+  },
+)
+
+test.each([Phase.Ready, Phase.Failed])(
+  'an outgoing presenter that replaces itself during %s cannot retire its successor',
+  async (phase) => {
+    using fixture = presentationFixture()
+    const { slots, publish, ui, session, banner } = fixture
+    const { host, panic, target } = retryHost(fixture)
+    using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
+    try {
+      const view = host.attach(slots, target.defaults)
+      await host.start()
+      const original = fixture.context()
+      const replace = () => {
+        view.dispose()
+        host.attach(slots, target.defaults)
+        throw new Error('Retired presenter failed')
+      }
+      using update = spyOn(ui, phase === Phase.Ready ? 'booted' : 'stopped')
+      update.mockImplementationOnce(replace)
+      publish(phase === Phase.Ready ? { phase, bootId: 1 } : { phase, message: 'Disk unavailable' })
+      await Promise.resolve()
+      expect(original.signal.aborted).toBe(true)
+      expect(fixture.context().active()).toBe(true)
+      expect(panic.querySelector('button')).toBeNull()
+      expect(first).toHaveBeenCalledTimes(phase === Phase.Ready ? 1 : 0)
+      if (phase === Phase.Ready) expect(fixture.context().session()).toBe(session)
+      else expect(banner()).toBe(RecoveryBanner.Error)
+    } finally {
+      publish({ phase: Phase.Closed })
+      await host.shutdown()
+    }
+  },
+)
