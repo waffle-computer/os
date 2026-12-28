@@ -185,8 +185,8 @@ type PageHooks = Required<
   >
 >
 
-/** Only Desktop supplies the service required by its windowed shell. */
-type PageConnection = PageHooks & Pick<Session, 'desktop'>
+/** Only Desktop supplies window services and a prepared first display. */
+type PageConnection = PageHooks & Pick<Session, 'desktop' | 'prepareFirstShell'>
 
 /** Connect once per page. Keep the output sink and stopping callback through the final drain. */
 export function connectSession(
@@ -200,6 +200,7 @@ export function connectSession(
   const owned = {
     ...hooks,
     desktop: hooks.desktop,
+    prepareFirstShell: hooks.prepareFirstShell,
     output,
     observeLoad: requiredLoad,
     request: earlyFetch,

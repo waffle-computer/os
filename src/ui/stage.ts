@@ -1,6 +1,7 @@
 import type { MirrorSet, Session, ShellFailure } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
 import { HaltReason } from '../session/state'
+import type { ByteOutput, TerminalDisplay } from '../session/terminal-display'
 import type { HostedKeys } from '../shortcuts'
 import type { TerminalAppearance, TerminalStyles } from '../terminal/appearance'
 import type { KeyTarget, TouchKeys } from './accessory'
@@ -50,7 +51,9 @@ export interface Stage<P> {
   /** Mount controls synchronously, returning this attachment's document shortcut scope. */
   present(binding: StageBinding, parts: P): HostedKeys
   open(signal: AbortSignal): Promise<void>
-  write(bytes: Uint8Array): void | Promise<void>
+  /** The same display or log from open through the session's final drain. */
+  readonly output: ByteOutput | TerminalDisplay
+  readonly prepareFirstShell?: Session['prepareFirstShell']
   clear(): void
   visibleLines(): readonly string[]
   keyTarget(): KeyTarget | undefined
