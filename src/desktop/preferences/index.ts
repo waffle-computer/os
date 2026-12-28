@@ -6,6 +6,7 @@ import {
   decode,
   localImage,
   imageAttempt,
+  ImageTimeout,
   type ImageStore,
   type LoadImage,
 } from './images'
@@ -147,7 +148,7 @@ export class Settings {
     if (wall === this.#choice?.wall) return this.#choice.done
     this.#choice?.controller.abort()
     this.#choice = undefined
-    if (wall === this.#displayed) return
+    if (wall === this.#displayed) return this.#show(wall)
     const choice = this.#request(theme, wall, file)
     this.#choice = choice
     try {
@@ -187,10 +188,12 @@ export class Settings {
   }
 
   async #start() {
-    if (this.#restoreSelected) await this.#restoreImage()
-    else void this.#restoreImage()
-    if (this.#displayed) return
-    await this.#restoreWall(this.#current.wall)
+    const { theme, wall } = this.#current
+    const [fallback] = theme.wallpapers
+    const custom = this.#restoreImage()
+    const failure = this.#restoreSelected ? await custom : await this.#restoreWall(wall)
+    if (!this.#displayed && (this.#restoreSelected || wall !== fallback))
+      await this.#restoreWall(fallback, failure instanceof ImageTimeout)
     // A picker selection may have superseded the last automatic attempt.
     while (!this.#displayed && this.#choice) await this.#choice.done.catch(() => {})
   }
@@ -208,10 +211,10 @@ export class Settings {
         await this.#load(wall.url, this.#startup.signal)
         if (!this.#pendingCustom) return
       }
-    } catch {
+    } catch (error) {
       if (this.#pendingCustom) URL.revokeObjectURL(this.#pendingCustom.url)
       this.#pendingCustom = undefined
-      return
+      return error
     }
     this.#pendingCustom = undefined
     if (!this.#restoreSelected) return this.#commit({ custom: wall })
@@ -219,36 +222,40 @@ export class Settings {
     this.#commit({ wall, custom: wall })
   }
 
-  async #restoreWall(wall: Wallpaper) {
+  async #restoreWall(wall: Wallpaper, temporary = false) {
     const { signal } = this.#startup
     // A picker choice can still fail. Only fetch a fallback if it did not replace startup.
     while (this.#choice && !signal.aborted) await this.#choice.done.catch(() => {})
     if (signal.aborted) return
-    const done = this.#restoreStill(wall, signal)
+    const done = this.#restoreStill(wall, signal, temporary)
     this.#restoring = { controller: this.#startup, wall, done }
     try {
       await done
-      return
-    } catch {
+    } catch (error) {
       // The picker sees the decode error. Automatic restoration can still fall back.
+      return error
     } finally {
       this.#restoring = undefined
     }
-    const [fallback] = this.#current.theme.wallpapers
-    if (!signal.aborted && wall !== fallback) await this.#restoreWall(fallback)
   }
 
-  async #restoreStill(wall: Wallpaper, signal: AbortSignal) {
+  async #restoreStill(wall: Wallpaper, signal: AbortSignal, temporary: boolean) {
     try {
       await this.#load?.(wall.url, signal)
     } catch (error) {
       if (!signal.aborted) throw error
     }
     if (signal.aborted) return
-    if (this.#restoreSelected || wall !== this.#current.wall) {
+    // A timeout leaves the preference intact unless the picker explicitly chose the fallback.
+    this.#show(wall, temporary && this.#choice?.wall !== wall)
+  }
+
+  #show(wall: Wallpaper, temporary = false) {
+    if (!temporary && (this.#restoreSelected || wall !== this.#current.wall)) {
       this.#restoreSelected = false
       return this.#commit({ wall })
     }
+    if (wall === this.#displayed) return
     this.#displayed = wall
     this.#apply()
   }

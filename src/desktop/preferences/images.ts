@@ -25,6 +25,8 @@ export const localImage: ImageStore = {
 // retire the wait itself. The browser decoder drops its src when the signal aborts.
 export const IMAGE_TIMEOUT_MS = 30_000
 
+export class ImageTimeout extends Error {}
+
 export async function imageAttempt<T>(
   owner: AbortSignal,
   start: (signal: AbortSignal) => Promise<T>,
@@ -34,7 +36,7 @@ export async function imageAttempt<T>(
   const signal = AbortSignal.any([owner, timeout.signal])
   const { promise, reject } = Promise.withResolvers<never>()
   const timer = setTimeout(
-    () => timeout.abort(new Error('Wallpaper loading timed out')),
+    () => timeout.abort(new ImageTimeout('Wallpaper loading timed out')),
     IMAGE_TIMEOUT_MS,
   )
   const cancel = () => {

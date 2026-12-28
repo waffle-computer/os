@@ -26,13 +26,14 @@ function start(
 ) {
   let saved = JSON.stringify({ theme: tokyo.key, wall, layout: LayoutMode.Scrolling })
   const requests: string[] = []
-  const settings = new Settings({
-    storage: {
-      getItem: () => saved,
-      setItem(_key, value) {
-        saved = value
-      },
+  const storage = {
+    getItem: () => saved,
+    setItem(_key: string, value: string) {
+      saved = value
     },
+  }
+  const settings = new Settings({
+    storage,
     images: { read, async write() {} },
     async load(url, signal) {
       requests.push(url)
@@ -41,7 +42,7 @@ function start(
   })
   const { root, background } = view()
   const detach = settings.bind(root)
-  return { settings, requests, background, detach, saved: () => JSON.parse(saved) }
+  return { settings, storage, requests, background, detach, saved: () => JSON.parse(saved) }
 }
 
 function photo() {
@@ -387,6 +388,8 @@ test('a timed out custom decode revokes the blob URL and waits for the real fall
   image.resolve()
   await app.settings.ready
   expect(app.background()).toContain(fallback.url)
+  app.settings.update({ font: 18 })
+  expect(app.saved().wall).toBe(CUSTOM)
   expect(jest.getTimerCount()).toBe(0)
   app.settings.dispose()
 })
@@ -465,3 +468,67 @@ test('disposal releases a hung cache lookup without starting a new request', asy
   expect(app.requests).toEqual([])
   expect(app.saved().wall).toBe(CUSTOM)
 })
+
+function stallSelection(key: string) {
+  const cache = Promise.withResolvers<Blob>()
+  const still = Promise.withResolvers<void>()
+  const app = start(
+    key,
+    async (url) => {
+      if (url === selected!.url) await still.promise
+    },
+    () => cache.promise,
+  )
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS)
+  return { ...app, cache, still }
+}
+
+test.each([CUSTOM, selected!.key])(
+  'a timeout leaves %s selected for the next healthy boot',
+  async (key) => {
+    jest.useFakeTimers()
+    const app = stallSelection(key)
+    await app.settings.ready
+    expect(app.background()).toContain(fallback.url)
+    expect(app.saved().wall).toBe(key)
+    app.settings.update({ font: 18 })
+    app.settings.observeLayout(LayoutMode.Tiling)
+    expect(app.saved()).toMatchObject({ wall: key, font: 18, layout: LayoutMode.Tiling })
+    app.settings.dispose()
+    const requests: string[] = []
+    const next = new Settings({
+      storage: app.storage,
+      images: { read: async () => photo(), async write() {} },
+      async load(url) {
+        requests.push(url)
+      },
+    })
+    await next.ready
+    const { wall } = next.snapshot()
+    expect(wall.key).toBe(key)
+    expect(requests).toEqual([wall.url])
+    next.dispose()
+    expect(jest.getTimerCount()).toBe(0)
+  },
+)
+
+test.each([CUSTOM, selected!.key])(
+  'the user can keep the displayed fallback after %s times out',
+  async (key) => {
+    jest.useFakeTimers()
+    const app = stallSelection(key)
+    await app.settings.ready
+    expect(app.saved().wall).toBe(key)
+    const count = app.requests.length
+    await app.settings.chooseWallpaper(fallback)
+    app.cache.resolve(photo())
+    app.still.resolve()
+    await Promise.all([app.cache.promise, app.still.promise])
+    app.settings.update({ blur: 9 })
+    expect(app.saved().wall).toBe(fallback.key)
+    expect(app.settings.snapshot().wall).toBe(fallback)
+    expect(app.requests).toHaveLength(count)
+    expect(app.background()).toContain(fallback.url)
+    app.settings.dispose()
+  },
+)
