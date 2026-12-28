@@ -23,6 +23,8 @@ import { test, WorkspaceProfile } from './workspace'
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const OPENING = 'Opening terminal…'
+const Scheme = { Light: 'light', Dark: 'dark' } as const
+type Scheme = (typeof Scheme)[keyof typeof Scheme]
 const indicator = (page: Page) => loading(page).locator('.boot-track > .boot-indicator')
 const desktop = (page: Page) => page.getByRole('button', { name: /Boot Desktop/ })
 
@@ -102,11 +104,33 @@ test('F2 and Console keep firmware and terminal progress free of Desktop assets'
   }
 })
 
-async function checkDesktop(page: Page, motion: boolean) {
+/** Sample the painted diagonal cells. Drawing the source SVG would bypass the splash's CSS filter. */
+async function expectWhiteMark(page: Page, colorScheme: Scheme) {
+  const mark = loading(page).locator('.waffle-mark')
+  await mark.evaluate((image: HTMLImageElement) => image.decode())
+  const png = (await mark.screenshot({ scale: 'css' })).toString('base64')
+  const samples = await page.evaluate(async (data) => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + data
+    await image.decode()
+    const { width, height } = image
+    const ctx = new OffscreenCanvas(width, height).getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    return [1 / 8, 1 / 2, 7 / 8].map((point) =>
+      Array.from(
+        ctx.getImageData(Math.floor(width * point), Math.floor(height * point), 1, 1).data,
+      ),
+    )
+  }, png)
+  const white = [255, 255, 255, 255]
+  expect(samples, `Rendered Desktop mark in ${colorScheme} mode`).toEqual([white, white, white])
+}
+
+async function checkDesktop(page: Page, motion: boolean, colorScheme: Scheme) {
   const watched = await watchResources(page)
   const wallpapers = watchWallpapers(page)
   await selectWallpaper(page, motion)
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.emulateMedia({ colorScheme, reducedMotion: 'no-preference' })
   await navigate(page, '/?boot=menu')
   await expect(desktop(page)).toBeVisible()
   await watched.expectFirmwareOnly()
@@ -120,6 +144,13 @@ async function checkDesktop(page: Page, motion: boolean) {
     await Promise.all([terminal.requested, session.requested, image.requested])
     await expect(page.locator('#bootloader')).toBeHidden()
     await expectProgress(page, OPENING)
+    expect(
+      await page.evaluate(
+        (scheme) => matchMedia(`(prefers-color-scheme: ${scheme})`).matches,
+        colorScheme,
+      ),
+    ).toBe(true)
+    await expectWhiteMark(page, colorScheme)
     await expect(loading(page)).toHaveAttribute('data-motion', String(motion))
     if (motion) {
       await expect(indicator(page)).not.toHaveCSS('animation-name', 'none')
@@ -154,14 +185,14 @@ async function checkDesktop(page: Page, motion: boolean) {
 test('Desktop centers the mark and stops the indicator when reduced motion is requested', async ({
   page,
 }) => {
-  await checkDesktop(page, true)
+  await checkDesktop(page, true, Scheme.Light)
 })
 
 test.describe('phone', () => {
   test.use(PHONE)
 
   test('Desktop scales the mark and keeps the bar still with motion disabled', async ({ page }) => {
-    await checkDesktop(page, false)
+    await checkDesktop(page, false, Scheme.Dark)
   })
 })
 
