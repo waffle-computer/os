@@ -154,6 +154,7 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
   const [edit, setEdit] = createSignal<Edit>()
   const [searching, setSearching] = createSignal(false)
   let previousFocus: HTMLElement | null = null
+  let searchButton: HTMLButtonElement | undefined
 
   function reset(next: FilesState) {
     previousFocus = null
@@ -192,10 +193,24 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
     })
   }
 
+  function dismissFilter(event: KeyboardEvent) {
+    const doc = searchButton?.ownerDocument
+    if (
+      doc?.hasFocus() &&
+      doc.activeElement === event.target &&
+      doc.activeElement?.matches('input[type=search]') &&
+      props.canFocusPreview?.() !== false
+    ) {
+      event.preventDefault()
+      searchButton?.focus({ preventScroll: true })
+    }
+    toggle()
+  }
+
   function escape(event: KeyboardEvent) {
     if (event.key !== ESCAPE || event.isComposing) return
     if (edit()) return close()
-    if (searching()) return toggle()
+    if (searching()) return dismissFilter(event)
     if (state.preview) void model().closePreview()
   }
 
@@ -205,7 +220,15 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
       <div class='wf-shell' inert={Boolean(edit())}>
         <Places model={model()} state={state} />
         <div class='wf-directory'>
-          <Toolbar model={model()} state={state} searching={searching()} toggle={toggle} />
+          <Toolbar
+            model={model()}
+            state={state}
+            searching={searching()}
+            toggle={toggle}
+            searchRef={(button) => {
+              searchButton = button
+            }}
+          />
           <Show when={state.watchWarning}>
             <div class='wf-error' role='status'>
               {state.watchWarning}

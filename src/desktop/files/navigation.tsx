@@ -111,7 +111,13 @@ function Filter(props: NavigationProps) {
   )
 }
 
-export function Toolbar(props: NavigationProps & { searching: boolean; toggle: () => void }) {
+interface ToolbarProps extends NavigationProps {
+  searching: boolean
+  toggle(): void
+  searchRef(button: HTMLButtonElement): void
+}
+
+export function Toolbar(props: ToolbarProps) {
   const view = createMemo(() => props.state.view)
   function changeView(value: string | null) {
     if (value === View.List || value === View.Grid) props.model.setView(value)
@@ -162,6 +168,7 @@ export function Toolbar(props: NavigationProps & { searching: boolean; toggle: (
         }
       >
         <button
+          ref={props.searchRef}
           aria-label='Search folder'
           title='Search folder'
           aria-pressed={props.searching ? 'true' : 'false'}

@@ -71,3 +71,19 @@ test('a pending preview cannot reclaim the active window after the terminal inpu
 }) => {
   await switchToTerminal(page, true)
 })
+
+test('Escape from the folder filter returns keyboard focus to Search folder', async ({ page }) => {
+  await page.goto('/')
+  await task(page, 'Files').click()
+  const search = page.getByRole('button', { name: 'Search folder' })
+  await search.click()
+  const filter = page.getByRole('searchbox', { name: 'Filter this folder' })
+  await expect(filter).toBeFocused()
+  await filter.fill('read')
+  await page.keyboard.press('Escape')
+  await expect(filter).toHaveCount(0)
+  await expect(search).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(filter).toBeFocused()
+  await expect(filter).toHaveValue('')
+})
