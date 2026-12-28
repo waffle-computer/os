@@ -70,6 +70,7 @@ async function lateCommit(page: Page) {
 function unadmittedEdit(node: Element, before: Element) {
   if (!(node instanceof HTMLTextAreaElement) || node === before)
     throw new Error('Missing replacement input')
+  const inert = Boolean(node.closest('[inert]'))
   const edit = { bubbles: true, cancelable: true, data: '遅' }
   const started = node.dispatchEvent(new CompositionEvent('compositionstart', edit))
   node.value = edit.data
@@ -82,7 +83,7 @@ function unadmittedEdit(node: Element, before: Element) {
   )
   const remaining = node.value
   const ended = node.dispatchEvent(new CompositionEvent('compositionend', edit))
-  return { started, accepted, remaining, ended }
+  return { inert, started, accepted, remaining, ended }
 }
 
 async function disconnect(other: Page) {
@@ -112,7 +113,13 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
       await compose(cdp, '未')
       await cdp.send('Input.insertText', { text: '未' })
       const rejected = await field.evaluate(unadmittedEdit, original)
-      expect(rejected).toEqual({ started: false, accepted: false, remaining: '', ended: false })
+      expect(rejected).toEqual({
+        inert: true,
+        started: false,
+        accepted: false,
+        remaining: '',
+        ended: false,
+      })
       await expect(field).toHaveValue('')
     } finally {
       await gate.evaluate((g) => g.restore())
