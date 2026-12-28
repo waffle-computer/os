@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js'
+import { createSignal, Errored } from 'solid-js'
 import { render, type JSX } from '@solidjs/web'
 import { LayoutConst, WindowKind, WmCommandKind as Op } from '../wm'
 import {
@@ -13,6 +13,7 @@ import { FilesApp, focusFiles, type BindFileItem } from './files'
 import { SettingsApp, SettingsPage, type SettingsPageValue } from './settings'
 import { shortcuts } from './keys'
 import type { Workspaces } from './actions'
+import { ClientFailure } from './client-failure'
 
 interface ClientMount {
   readonly root: HTMLElement
@@ -101,14 +102,19 @@ export class Clients {
         <FilesApp
           model={model}
           bindItem={this.#options.bindFileItem}
-          canFocusPreview={() =>
-            !signal.aborted &&
-            wm.engine.focusedId === id &&
-            !wm.engine.layers.some((layer) => layer.holdsFocus)
-          }
+          canFocusPreview={() => this.#canFocus(id)}
         />
       ),
       focusFiles,
+    )
+  }
+
+  #canFocus(id: string) {
+    const { wm, signal } = this.#options
+    return (
+      !signal.aborted &&
+      wm.engine.focusedId === id &&
+      !wm.engine.layers.some((layer) => layer.holdsFocus)
     )
   }
 
@@ -136,7 +142,26 @@ export class Clients {
     root.tabIndex = -1
     root.setAttribute('aria-label', app)
     const committed = initialSize(this.#options, app)
-    const dispose = render(() => content(id), root)
+    const dispose = render(
+      () => (
+        <Errored
+          fallback={(_, reset) => (
+            <ClientFailure
+              app={app}
+              root={root}
+              reset={reset}
+              canFocus={() => this.#canFocus(id)}
+              restoreFocus={() => this.focus(id)}
+            />
+          )}
+        >
+          {content(id)}
+        </Errored>
+      ),
+      root,
+      undefined,
+      { onError: (error) => console.error(`Could not render ${app}.`, error) },
+    )
     if (signal.aborted) return dispose()
     this.#mounts.set(id, { root, dispose, focus })
     try {

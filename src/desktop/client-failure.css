@@ -1,0 +1,28 @@
+.desktop-client-failure {
+  display: grid;
+  height: 100%;
+  overflow: auto;
+  place-content: safe center;
+  justify-items: center;
+  gap: 14px;
+  padding: 16px;
+  text-align: center;
+  color: var(--fg);
+  background: var(--paper);
+}
+
+.waffle-desktop .desktop-client-failure button {
+  min-height: var(--touch);
+  padding: 0 16px;
+  border-radius: 7px;
+  background: var(--hi);
+  color: var(--focus);
+  font-weight: 500;
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  .waffle-desktop .desktop-client-failure button:hover {
+    background: var(--hover);
+  }
+}
