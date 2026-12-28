@@ -1,20 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { closeFiles, openPreview, task } from './files-preview'
 
-function task(page: Page, name: string) {
-  return page
-    .getByRole('navigation', { name: 'Taskbar' })
-    .getByRole('button', { name, exact: true })
-}
-
-async function openPreview(page: Page) {
+test.beforeEach(async ({ page }) => {
   await page.goto('/')
-  await task(page, 'Files').click()
-  const item = page.getByRole('button', { name: 'README.md', exact: true })
-  await item.click()
-  const preview = page.getByRole('region', { name: 'README.md' })
-  await expect(preview).toBeFocused()
-  return { item, preview }
-}
+})
 
 test('clicking a file moves focus to its preview and Escape returns to the folder', async ({
   page,
@@ -27,10 +16,7 @@ test('clicking a file moves focus to its preview and Escape returns to the folde
 
 test('reopening Files restores preview focus so Escape returns to the folder', async ({ page }) => {
   const { item, preview } = await openPreview(page)
-  await page
-    .locator('.wos-win[data-app-id="Files"]')
-    .getByRole('button', { name: 'Close window' })
-    .click()
+  await closeFiles(page)
   await expect(preview).toHaveCount(0)
   await task(page, 'Files').click()
   await expect(preview).toBeFocused()
@@ -40,7 +26,6 @@ test('reopening Files restores preview focus so Escape returns to the folder', a
 })
 
 async function switchToTerminal(page: Page, blur: boolean) {
-  await page.goto('/')
   const terminal = page.getByRole('textbox', { name: 'Terminal input' })
   await expect(terminal).toBeFocused()
   await task(page, 'Files').click()
@@ -73,7 +58,6 @@ test('a pending preview cannot reclaim the active window after the terminal inpu
 })
 
 test('Escape from the folder filter returns keyboard focus to Search folder', async ({ page }) => {
-  await page.goto('/')
   await task(page, 'Files').click()
   const search = page.getByRole('button', { name: 'Search folder' })
   await search.click()
