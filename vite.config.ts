@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cacheControl } from './scripts/preview-server.ts'
 import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/release-pin.ts'
+import { GHOSTTY_PACKAGE, terminalFormat } from './scripts/terminal-format.ts'
 import { updateRecovery } from './scripts/update.ts'
 import { programImage } from './scripts/program-assets.ts'
 import { checkSources, WorkerGraph } from './scripts/console-graph.ts'
@@ -15,7 +16,6 @@ const HTTP_ERROR = 400
 const CACHE_CONTROL = 'Cache-Control'
 const FIRMWARE_MODULE = 'virtual:waffle-firmware'
 const RUNTIME_PACKAGE = '@waffle-os/runtime'
-const GHOSTTY_PACKAGE = 'ghostty-webgpu'
 const INLINE_STYLES = {
   'wos-tokens': 'src/tokens.css',
   'wos-actions': 'src/bootloader/wos/critical-actions.css',
@@ -110,10 +110,11 @@ const previewCache: Connect.NextHandleFunction = (request, response, next) => {
 }
 
 export default defineConfig({
+  define: { __WAFFLE_TERMINAL_FORMAT__: JSON.stringify(terminalFormat()) },
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
   worker: { plugins: () => [workerBundles((bundle) => workers.record(bundle))] },
   plugins: [
-    waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
+    waffle({ excludeOptimizeDeps: [GHOSTTY_PACKAGE] }),
     devEntries(),
     solid({ diagnostics: false }),
     tailwind(),
