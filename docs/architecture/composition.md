@@ -275,10 +275,10 @@ export async function openPage(
 
 For a windowed host, import `desktopTarget` from `./src/ui/desktop` and use `const target = desktopTarget()`. Pass `titleBarHeightPx`, `cardLook` and `onCardLookChange` in the second argument to `desktopTarget`. A presentation supplies its own title height. Enable `pageKeys` on the host only if it owns the otherwise unfocused document.
 
-`ShellHost<P>` takes the parts for its target. Both profiles include prompts and touch keys. `ConsoleParts` adds `consoleMode`. `DesktopParts` adds the frame, drag hint, picker, motion settings and Desktop controls. The [alternate shell](../../tests/consumers/shell.ts) replaces controls without changing the target.
+`ShellHost<P>` takes the parts for its target. Both profiles include prompts and touch keys. `ConsoleParts` adds `consoleMode`. `DesktopParts` adds the frame, drag hint, picker, motion settings and Desktop controls. The [alternate presenter](../../tests/consumers/replaceable-shell.ts) replaces controls without changing the target.
 
 - Call `attach(slots, parts, signal?)` after the elements are mounted. It returns a handle immediately. Only one presentation can be active. Failed setup releases its controls so you can attach again.
-- A synchronous setup failure throws from `attach`. A builder can also fail during a later update. Pass `onPresentationError(cause)` to `createShellHost` to receive the original error once, in a microtask after the failed view retires. You can attach a replacement directly in that callback. The boot and queued typing continue. Without a callback the host writes a notice beside the boot messages, which can be hidden while detached.
+- A synchronous setup failure throws from `attach`. If a later update fails, the host detaches the view and keeps the session and queued typing. The bundled page offers **Retry** outside the failed view. In an embed, pass `onPresentationError(cause)` to `createShellHost` to attach a replacement in the next microtask. Without a callback the host reports the error through its usual controls, which can be hidden while detached.
 - Call `start()` to open the stage and request a boot. Concurrent calls share one promise. A recoverable load failure offers an action through the current prompt presenter. Shell readiness arrives separately through status.
 - Call `view.dispose()` or abort its signal before replacing controls. Input stops, live questions are declined and pending gestures end. Output and terminal replies continue. A failed reset still needs an explicit decision. Reattachment uses the current state and leaves outside focus alone.
 - Await `host.shutdown()` when the page gives up the workspace. It joins the final save and close before releasing the stage. Handle a rejected shutdown so a save failure stays visible.
@@ -287,7 +287,7 @@ The [browser tests](../../tests/e2e/live-replacement.spec.ts) exercise both mode
 
 ### Replace mode controls
 
-Override fields of `target.defaults`. The [example controls](../../tests/consumers/modes.ts) implement Desktop's `topBar`, `launcher` and `emptyHint`, and Console's `consoleMode`. The following example uses the stock Desktop builders from `src/ui/defaults`. Keep that import in the Desktop entry.
+Override fields of `target.defaults`. The [Console example](../../tests/consumers/console.ts) replaces `consoleMode` and the touch keys. The [Desktop example](../../tests/consumers/shell.ts) uses custom [`topBar`, `launcher` and `emptyHint` builders](../../tests/consumers/modes.ts). Keep the following import of stock Desktop controls in the Desktop entry.
 
 ```ts
 import type { TopBarBuilder } from './src/ui'

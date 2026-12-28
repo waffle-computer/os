@@ -6,9 +6,11 @@ Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"
 
 ## When an open page loses a file
 
-If startup fails, the page checks the failed file only when it can identify a required script, stylesheet or one of the console's Wasm files. A 404 from a different build offers **Reload**. Reload keeps the page URL and shell choice. It never erases the workspace. A missing speculative preload, an offline request or a Worker error without an attributable URL keeps the usual diagnostic. The page asks for its [first files](architecture/owners.md#first-files) ahead of the code that needs them. A failure that early proves nothing: the code asks for the file again, and only that answer counts.
+If startup fails, the page checks the URL of a required script, stylesheet or terminal Wasm file. A 404 from a different build offers **Reload**. Reload keeps the page URL, shell choice and workspace. An offline request or a Worker error without an attributable URL keeps the usual diagnostic. If a speculative request for a [first file](architecture/owners.md#first-files) fails, the code that needs it tries again. Only that second failure can trigger a check.
 
-After an update the console's files, the session's files or both can be missing. A missing file of either one offers **Reload**. If the console fails while the session is still loading, the page says that it is checking for an update and waits up to five seconds for the session's answer. Otherwise it shows why the console failed. In the rare case where that check starts just before the five seconds are over, the reason can appear almost eight seconds after the failure. A Wasm file that arrived but does not compile keeps the browser's own message and is not checked.
+The [boot choice](architecture/boot.md#handoff) determines which files matter. Both targets need the Ghostty emulator and bridge Wasm files. Console uses only the Canvas 2D renderer. Desktop also tracks its other renderers and the Solid presentation. A missing Desktop-only file cannot trigger a reload offer in Console. A Wasm file that arrives but fails to compile keeps the browser's own message.
+
+The [page host](../src/ui/page-host.ts) opens the selected terminal and loads the session in parallel. Either operation can reveal an update. If the terminal fails first, the page checks for an update and gives the session import up to five seconds to finish. A file check that starts just before that deadline can take another three seconds before the page shows the terminal error.
 
 The page holds a failure back for up to three seconds while it checks the file. It shows the failure after that and lets the check run for up to 30 seconds. **Reload** replaces the failure if the check then proves an update. A retry or the boot menu cancels the check. The boot menu and its reset view keep their own message, because they offer other choices beside it.
 
@@ -16,7 +18,7 @@ If the page's own first script does not arrive, nothing else can start. The page
 
 A kernel script failure can arrive as a `RuntimeFileError` with the URL that failed. The page checks that URL against the active build before offering **Reload**. Packed programs can carry their own fork code. Bash downloads additional fork code from the program release when it needs it. Those requests carry the file digest and do not identify a change to the site.
 
-The stock shell loads its Wayland listener before the workspace is ready. It reuses that listener while programs run. The browser tests add two cold imports to a separate test build to exercise the live **Save and reload** action. This covers the save contract without treating an opaque Worker error as evidence of an update.
+Only a local Desktop boot opens a Wayland listener. The session opens it before starting init, and the compositor reuses it for that boot. The [browser tests](../tests/e2e/update-build.ts) add two imports to the Desktop stage in a separate build to exercise **Save and reload** while programs run.
 
 **Later** leaves programs running. Before accepting, save any edits still in open programs. Session checks that the disk can be saved, asks init to power off, saves the last writes and leaves the workspace. A failed first save leaves the shell open. If shutdown or the final save fails, the page stays open and shows the reason.
 

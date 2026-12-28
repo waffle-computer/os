@@ -71,7 +71,7 @@ The host routes WM `Close` for apps to `closeRequested(id)`. Use `wm.engine.afte
 
 On [view disposal](composition.md#keep-a-shell-running-across-view-changes), `ctx.signal` aborts. Close remaining app windows the same way and release layers and listeners. Input stops while detached. The host keeps the stage, WM, session, terminal mounts and compositor alive for the next attachment. Await `host.shutdown()` only when leaving the workspace and report any final save or close failure.
 
-An initial Desktop mount failure stops startup before the workspace opens. If a running view fails, the host detaches it and calls `onPresentationError`. Keep the host from the page's `present` callback and show the error and Retry outside the failed view. Retry calls `host.attach` with fresh controls without restarting Bash.
+An initial Desktop mount failure stops startup before the workspace opens. If a running view fails, the host detaches it and calls `onPresentationError`. The bundled page shows the error and **Retry** outside the failed view. Retry calls `host.attach` with fresh controls on the same Bash session. A [custom presenter](../../tests/consumers/replaceable-shell.ts) can retain the host in its `present` callback and handle the error itself.
 
 ### 3. Route desktop actions through the host
 
