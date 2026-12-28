@@ -60,14 +60,19 @@ async function upgrade(
   return { record, held, pending }
 }
 
+interface BootImageOptions {
+  readonly pinned?: Manifest
+  readonly desktop: boolean
+  readonly mayInitializeHome: () => boolean
+  readonly onFilesystemReady: () => void
+  readonly request?: FetchFile
+}
+
 export async function bootImage(
   runtime: Runtime,
   image: Image,
   signal: AbortSignal,
-  pinned: Manifest | undefined,
-  mayInitializeHome: () => boolean,
-  onFilesystemReady?: () => void,
-  request?: FetchFile,
+  { pinned, desktop, mayInitializeHome, onFilesystemReady, request }: BootImageOptions,
 ) {
   await prepare(
     runtime,
@@ -103,7 +108,7 @@ export async function bootImage(
     held = next.held
     pending = next.pending
   }
-  await writeEtc(fs, image.release, signal)
+  await writeEtc(fs, image.release, signal, desktop)
   signal.throwIfAborted()
   return { record, held, pending }
 }

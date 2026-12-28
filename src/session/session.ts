@@ -106,7 +106,7 @@ import {
 import type { FirstShellPort } from './terminals/first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
-import type { WaylandRuntimePort } from './wayland'
+import type { openWaylandRuntime, WaylandRuntimePort } from './wayland'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
@@ -117,6 +117,11 @@ export type {
   ShellFailure,
 } from './terminals/local-terminals'
 export type { FirstShellPort } from './terminals/first-shell'
+
+export interface DesktopBoot {
+  readonly firstWindowTitle: string
+  readonly openWayland: typeof openWaylandRuntime
+}
 
 function ignore(): void {}
 
@@ -138,7 +143,7 @@ export class Session {
     this.primaryIo,
     () => this.announcer.announce(this.state),
     (error) => notifySafely(() => this.onOutputError?.(error)),
-    () => this.firstWindowTitle !== undefined,
+    () => this.desktop !== undefined,
   )
   private terminals?: LocalTerminals
   private nextBootId = 1
@@ -181,11 +186,8 @@ export class Session {
   private resetting?: Promise<void>
   private offlineResetting?: Promise<ResetOutcome>
 
-  /**
-   * Desktop mode: the boot's first shell belongs to a window with this title, and the console only
-   * prints. Every shell of a followed page is a window too.
-   */
-  firstWindowTitle?: string
+  /** Desktop supplies Wayland and shows every shell in a window. Otherwise init uses the console. */
+  desktop?: DesktopBoot
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
@@ -841,6 +843,7 @@ export class Session {
     stopFollowing: () => void,
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
+    const { desktop } = this
     const { signal } = attempt
     let warmup: ServiceWarmup | undefined
     try {
@@ -883,12 +886,15 @@ export class Session {
         runtime,
         this.platform.image,
         signal,
-        pinned,
-        () => attempt.mayInitializeHome,
-        () => {
-          warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+        {
+          pinned,
+          desktop: desktop !== undefined,
+          mayInitializeHome: () => attempt.mayInitializeHome,
+          onFilesystemReady: () => {
+            warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+          },
+          request: this.request,
         },
-        this.request,
       )
       // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
       signal.throwIfAborted()
@@ -907,7 +913,15 @@ export class Session {
       )
       signal.throwIfAborted()
 
-      const graphics = await this.services.bootWayland(runtime, signal, this.observeLoad, warmup)
+      const graphics = desktop
+        ? await this.services.bootWayland(
+            desktop.openWayland,
+            runtime,
+            signal,
+            this.observeLoad,
+            warmup,
+          )
+        : undefined
       signal.throwIfAborted()
 
       const bound: { terminals?: LocalTerminals } = {}
@@ -951,7 +965,7 @@ export class Session {
       const firstShell = await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
-        this.firstWindowTitle,
+        desktop?.firstWindowTitle,
       )
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)
@@ -1333,18 +1347,16 @@ export class Session {
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
-    if (this.services.waylandPending) return this.services.waylandPending
-    const runtime = this.runtime
-    if (!runtime || this.closing || this.state.phase !== Phase.Ready) {
-      return Promise.reject(new Error('Session unavailable.'))
-    }
-    const { signal } = this.attempt
-    return this.services.openWayland(
-      runtime,
-      signal,
-      this.observeLoad,
-      () => this.runtime !== runtime || signal.aborted || Boolean(this.closing),
+    const port = this.services.wayland
+    if (
+      !port ||
+      this.state.phase !== Phase.Ready ||
+      this.closing ||
+      this.attempt.requestedPower ||
+      !this.attempt.current(this.platform.runtimeAvailability())
     )
+      return Promise.reject(new Error('Session unavailable.'))
+    return port
   }
 
   listPrograms() {

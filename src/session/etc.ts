@@ -8,6 +8,8 @@ const ETC_DRAFT = `${ETC_DIR}/.draft`
 export const DEFAULT_SHELL = '/bin/bash'
 export const DEFAULT_PATH = '/usr/bin:/bin:/sbin'
 export const DEFAULT_TERM = 'xterm-256color'
+export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
+export const WAYLAND_SOCKET_NAME = 'wayland-0'
 /**
  * `infocmp -C xterm-256color` without `mm` and `mo`, which set a mode Ghostty lacks (1034). The
  * last row restores two capabilities readline reads that the conversion drops: End and the erase
@@ -48,10 +50,16 @@ export const DEFAULT_INIT_TOML = [
   'LANG = "C.UTF-8"',
   `TERM = "${DEFAULT_TERM}"`,
   `TERMCAP = "${DEFAULT_TERMCAP_TOML}"`,
-  'XDG_RUNTIME_DIR = "/run/user/1000"',
-  'WAYLAND_DISPLAY = "wayland-0"',
   '',
 ].join('\n')
+
+const DESKTOP_INIT_TOML =
+  DEFAULT_INIT_TOML +
+  [
+    `XDG_RUNTIME_DIR = "${WAYLAND_RUNTIME_DIR}"`,
+    `WAYLAND_DISPLAY = "${WAYLAND_SOCKET_NAME}"`,
+    '',
+  ].join('\n')
 
 const DEFAULT_PROFILE = [
   'export HISTFILE="$HOME/.bash_history"',
@@ -147,9 +155,9 @@ function buildOsRelease(release: string): string {
   ].join('\n')
 }
 
-export function buildEtcFiles(release: string): readonly (readonly [string, string])[] {
+function buildEtcFiles(release: string, desktop: boolean): readonly (readonly [string, string])[] {
   return [
-    [`${ETC_DIR}/init.toml`, DEFAULT_INIT_TOML],
+    [`${ETC_DIR}/init.toml`, desktop ? DESKTOP_INIT_TOML : DEFAULT_INIT_TOML],
     [`${ETC_DIR}/profile`, DEFAULT_PROFILE],
     [`${ETC_DIR}/bashrc`, DEFAULT_BASHRC],
     [`${ETC_DIR}/inputrc`, DEFAULT_INPUTRC],
@@ -200,11 +208,12 @@ export async function writeEtc(
   fs: Pick<RuntimeFilesystem, 'root'>,
   release: string,
   signal: AbortSignal,
+  desktop = false,
 ): Promise<void> {
   await rooted(fs, async (root) => {
     signal.throwIfAborted()
     let modified = await ensureEtcDir(root)
-    for (const [path, content] of buildEtcFiles(release)) {
+    for (const [path, content] of buildEtcFiles(release, desktop)) {
       signal.throwIfAborted()
       const bytes = encode(content)
       if (!(await outdated(root, path, bytes))) continue

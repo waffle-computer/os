@@ -7,6 +7,7 @@ import {
 } from '@waffle-os/runtime/workspaces'
 import { afterEach, expect, mock, spyOn, test } from 'bun:test'
 import { HostControlServer, LifecycleEvent } from '../../src/session/host-control'
+import type { DesktopBoot } from '../../src/session/session'
 import type { TerminalIo } from '../../src/session/terminal-io'
 import {
   createMockBootedTerminal,
@@ -14,6 +15,7 @@ import {
   joining,
   type MockBootedTerminalHandle,
 } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
 import { encode, geometry, replay, reply } from './fixtures/terminal-view'
 
 afterEach(() => mock.restore())
@@ -44,9 +46,10 @@ function lease() {
   }
 }
 
-async function leader(early = true) {
+async function leader(early = true, desktop?: DesktopBoot) {
   const app = fixture()
   const { session, boots } = app
+  session.desktop = desktop
   const { presence, opened } = await joining(app)
   const bind = spyOn(HostControlServer, 'bind')
   const first = lease()
@@ -108,6 +111,32 @@ for (const early of [true, false]) {
     expect(boot.consoleHandle.drained).toBe(true)
   })
 }
+
+test('Desktop shares its first login window under its title and keeps the system console private', async () => {
+  const { session, first, boot, started } = await leader(true, desktopBoot)
+  try {
+    const login = session.firstShell!
+    const tty = boot.extraHandles[0]!
+    const opening = login.open(geometry, open)
+    started(tty)
+    await opening
+    const printed = Promise.withResolvers<void>()
+    session.output = () => printed.resolve()
+    boot.consoleHandle.pushOutput(replay)
+    await printed.promise
+    expect(first.current()).toBeEmpty()
+    tty.pushOutput(replay)
+    await login.ready
+    const grants = first.current()
+    expect(grants).toHaveLength(1)
+    const { terminal, writable } = grants[0]!
+    expect(writable).toBe(true)
+    expect(terminal.title).toBe(desktopBoot.firstWindowTitle)
+    expect(first.published.at(-1)).toEqual({ console: null, extras: [terminal.id] })
+  } finally {
+    await session.close()
+  }
+})
 
 test('extras need successful send, init and prompt in any order, retaining opening order', async () => {
   const { first, session, started, boot } = await leader()

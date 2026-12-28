@@ -2,6 +2,7 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { expect, test } from 'bun:test'
 import { Phase } from '../../src/session/state'
 import { fixture, joining, RELOAD } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
 import { changed, encode, follower, reply, View } from './fixtures/terminal-view'
 
 async function paused() {
@@ -46,11 +47,37 @@ test('a promotion waits for the last replay and a reply-free parser reset before
   finish.resolve()
   await ready
   expect(boots[0]!.consoleHandle.writes).toEqual([])
+  expect(boots[0]!.options).not.toHaveProperty('graphics')
+  expect(boots[0]!.extraHandles).toBeEmpty()
   expect(terminal.writes).toEqual([])
   await session.close()
   presenceControl.autoStart = true
   await session.open()
   expect(calls).toBe(1)
+  await session.close()
+})
+
+test('a Desktop follower routes the console to a window and opens Wayland only on promotion', async () => {
+  const { session, presence, opened, view, boots, listeners } = await follower()
+  session.desktop = desktopBoot
+  const terminal = view.terminal('console')
+  view.publish({ console: terminal.id, extras: [] })
+  view.grant(terminal)
+  presence.follow()
+  await opened
+  expect(session.mirrors?.console).toBeUndefined()
+  expect(session.mirrors?.extras.map((offer) => offer.id)).toEqual([terminal.id])
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+  expect(listeners).toBeEmpty()
+
+  const ready = changed(session, () => session.state.phase === Phase.Ready)
+  presence.rejoin()
+  await ready
+  expect(terminal.closes).toBe(1)
+  expect(session.mirrors).toBeUndefined()
+  expect(session.firstShell).toBeDefined()
+  expect(boots[0]?.options?.graphics).toBeDefined()
+  expect(listeners.map((listener) => listener.name)).toEqual(['wayland-0', 'waffle-host.sock'])
   await session.close()
 })
 

@@ -14,6 +14,7 @@ import type {
   RuntimeLocalListener,
   RuntimeNetwork,
 } from '@waffle-os/runtime'
+import { WAYLAND_RUNTIME_DIR, WAYLAND_SOCKET_NAME } from './etc'
 import { DIRECTORY } from './storage'
 
 function closePortQuietly(port: MessagePort): void {
@@ -24,8 +25,6 @@ function closePortQuietly(port: MessagePort): void {
   }
 }
 
-export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
-export const WAYLAND_SOCKET_NAME = 'wayland-0'
 export const WAYLAND_KEYMAP_NAME = 'xkb-keymap'
 const RUNTIME_DIR_MODE = 0o700
 const COMPOSITOR_CREDENTIALS = Object.freeze({ pid: 1, uid: 1000, gid: 1000 })

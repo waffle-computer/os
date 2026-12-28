@@ -16,7 +16,7 @@ import { Provisioner } from './provision'
 import { ShellReadiness } from './shell-startup'
 import { storageInfo } from './storage'
 import type { TerminalGeometry } from './terminal-io'
-import { openWaylandRuntime, type WaylandRuntimePort, type WaylandRuntimePrefetch } from './wayland'
+import type { openWaylandRuntime, WaylandRuntimePort, WaylandRuntimePrefetch } from './wayland'
 
 function ignore(): void {}
 
@@ -47,8 +47,7 @@ export class GuestServices {
   private lazyRegistration?: LazyPathRegistration
   private serving?: ReturnType<Runtime['filesystem']['servePending']>
   private hostControlServer?: HostControlServer
-  private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
-  private waylandOpening?: Promise<WaylandRuntimePort>
+  private waylandPort?: Promise<WaylandRuntimePort>
   private slot = Promise.resolve()
 
   get hostControl(): HostControlServer | undefined {
@@ -63,8 +62,8 @@ export class GuestServices {
     return this.hostControlServer?.lifecycleAvailable ?? false
   }
 
-  get waylandPending(): Promise<WaylandRuntimePort> | undefined {
-    return this.waylandOpening
+  get wayland(): Promise<WaylandRuntimePort> | undefined {
+    return this.waylandPort
   }
 
   mountImage(
@@ -105,39 +104,17 @@ export class GuestServices {
   }
 
   async bootWayland(
+    open: typeof openWaylandRuntime,
     runtime: Runtime,
     signal: AbortSignal,
     observeLoad?: ObserveLoad,
     prefetched?: WaylandRuntimePrefetch,
   ): Promise<GraphicsSession | undefined> {
-    const wayland = await openWaylandRuntime(runtime, signal, observeLoad, prefetched)
-    this.waylandPort = wayland
-    this.waylandOpening = Promise.resolve(wayland)
+    const opening = open(runtime, signal, observeLoad, prefetched)
+    const wayland = await opening
+    this.waylandPort = opening
+    signal.throwIfAborted()
     return wayland.graphics()
-  }
-
-  openWayland(
-    runtime: Runtime,
-    signal: AbortSignal,
-    observeLoad: ObserveLoad | undefined,
-    isClosed: () => boolean,
-  ): Promise<WaylandRuntimePort> {
-    const opening = openWaylandRuntime(runtime, signal, observeLoad).then(
-      async (port) => {
-        if (isClosed()) {
-          await port.close()
-          throw new Error('Session closed while opening Wayland runtime.')
-        }
-        this.waylandPort = port
-        return port
-      },
-      (error) => {
-        if (this.waylandOpening === opening) this.waylandOpening = undefined
-        throw error
-      },
-    )
-    this.waylandOpening = opening
-    return opening
   }
 
   async bindHostControl(
@@ -231,29 +208,22 @@ export class GuestServices {
   }
 
   async dispose(attempt: Attempt, strict: boolean): Promise<void> {
-    const {
-      hostControlServer: hostControl,
-      lazyRegistration,
-      serving,
-      waylandPort,
-      waylandOpening,
-    } = this
+    const { hostControlServer: hostControl, lazyRegistration, serving, waylandPort } = this
     this.image = undefined
     this.lazyRegistration = undefined
     this.serving = undefined
     this.hostControlServer = undefined
     this.waylandPort = undefined
-    this.waylandOpening = undefined
     await attempt.step(() => serving?.dispose())
     await attempt.step(() => lazyRegistration?.dispose())
     await attempt.step(() => {
       const closing = hostControl?.close()
       return strict ? closing : closing?.catch(ignore)
     })
+    if (!waylandPort) return
     await attempt.step(async () => {
-      const wayland = waylandPort ?? (await waylandOpening?.catch(() => undefined))
-      const closing = wayland?.close()
-      await (strict ? closing : closing?.catch(ignore))
+      const closing = (await waylandPort).close()
+      await (strict ? closing : closing.catch(ignore))
     })
   }
 

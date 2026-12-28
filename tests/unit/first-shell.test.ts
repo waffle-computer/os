@@ -4,8 +4,8 @@ import type { ProcessFiles } from '../../src/session/terminals/login-shell'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
 
-const TITLE = 'Terminal 1'
 const SIZE = { cols: 100, rows: 30 }
 const encode = (text: string) => new TextEncoder().encode(text)
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -54,7 +54,7 @@ afterEach(async () => {
   }
 })
 
-async function boot(processes: Processes = new Map(), title: string | null = TITLE) {
+async function boot(processes: Processes = new Map(), desktop = true) {
   const harness = fixture()
   running.push(harness)
   const { session, fs, boots } = harness
@@ -66,7 +66,7 @@ async function boot(processes: Processes = new Map(), title: string | null = TIT
       path === '/proc' ? files.root(path, options) : root(path, options),
   })
   const printed: string[] = []
-  session.firstWindowTitle = title ?? undefined
+  if (desktop) session.desktop = desktopBoot
   session.output = (bytes) => void printed.push(decode(bytes))
   await session.open()
   const { consoleHandle: console, extraHandles } = boots[0]!
@@ -116,6 +116,27 @@ function show({ session }: Booted) {
   })
   return { port, seen, news, exited: exited.promise }
 }
+
+test('Console gives init one login on /dev/console and reports its exit', async () => {
+  const booted = await boot(new Map(), false)
+  const { console, session, extraHandles, printed } = booted
+  const exited = Promise.withResolvers<void>()
+  session.onPrimaryExited = () => exited.resolve()
+  const { peer, tty } = await init(booted)
+  expect(tty).toBe('/dev/console')
+  expect(extraHandles).toBeEmpty()
+  expect(session.firstShell).toBeUndefined()
+  const primary = { ...console, slavePath: tty }
+  report(peer, 'tty-started', primary)
+  console.pushOutput(encode(PROMPT))
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await session.writeInput(encode('exit\r'))
+  expect(console.writes.map(decode)).toEqual(['exit\r'])
+  expect(printed).toEqual([PROMPT])
+  report(peer, 'tty-exited', primary, { pid: 7, status: 0 })
+  await exited.promise
+  expect(console.drained).toBe(true)
+})
 
 test('init gets a terminal of its own for the first window, and the console only prints', async () => {
   const booted = await boot()
@@ -324,7 +345,7 @@ test('a system that halts is not taken for shells that exited', async () => {
   for (const [mode, terminal] of Object.entries({ Desktop: ON_WINDOW, Console: ON_CONSOLE })) {
     const desktop = terminal === ON_WINDOW
     const processes: Processes = new Map([[7, { terminal }]])
-    const booted = await boot(processes, desktop ? TITLE : null)
+    const booted = await boot(processes, desktop)
     const { boots, console, session, tty } = booted
     const news: string[] = []
     session.onPrimaryExited = () => void news.push('power off')

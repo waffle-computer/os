@@ -11,11 +11,11 @@ import { changed, View } from './fixtures/terminal-view'
 // Observe the per-attempt decision after storage opens, even on a disk with no selected profile.
 function startup() {
   const eligible: boolean[] = []
-  const app = fixture(undefined, async (runtime, image, signal, pinned, mayInitialize) => {
+  const app = fixture(undefined, async (runtime, image, signal, options) => {
     try {
-      return await bootImage(runtime, image, signal, pinned, mayInitialize)
+      return await bootImage(runtime, image, signal, options)
     } finally {
-      eligible.push(mayInitialize())
+      eligible.push(options.mayInitializeHome())
     }
   })
   return { ...app, eligible }

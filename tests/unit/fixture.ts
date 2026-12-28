@@ -500,6 +500,7 @@ export function fixture(
   }[] = []
   let hostHub: MockLocalListenerHub | undefined
   const hostHubs: MockLocalListenerHub[] = []
+  const listeners: { name: string; closes: number }[] = []
   let nextPts = 1
   let nextGen = 1
   const presences: FakePresence[] = []
@@ -662,6 +663,8 @@ export function fixture(
       return {
         async listenLocal(opts: { directory: number; name: string }) {
           const mock = createMockLocalListener()
+          const listener = { name: opts.name, closes: 0 }
+          listeners.push(listener)
           if (opts.name === HOST_SOCKET_NAME) {
             hostHub = mock.hub
             hostHubs.push(mock.hub)
@@ -672,6 +675,7 @@ export function fixture(
               return 'mock-keymap-handle'
             },
             async close() {
+              listener.closes++
               mock.close()
             },
           }
@@ -752,6 +756,7 @@ export function fixture(
       return hostHub
     },
     hostHubs,
+    listeners,
     presences,
     presenceControl,
   }
