@@ -10,14 +10,14 @@ import {
   type BootMenuHandle,
   type BootSessionContext,
 } from './bootloader/contract'
-import { askForFirstFiles, cancelEarlyDownloads } from './early/downloads'
+import { askForFirstFiles, cancelEarlyDownloads, selectFirstFiles } from './early/downloads'
 import { reloadPage } from './session/reload'
 import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
 import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from './ui/shell/mode'
 import { requiredLoad } from './update/load'
 import { offerReload, RETRY } from './update/panic'
-import { ShellMode, type ShellModeValue } from './wm/contract'
+import { ShellMode, type ShellModeValue } from './shell-mode'
 
 type BootloaderModule = typeof import('./bootloader/bootloader')
 type StartTarget = () => Promise<void>
@@ -85,16 +85,27 @@ function replaceBootUrl(mode: ShellModeValue, saved: boolean): void {
   }
 }
 
-/** Imports may finish after F2. Only invoking the returned function starts the host. */
-async function loadTarget(mode: ShellModeValue, signal?: AbortSignal): Promise<StartTarget> {
-  const host = requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'), signal)
-  const controls =
-    mode === ShellMode.Desktop
-      ? requiredLoad(PageLoad.Presentation, () => import('./desktop/host'), signal)
-      : undefined
-  const [ui, desktop] = await Promise.all([host, controls])
-  const presentation = desktop?.desktopPresentation
-  return () => ui.desktop(mode, { presentation })
+function loadPage(signal?: AbortSignal) {
+  return requiredLoad(PageLoad.Page, () => import('./ui/page'), signal)
+}
+
+/** POST can be interrupted up to this point. Only the selected target may request its files. */
+async function loadTarget(mode: ShellModeValue, prepared = loadPage()): Promise<StartTarget> {
+  selectFirstFiles(mode)
+  if (mode === ShellMode.Console) {
+    const [page, ui] = await Promise.all([
+      prepared,
+      requiredLoad(PageLoad.Console, () => import('./ui/console')),
+    ])
+    return () => page.startPage(ui.consoleTarget)
+  }
+  const [page, ui, desktop] = await Promise.all([
+    prepared,
+    requiredLoad(PageLoad.Desktop, () => import('./ui/desktop')),
+    requiredLoad(PageLoad.Presentation, () => import('./desktop/host')),
+  ])
+  const presentation = desktop.desktopPresentation
+  return () => page.startPage(ui.desktopTarget(presentation))
 }
 
 async function startHost(
@@ -206,14 +217,18 @@ function handleStartupFailure(
   return failure.report(cause, (error) => showPanic(bootloader, panic, title, error, controller))
 }
 
-function showFirmware({ root, post }: Bootloader, mode?: ShellModeValue): void {
+function showFirmware(
+  { root, post }: Bootloader,
+  mode?: ShellModeValue,
+  interruptible = false,
+): void {
   if (post && post.parentElement !== root) root.replaceChildren(post)
   root.hidden = false
   root.dataset[BootDataset.State] = mode ? BootState.Post : BootState.Menu
   delete root.dataset[BootDataset.View]
   delete root.dataset[BootDataset.Busy]
   const trigger = root.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
-  if (trigger) trigger.disabled = !mode
+  if (trigger) trigger.disabled = !interruptible
   const note = root.querySelector<HTMLElement>('.boot-note')
   if (!note) return
   if (!mode) {
@@ -246,7 +261,14 @@ async function bootSelectedTarget(
   }
   const saved = rememberShellMode(mode, () => localStorage)
   replaceBootUrl(mode, saved)
-  const start = await loadTarget(mode)
+  askForFirstFiles()
+  let start: StartTarget
+  try {
+    start = await loadTarget(mode)
+  } catch (error) {
+    cancelEarlyDownloads()
+    throw error
+  }
   handle.dispose()
   await startHost(start, bootloader, panic)
 }
@@ -263,7 +285,7 @@ async function openMenu(
   automatic?: AutomaticBoot,
 ): Promise<void> {
   hidePanic(panic)
-  showFirmware(bootloader, automatic?.mode)
+  showFirmware(bootloader, automatic?.mode, Boolean(automatic))
   const inline = new AbortController()
   if (automatic) {
     bindPhaseAInterrupt(
@@ -345,19 +367,22 @@ async function autoBoot(bootloader: Bootloader | null, panic: HTMLElement | null
   const firmware = new AbortController()
   const mode = peekShellMode(location.search, () => localStorage)
   // Start the required imports first so their preload checks own any shared stylesheets.
-  const prepared = loadTarget(mode, target.signal)
+  const prepared = loadPage(target.signal)
   if (bootloader) void openMenu(bootloader, panic, { mode, target, firmware: firmware.signal })
+  askForFirstFiles()
   let start: StartTarget
   try {
-    start = await prepared
+    await prepared
+    if (target.signal.aborted) return
+    firmware.abort()
+    if (bootloader) showFirmware(bootloader, mode)
+    start = await loadTarget(mode, prepared)
   } catch (cause) {
     if (target.signal.aborted) return
     firmware.abort()
     await handleStartupFailure(bootloader, panic, cause, StartupError.Target)
     return
   }
-  if (target.signal.aborted) return
-  firmware.abort()
   if (new URLSearchParams(location.search).get(SHELL_QUERY_PARAM) === mode)
     rememberShellMode(mode, () => localStorage)
   await startHost(start, bootloader, panic)
@@ -375,7 +400,6 @@ function start(): void {
     return
   }
   void autoBoot(bootloader, panic)
-  askForFirstFiles()
 }
 
 window.dispatchEvent(new Event(MAIN_STARTED))
