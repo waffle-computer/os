@@ -47,6 +47,16 @@
   #bootloader .boot-bottombar {
     --action-height: max(1lh, var(--theme-touch-target));
   }
+
+  /* Touch hit testing can reach past either edge. Keep a target's worth of space
+     between the last visible choice and the next screen's buttons. */
+  #bootloader[data-boot-view='root'] .boot-bottombar {
+    flex-basis: calc(var(--confirm-height) + var(--theme-touch-target));
+  }
+
+  #bootloader[data-boot-view='root'] .boot-main {
+    min-height: var(--theme-touch-target);
+  }
 }
 
 @container (width < 32ch) {

@@ -106,12 +106,29 @@ function createActionButtonRoot(
   return button
 }
 
+/** The browser can move a click onto a nearby button. Check the original contact. */
+function requireDirectTouch(button: HTMLButtonElement): void {
+  button.addEventListener(
+    'touchstart',
+    (event) => {
+      const touch = event.changedTouches[0]
+      if (!touch) return
+      const hit = button.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
+      if (!button.contains(hit)) event.preventDefault()
+    },
+    { passive: false },
+  )
+}
+
 /** Keep destructive actions distinct from ordinary buttons. */
 export function createButton(doc: Document, options: ButtonOptions): HTMLButtonElement {
   const button = doc.createElement('button')
   button.type = 'button'
   button.className = WosActionClass.Button
-  if (options.destructive) button.classList.add(WosActionClass.ButtonDanger)
+  if (options.destructive) {
+    button.classList.add(WosActionClass.ButtonDanger)
+    requireDirectTouch(button)
+  }
   button.textContent = options.label
 
   if (options.disabled) {
