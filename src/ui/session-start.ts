@@ -199,6 +199,7 @@ export function connectSession(
   signal.throwIfAborted()
   const owned = {
     ...hooks,
+    desktop: hooks.desktop,
     output,
     observeLoad: requiredLoad,
     request: earlyFetch,

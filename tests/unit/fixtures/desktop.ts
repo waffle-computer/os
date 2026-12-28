@@ -8,7 +8,7 @@ import { FieldEvent } from '../../../src/terminal/typing'
 import type { ShellRoots, ShellSlots } from '../../../src/ui/host'
 import { SessionStart } from '../../../src/ui/session-start'
 import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
-import { ShellMode } from '../../../src/wm'
+import { ShellMode } from '../../../src/shell-mode'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
 import { installPageGlobals } from './page-globals'
 import { encode } from './terminal-view'
@@ -53,6 +53,7 @@ export async function openFakeTerminal(
     mount,
     clear: input.keys.reset,
     async write() {},
+    visibleLines: () => [] as readonly string[],
     release() {},
     show() {},
     geometry: () => ({ columns: 80, rows: 24 }),

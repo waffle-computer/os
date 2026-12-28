@@ -3,6 +3,7 @@ import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { connectSession, SessionStart } from '../../src/ui/session-start'
 import { fixture } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
 import { follower } from './fixtures/terminal-view'
 
 function setup() {
@@ -120,6 +121,24 @@ const NO_HOOKS = {
   onPrimaryExited: () => {},
   onShellStarted: () => {},
 }
+
+test('a page owns only its own Desktop service and Console explicitly starts without one', () => {
+  const { session } = fixture()
+  const doc = new EventTarget() as unknown as Document
+  const hooks = { ...NO_HOOKS, onStopping: async () => {} }
+  const desktop = new AbortController()
+  connectSession(session, doc, () => {}, { ...hooks, desktop: desktopBoot }, desktop.signal)
+  expect(session.desktop).toBe(desktopBoot)
+  const replacement = { ...desktopBoot }
+  session.desktop = replacement
+  desktop.abort()
+  expect(session.desktop).toBe(replacement)
+
+  const consolePage = new AbortController()
+  connectSession(session, doc, () => {}, hooks, consolePage.signal)
+  expect(session.desktop).toBeUndefined()
+  consolePage.abort()
+})
 
 test('checkpointing, terminal drain and teardown belong to one page', async () => {
   const { session } = fixture()

@@ -1,8 +1,8 @@
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import { CHECKING_UPDATE, RELOAD, UPDATED } from '../update/panic'
 import type { Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
-import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
-import { describe, sentences } from '../session/storage'
+import { describe, HaltReason, Phase, Remedy, sentences, Wait, type State } from '../session/state'
 import {
   Answer,
   BannerCommand,
@@ -18,12 +18,13 @@ export function offerPresentationRetry(
   error: unknown,
   attach: () => void,
   signal: AbortSignal,
+  mode: ShellModeValue = ShellMode.Desktop,
 ): void {
   if (signal.aborted) return
   const retry = panic.ownerDocument.createElement('button')
   retry.type = 'button'
   retry.className = 'wos-btn is-primary'
-  retry.textContent = 'Retry desktop'
+  retry.textContent = `Retry ${mode}`
   function clear(): void {
     signal.removeEventListener('abort', clear)
     retry.removeEventListener('click', restore)
@@ -38,10 +39,10 @@ export function offerPresentationRetry(
     try {
       attach()
     } catch (cause) {
-      offerPresentationRetry(panic, cause, attach, signal)
+      offerPresentationRetry(panic, cause, attach, signal, mode)
     }
   }
-  panic.textContent = `Could not display the desktop\n${describe(error)}\n\n`
+  panic.textContent = `Could not display the ${mode}\n${describe(error)}\n\n`
   panic.append(retry)
   panic.setAttribute('role', 'alert')
   panic.hidden = false
@@ -69,7 +70,6 @@ export const LiveConfirm = {
   RetryReset: 'retry-reset',
   PowerOff: 'power-off',
   Reboot: 'reboot',
-  Clipboard: 'clipboard',
 } as const
 
 /** Something to tell the user over a live shell, such as why the boot is a fresh one. */

@@ -7,7 +7,7 @@ export interface Status {
 
 type Listener = (status: Status) => void
 
-/** The latest announcement survives presentation changes, independently of WM frames. */
+/** The latest announcement survives presentation changes. */
 export class StatusLine {
   #value: Status = { text: '' }
   readonly #listeners = new Set<Listener>()
