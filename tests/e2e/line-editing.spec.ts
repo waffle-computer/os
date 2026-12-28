@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { command, rendered, screen, start, submit } from './console'
 import { watchOutput } from './terminal-output'
-import { current, test } from './workspace'
+import { closeSession, current, test } from './workspace'
 
 const line = (page: Page, text: string) =>
   expect.poll(async () => (await screen(page)).split('\n').at(-1)).toBe(`~ $ ${text}`)
@@ -204,17 +204,42 @@ for (const mode of ['emacs', 'vi']) {
   })
 }
 
+async function modifiedEnter(page: Page, mode: string, apple: boolean) {
+  await command(page, `set -o ${mode}`)
+  for (const [index, modifier] of ['Shift', 'Control', 'Alt', 'Meta'].entries()) {
+    let reply = `run${index}`
+    await page.keyboard.type(`echo ${reply}`)
+    await page.keyboard.press(`${modifier}+Enter`)
+    if (apple && modifier === 'Meta') {
+      // Ghostty reserves Command+Enter on Apple keyboards. The same line stays editable.
+      await line(page, `echo ${reply}`)
+      await page.keyboard.type('kept')
+      reply += 'kept'
+      await line(page, `echo ${reply}`)
+      await page.keyboard.press('Enter')
+    }
+    await expect.poll(() => screen(page)).toMatch(new RegExp(`echo ${reply}\\n${reply}\\n~ \\$$`))
+  }
+  const replies = (await screen(page)).split('\n').filter((row) => row.startsWith('run3'))
+  expect(replies).toEqual([apple ? 'run3kept' : 'run3'])
+}
+
 for (const mode of ['emacs', 'vi']) {
   test(`Enter held with a modifier runs the line in ${mode} mode`, async ({ page }) => {
+    test.setTimeout(180_000)
     await start(page)
-    await command(page, `set -o ${mode}`)
-    for (const [index, modifier] of ['Shift', 'Control', 'Alt', 'Meta'].entries()) {
-      await page.keyboard.type(`echo run${index}`)
-      await page.keyboard.press(`${modifier}+Enter`)
-      await expect
-        .poll(() => screen(page))
-        .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
-    }
+    const apple = await page.evaluate(() =>
+      /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent),
+    )
+    await modifiedEnter(page, mode, apple)
+    await closeSession(page)
+
+    await page.addInitScript(
+      (value) => Object.defineProperty(navigator, 'platform', { configurable: true, value }),
+      apple ? 'Linux x86_64' : 'MacIntel',
+    )
+    await start(page)
+    await modifiedEnter(page, mode, !apple)
   })
 }
 
