@@ -25,6 +25,7 @@ import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { ColumnScroll } from './column-scroll'
 import { isHiddenByCover, updateCoverage } from './coverage'
+import { revealFocus } from './focus-reveal'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
@@ -387,7 +388,9 @@ export class FrameView {
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
       signal,
     })
-    layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event), { signal })
+    layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event, signal), {
+      signal,
+    })
     layer.inert = false
     layer.style.visibility = ''
     signal.addEventListener('abort', () => this.#pause(), { once: true })
@@ -920,11 +923,27 @@ export class FrameView {
     this.#actions.toggle(hit.windowId, WindowStateKey.Maximized)
   }
 
-  #onFocusIn(event: FocusEvent): void {
-    const hit = this.hit(event.target)
-    if (!hit || hit.part === WmPart.Control || isAction(hit.part)) return
-    if (this.#actions.focusedId() === hit.windowId) return
-    this.#actions.focus(hit.windowId, this.#tookOver(event.relatedTarget, hit.windowId))
+  #onFocusIn(event: FocusEvent, signal: AbortSignal): void {
+    const target = event.target
+    const hit = this.hit(target)
+    if (!hit) return
+    const { windowId: id, part } = hit
+    if (part !== WmPart.Control && !isAction(part) && this.#actions.focusedId() !== id)
+      this.#actions.focus(id, this.#tookOver(event.relatedTarget, id))
+
+    const nodes = this.#frames.get(id)
+    const frame = this.#actions.currentFrame()
+    if (!nodes?.view || !isElement(target) || target === nodes.mount) return
+    if (!this.canPlace(frame) || this.#motion.moving(nodes.frame)) return
+    revealFocus(this.#layer, target, nodes.view, this.#output!, signal, (command) => {
+      if (
+        this.#actions.currentFrame() !== frame ||
+        !this.canPlace(frame) ||
+        this.hit(target) !== hit
+      )
+        return
+      this.#actions.run([command])
+    })
   }
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */

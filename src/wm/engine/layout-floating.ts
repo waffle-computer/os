@@ -370,7 +370,7 @@ export function floatingLimits(win: WmWindow, work: WindowRect): WindowConstrain
 }
 
 /** A frame that takes the whole axis starts at the work area's edge. */
-function fitStart(at: number, size: number, start: number, span: number): number {
+export function fitStart(at: number, size: number, start: number, span: number): number {
   return Math.max(start, Math.min(at, start + span - size))
 }
 

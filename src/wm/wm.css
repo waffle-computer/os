@@ -11,13 +11,16 @@
   position: absolute;
   inset: 0;
   z-index: 1;
-  overflow: hidden;
+  /* Focusing a clipped control must never pan the entire desktop. */
+  overflow: clip;
   color: #dcdfea;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   pointer-events: none;
 }
 
 .wos-wm-scrolling {
+  /* A pinned strip still takes programmatic scrolls to the column under a filled window. */
+  overflow: hidden;
   overscroll-behavior-x: none;
   scrollbar-width: none;
 }
