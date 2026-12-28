@@ -4,12 +4,11 @@ import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { AssetLoadError } from '../../src/terminal/asset'
-import { defaultParts } from '../../src/ui/defaults'
+import { consoleTarget } from '../../src/ui/console'
+import { desktopTarget } from '../../src/ui/desktop'
 import { createShellHost, UPDATE_PROOF_LIMIT_MS } from '../../src/ui/page-host'
 import { NOTICE, Recovery, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
-import { Terminals } from '../../src/ui/terminals'
-import { ShellMode } from '../../src/wm'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
 import {
   createStubSession,
@@ -21,7 +20,7 @@ import {
   setFakeTerminalOpener,
   setFakeTerminalPreparer,
 } from './fixtures/desktop'
-import type { FakeElement } from './wm/fake-dom'
+import { type FakeElement, FakeEvent } from './wm/fake-dom'
 
 await mock.module('../../src/terminal/terminal', () => ({
   openTerminal: openControlledFakeTerminal,
@@ -117,15 +116,16 @@ function startDelayedHost(
 ) {
   const events: string[] = []
   const page = desktopPage()
-  if (consoleFiles.length) markBuiltPage(PageLoad.Console, consoleFiles)
+  if (consoleFiles.length) markBuiltPage(PageLoad.TextTerminal, consoleFiles)
   const session = createTrackedSession(events)
   const consoleGate = delayedConsole(events)
   const pendingImport = Promise.withResolvers<Session>()
   const loadSpy = spySessionLoad((signal) => load({ events, session, pendingImport, signal }))
-  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console })
-  host.attach(page.slots, defaultParts)
+  const host = createShellHost({ roots: page.roots, target: consoleTarget })
+  const attachment = host.attach(page.slots, consoleTarget.defaults)
   const starting = host.start()
   return {
+    attachment,
     events,
     page,
     session,
@@ -154,25 +154,17 @@ function expectNeverConnected({ session, events, host }: ReturnType<typeof start
   expect(host.signal.aborted).toBe(true)
 }
 
-test('delayed console overlaps session import and waits before awaitShell and connectSession', async () => {
+test('session import overlaps console opening and waits for geometry before boot', async () => {
   await withUnhandledGuard(async () => {
     let loadCalls = 0
-    const originalAwaitFirst = Terminals.prototype.awaitFirst
-    let eventsRef: string[] = []
-    const awaitFirstSpy = spyOn(Terminals.prototype, 'awaitFirst').mockImplementation(function (
-      this: Terminals,
-    ) {
-      eventsRef.push('awaitFirst')
-      return originalAwaitFirst.call(this)
-    })
     const ctx = startDelayedHost(async ({ events, session }) => {
-      eventsRef = events
       loadCalls++
       events.push('import-resolved')
       return session
     })
     try {
       // Import starts concurrently before console initialization finishes.
+      expect(ctx.host.start()).toBe(ctx.starting)
       expect(loadCalls).toBe(1)
       await Promise.resolve()
       await Bun.sleep(0)
@@ -185,16 +177,93 @@ test('delayed console overlaps session import and waits before awaitShell and co
         'console-start',
         'import-resolved',
         'console-ready',
-        'awaitFirst',
         'resize',
         'open',
       ])
       expect(ctx.session.onChange).toBeDefined()
+      expect(ctx.session.desktop).toBeUndefined()
     } finally {
       await ctx.cleanup()
-      awaitFirstSpy.mockRestore()
     }
   })
+})
+
+test('a failed replacement rolls back and leaves the running Console available to reattach', async () => {
+  const ctx = startDelayedHost(async ({ session }) => session)
+  const { page, session, host, attachment } = ctx
+  const { roots, slots } = page
+  const lifetime = new AbortController()
+  try {
+    ctx.consoleGate.resolve()
+    await ctx.starting
+    const connected = session.onChange
+    const field = roots.terminal.querySelector('textarea')!
+    const question = session.confirmations!.confirmReset(lifetime.signal)
+    attachment.dispose()
+    expect(await question).toBe(false)
+    let failedBinding: AbortSignal | undefined
+    const broken = () =>
+      host.attach(slots, {
+        ...consoleTarget.defaults,
+        prompts(context, signal) {
+          failedBinding = signal
+          consoleTarget.defaults.prompts(context, signal)
+          throw new Error('Prompt mount failed')
+        },
+      })
+    expect(broken).toThrow('Prompt mount failed')
+    expect(failedBinding?.aborted).toBe(true)
+    expect(roots.stage.inert).toBe(true)
+    expect(slots.touchKeys.hasAttribute('data-wos-touch')).toBe(false)
+
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+    host.attach(slots, consoleTarget.defaults)
+    expect(document.activeElement).toBe(outside)
+    expect(roots.terminal.querySelector('textarea')).toBe(field)
+    expect(session.onChange).toBe(connected)
+    const next = session.confirmations!.confirmReset(lifetime.signal)
+    const guest = field as unknown as FakeElement
+    guest.focus()
+    expect(guest.dispatchEvent(new FakeEvent('keydown', { code: 'Enter', key: 'Enter' }))).toBe(
+      true,
+    )
+    expect(guest.dispatchEvent(new FakeEvent('keydown', { code: 'Escape', key: 'Escape' }))).toBe(
+      false,
+    )
+    expect(await next).toBe(false)
+    expect(ctx.events.filter((event) => event === 'open')).toHaveLength(1)
+  } finally {
+    lifetime.abort()
+    await ctx.cleanup()
+  }
+})
+
+test('retry keeps the Console view and retires update evidence from the first import', async () => {
+  const late = Promise.withResolvers<boolean>()
+  let attempts = 0
+  const ctx = startDelayedHost(async ({ session }) => {
+    if (++attempts === 1) throw missingSession(late.promise)
+    return session
+  })
+  try {
+    ctx.consoleGate.resolve()
+    await ctx.starting
+    const field = ctx.page.roots.terminal.querySelector('textarea')
+    expect(field).not.toBeNull()
+    expect(ctx.page.button()?.textContent).toBe('Retry')
+    ctx.page.button()!.click()
+    late.resolve(true)
+    await Bun.sleep(0)
+    expect(attempts).toBe(2)
+    expect(ctx.page.banner()).toBeUndefined()
+    expect(ctx.page.roots.terminal.querySelector('textarea')).toBe(field)
+    expect(ctx.events).toEqual(['console-start', 'console-ready', 'resize', 'open'])
+  } finally {
+    late.resolve(false)
+    await ctx.cleanup()
+  }
 })
 
 test('Console reports page errors in the bar and keeps recovery actions available', async () => {
@@ -393,9 +462,7 @@ test('a console that fails before an expired import still leads to Reload', asyn
       await ctx.starting
       expect(ctx.page.button()?.textContent).toBe('Reload')
       expect(ctx.host.signal.aborted).toBe(false)
-      const controller = ctx.host.controller()
-      expect(controller.visibleLines()).toEqual([])
-      expect(await controller.openTerminal()).toBeNull()
+      expect(ctx.host.visibleLines()).toEqual([])
     } finally {
       await ctx.cleanup()
     }
@@ -659,12 +726,12 @@ test('immediate attach skips conceal -> reveal churn while preserving detach/rea
     return { left: 0, top: 0, width: 1200, height: 800 }
   }
 
-  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console }, { conceal: false })
+  const host = createShellHost({ roots: page.roots, target: consoleTarget }, { conceal: false })
   expect(inertHistory).toEqual([])
   expect(stage.style.visibility).toBeUndefined()
-  expect(rectReads).toBe(1)
+  expect(rectReads).toBe(0)
 
-  const attached = host.attach(page.slots, defaultParts)
+  const attached = host.attach(page.slots, consoleTarget.defaults)
   expect(inertHistory).toEqual([])
   expect(stage.inert).toBe(false)
 
@@ -672,7 +739,7 @@ test('immediate attach skips conceal -> reveal churn while preserving detach/rea
   expect(inertHistory).toEqual([true])
   expect(stage.style.visibility).toBe('hidden')
 
-  const reattached = host.attach(page.slots, defaultParts)
+  const reattached = host.attach(page.slots, consoleTarget.defaults)
   expect(inertHistory).toEqual([true, false])
   expect(stage.inert).toBe(false)
   reattached.dispose()
@@ -701,10 +768,11 @@ test('detached PageHost still conceals stage immediately and ShellWm dedupes unc
   }
   Object.assign(globalThis, { ResizeObserver: SpyResizeObserver })
 
-  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console })
+  const target = desktopTarget()
+  const host = createShellHost({ roots: page.roots, target })
   expect(stage.inert).toBe(true)
 
-  const attached = host.attach(page.slots, defaultParts)
+  const attached = host.attach(page.slots, target.defaults)
   expect(stage.inert).toBe(false)
   const readsAfterAttach = rectReads
 
@@ -744,8 +812,9 @@ function startDesktop(load: (session: Session) => Promise<Session>) {
     return fakePrepared(mount, await terminal.promise)
   })
   const loadSpy = spySessionLoad(() => load(session))
-  const host = createShellHost({ roots: page.roots, mode: ShellMode.Desktop })
-  host.attach(page.slots, defaultParts)
+  const target = desktopTarget()
+  const host = createShellHost({ roots: page.roots, target })
+  host.attach(page.slots, target.defaults)
   const starting = host.start()
   return {
     events,
@@ -774,21 +843,21 @@ test('Desktop shows its bar and the system messages before any terminal file is 
         (el) => el.className === 'wos-top-bar',
       )
       expect(bar).not.toBeNull()
-      expect(host.controller().visibleLines()).toEqual([''])
+      expect(host.visibleLines()).toEqual([''])
       expect(ctx.events).toEqual([])
       terminal.resolve(() => {})
       await ctx.starting
       expect(ctx.events).toEqual(['open'])
-      expect(session.firstWindowTitle).toBe('Terminal 1')
+      expect(session.desktop?.firstWindowTitle).toBe('Terminal 1')
       await session.output!(new TextEncoder().encode('\x1b[1mWelcome\x1b[0m\r\n'))
-      expect(host.controller().visibleLines()).toEqual(['Welcome', ''])
+      expect(host.visibleLines()).toEqual(['Welcome', ''])
       session.onOutputError!(new Error('A page error'))
-      expect(host.controller().visibleLines()).toContain('A page error')
+      expect(host.visibleLines()).toContain('A page error')
     } finally {
       await ctx.cleanup()
     }
     // Console mode may use the same session next.
-    expect(session.firstWindowTitle).toBeUndefined()
+    expect(session.desktop).toBeUndefined()
   })
 })
 
