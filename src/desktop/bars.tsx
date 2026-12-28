@@ -11,7 +11,7 @@ import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
 import { taskIcon } from './icons'
-import { activateTask, pressTask, taskHint, taskKey, tasks, type Task } from './tasks'
+import { activateTask, preserveWindowFocus, taskHint, taskKey, tasks, type Task } from './tasks'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
@@ -60,6 +60,7 @@ export function TopBar(props: { desktop: Desktop }) {
                 <button
                   aria-label={desktopNumber(index())}
                   aria-current={output().activeWorkspaceId === id ? 'true' : undefined}
+                  onMouseDown={preserveWindowFocus}
                   onClick={() => props.desktop.spaces.select(id)}
                 >
                   {index() + 1}
@@ -148,7 +149,7 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
         onContextMenu={(event: MouseEvent) => openContext(props.desktop, event, props.task)}
         data-running={props.task.windows.length ? 'true' : undefined}
         aria-current={active() ? 'true' : undefined}
-        onMouseDown={pressTask}
+        onMouseDown={preserveWindowFocus}
         onClick={activate}
       >
         <img src={taskIcon(props.task.app)} alt='' draggable='false' />

@@ -116,6 +116,9 @@ export function detach(nodes: FrameNodes): void {
  * frame closed mid-drag gives up its compositor layer for the exit fade.
  */
 export function retire(frame: HTMLElement, kind: WindowKindValue): void {
+  // The successor can take focus before inert blurs the outgoing client or its title bar.
+  const active = frame.ownerDocument.activeElement as HTMLElement | null
+  if (frame.contains(active) && typeof active?.blur === 'function') active.blur()
   frame.style.willChange = NO_WILL_CHANGE
   delete frame.dataset.windowId
   frame.inert = true

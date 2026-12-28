@@ -2,8 +2,13 @@ import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { InterfaceName, XdgToplevelEvent, XdgToplevelRequest } from '../../../src/compositor'
 import { Workspaces } from '../../../src/desktop/actions'
 import { App, pinned, type AppName } from '../../../src/desktop/contracts'
-import { releaseFocus } from '../../../src/desktop/lifetime'
-import { activateTask, pressTask, taskHint, taskKey, tasks } from '../../../src/desktop/tasks'
+import {
+  activateTask,
+  preserveWindowFocus,
+  taskHint,
+  taskKey,
+  tasks,
+} from '../../../src/desktop/tasks'
 import { ShellReadiness } from '../../../src/session/shell-startup'
 import { SessionStart } from '../../../src/ui/session-start'
 import {
@@ -34,7 +39,7 @@ import {
 import { joining } from '../fixture'
 import { encode, View } from '../fixtures/terminal-view'
 import { nextMacrotask } from '../ui/desktop-test-helpers'
-import { FakeEvent, type FakeDocument } from '../wm/fake-dom'
+import { FakeEvent, type FakeDocument, type FakeElement } from '../wm/fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT } from '../wm/harness'
 import { desktop } from './live-harness'
 
@@ -62,13 +67,23 @@ async function followConsole(h: ReturnType<typeof desktop>) {
   return grant
 }
 
+function clickButton(button: FakeElement) {
+  if (button.dispatchEvent(new FakeEvent('mousedown'))) button.focus()
+  button.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+}
+
 /** Only the Solid elements are stand-ins. The host owns selection, the close button and typing. */
 function settingsTask(h: ReturnType<typeof desktop>) {
   const { wm, spaces } = h.views[0]!
   const doc = h.context().main.ownerDocument as unknown as FakeDocument
+  const workspace = doc.createElement('button')
+  workspace.className = 'workspace'
+  const current = spaces.current().activeWorkspaceId
+  workspace.addEventListener('mousedown', preserveWindowFocus)
+  workspace.addEventListener('click', () => spaces.select(current))
   const task = doc.createElement('button')
   task.className = 'task'
-  h.context().main.append(task as unknown as HTMLElement)
+  h.context().main.append(workspace as unknown as HTMLElement, task as unknown as HTMLElement)
   const root = doc.createElement('div')
   root.className = 'desktop-client'
   const shortcuts = doc.createElement('button')
@@ -78,13 +93,10 @@ function settingsTask(h: ReturnType<typeof desktop>) {
   const id = 'settings'
   h.focus.mockImplementation(() => root.focus())
   h.close.mockImplementation((closing) => {
-    wm.engine.afterRun(() => {
-      releaseFocus(mount)
-      wm.removeWindow(closing, mount)
-    })
+    wm.engine.afterRun(() => wm.removeWindow(closing, mount))
   })
   const settings = tasks(spaces, () => true).find((item) => item.app === App.Settings)!
-  task.addEventListener('mousedown', pressTask)
+  task.addEventListener('mousedown', preserveWindowFocus)
   task.addEventListener('click', () => {
     activateTask(
       spaces,
@@ -96,40 +108,56 @@ function settingsTask(h: ReturnType<typeof desktop>) {
       false,
     )
   })
-  function close() {
+  function close(key?: string) {
     const frame = doc.body.findFirst((element) => element.dataset.windowId === id)!
     const button = frame.findFirst(
       (element) => element.attributes.get('aria-label') === 'Close window',
     )!
+    if (key) {
+      button.focus()
+      button.dispatchEvent(new FakeEvent('focusin'))
+      const stroke = { code: key, key: key === 'Space' ? ' ' : key }
+      expect(button.dispatchEvent(new FakeEvent('keydown', stroke))).toBe(true)
+      if (key === 'Space') expect(button.dispatchEvent(new FakeEvent('keyup', stroke))).toBe(true)
+    }
     button.click()
     expect(wm.engine.get(id)).toBeUndefined()
+    expect(frame.inert && frame.isConnected).toBe(true)
+    return frame
   }
-  return { doc, task, root, shortcuts, close }
+  return { doc, workspace, task, root, shortcuts, close }
 }
 
-test.each(['window', 'Shortcuts'])(
-  'closing Settings with focus on the %s returns typing to the follower',
+test.each(['window', 'Shortcuts', 'workspace', 'Enter', 'Space'])(
+  'closing Settings returns typing to the follower (%s)',
   async (target) => {
     const h = desktop()
     try {
       const grant = await followConsole(h)
-      const { doc, task, root, shortcuts, close } = settingsTask(h)
+      const { doc, workspace, task, root, shortcuts, close } = settingsTask(h)
       const field = doc.activeElement!
       expect(field.tagName).toBe('TEXTAREA')
-      if (task.dispatchEvent(new FakeEvent('mousedown'))) task.focus()
-      task.click()
+      const type = (text: string) => {
+        expect(doc.activeElement === field).toBe(true)
+        field.value = text
+        expect(field.dispatchEvent(new FakeEvent('input'))).toBe(true)
+      }
+      type('a')
+      if (target === 'workspace') clickButton(workspace)
+      clickButton(task)
       expect(doc.activeElement?.className).toBe(root.className)
       expect(h.views[0]!.services.progress?.()).toBe('')
       if (target === 'Shortcuts') shortcuts.focus()
       field.value = 'inactive'
       expect(field.dispatchEvent(new FakeEvent('input'))).toBe(false)
-      close()
+      const exiting = close(target === 'Enter' || target === 'Space' ? target : undefined)
       expect(h.context().wm.engine.focusedId).toBe('terminal-1')
-      expect(doc.activeElement === field).toBe(true)
-      field.value = 'x'
-      field.dispatchEvent(new FakeEvent('input'))
+      type('x')
+      exiting.animations.at(-1)!.finish()
+      expect(exiting.isConnected).toBe(false)
+      type('y')
       await nextMacrotask()
-      expect(grant.writes).toEqual([encode('x')])
+      expect(grant.writes).toEqual([encode('a'), encode('x'), encode('y')])
     } finally {
       await h.shutdown()
     }
@@ -142,6 +170,9 @@ test('a keyboard user on the Settings task keeps focus when the window closes', 
     const grant = await followConsole(h)
     const { doc, task, close } = settingsTask(h)
     task.focus()
+    grant.push(encode('passive output'))
+    await nextMacrotask()
+    expect(doc.activeElement === task).toBe(true)
     task.click()
     expect(doc.activeElement === task).toBe(true)
     close()
