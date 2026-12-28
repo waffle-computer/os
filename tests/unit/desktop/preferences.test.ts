@@ -146,6 +146,7 @@ test('only the last requested theme reaches the shell, Ghostty and saved setting
     terminal.set(appearance)
     expect(style.getPropertyValue('--background')).toBe(terminal.snapshot().background)
   })
+  await settings.ready
   expect(style.getPropertyValue('--wall')).toContain(tokyo.wallpapers[0].url)
   const pending = settings.chooseTheme(forest!)
   settings.update({ opacity: 90, blur: 12, motion: false })

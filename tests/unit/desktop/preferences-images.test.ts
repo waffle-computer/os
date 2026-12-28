@@ -75,6 +75,7 @@ test('a file must be a supported, decodable image before it can become a wallpap
   const settings = new Settings({
     ...options,
     load: async (url) => {
+      if (url === tokyo.wallpapers[0].url) return
       attempted = url
       throw new Error('Decode failed')
     },

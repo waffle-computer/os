@@ -1,4 +1,5 @@
 import type { TerminalAppearance } from '../../terminal/appearance'
+import type { Wallpaper } from '../themes'
 import { terminalAppearance } from '../themes/colors'
 import type { Preferences } from './state'
 
@@ -9,6 +10,7 @@ export function bindAppearance(root: HTMLElement, terminal?: ApplyTerminal) {
   const previous = new Map<string, [string, string]>()
   const attributes = new Map<string, string | undefined>()
   let last: Preferences | undefined
+  let displayed: Wallpaper | undefined
 
   function write(key: string, value: string) {
     if (!previous.has(key))
@@ -21,15 +23,18 @@ export function bindAppearance(root: HTMLElement, terminal?: ApplyTerminal) {
     root.dataset[key] = value
   }
 
-  function apply(prefs: Preferences) {
-    const { theme, wall, font, opacity, blur, motion } = prefs
+  function apply(prefs: Preferences, wall: Wallpaper | undefined) {
+    const { theme, font, opacity, blur, motion } = prefs
     if (theme !== last?.theme) {
       for (const [name, value] of Object.entries(theme.colors)) write('--' + name, value)
       write('color-scheme', theme.mode)
       attribute('mode', theme.mode)
       attribute('theme', theme.key)
     }
-    if (wall !== last?.wall) write('--wall', `url("${wall.url}")`)
+    if (!last || wall !== displayed) {
+      write('--wall', wall ? `url("${wall.url}")` : 'var(--background)')
+      displayed = wall
+    }
     if (opacity !== last?.opacity) write('--opacity', opacity + '%')
     if (blur !== last?.blur) write('--blur', blur + 'px')
     if (motion !== last?.motion) attribute('motion', String(motion))

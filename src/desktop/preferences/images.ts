@@ -1,4 +1,4 @@
-import { themes, type Wallpaper } from '../themes'
+import type { Wallpaper } from '../themes'
 import { CUSTOM } from './state'
 
 export interface ImageStore {
@@ -41,27 +41,5 @@ export const decode: LoadImage = async (url, signal) => {
     await image.decode()
   } finally {
     signal.removeEventListener('abort', cancel)
-  }
-}
-
-// Warm the HTTP cache one still at a time without decoding every theme into memory.
-type RequestImage = (url: string, options: RequestInit) => Promise<Response>
-
-export async function preload(
-  active: Wallpaper,
-  signal: AbortSignal,
-  request: RequestImage = fetch,
-) {
-  for (const {
-    wallpapers: [first],
-  } of themes) {
-    if (signal.aborted) return
-    if (first === active) continue
-    try {
-      const response = await request(first.url, { signal, priority: 'low' })
-      await response.blob()
-    } catch {
-      // A missing image need not prevent other themes loading.
-    }
   }
 }

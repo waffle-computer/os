@@ -3,7 +3,6 @@ import { TerminalStyles } from '../../../src/terminal/appearance'
 import { themes } from '../../../src/desktop/preferences'
 import { parsePalette, terminalAppearance } from '../../../src/desktop/themes/colors'
 import source from '../../../src/desktop/themes/palettes/tokyo-night/colors.toml?raw'
-import { preload } from '../../../src/desktop/preferences/images'
 
 const [tokyo] = themes
 
@@ -78,26 +77,4 @@ test('TOML input can only supply named hex colors and a light or dark mode', () 
     expect(() => parsePalette(invalid)).toThrow()
   const { colors } = parsePalette(source + '\nscript = "ignored"\nwall = "url(x)"')
   expect(colors).toEqual(tokyo.colors)
-})
-
-test('background loading requests only first stills, skips the displayed one and survives failures', async () => {
-  const urls: string[] = []
-  const { signal } = new AbortController()
-  await preload(tokyo.wallpapers[0], signal, async (url) => {
-    urls.push(url)
-    if (urls.length === 1) throw new Error('Offline')
-    return new Response()
-  })
-  expect(urls).toEqual(themes.slice(1).map((theme) => theme.wallpapers[0].url))
-})
-
-test('disposal stops background loading before another request starts', async () => {
-  const controller = new AbortController()
-  const urls: string[] = []
-  await preload(tokyo.wallpapers[0], controller.signal, async (url) => {
-    urls.push(url)
-    controller.abort()
-    return new Response()
-  })
-  expect(urls).toHaveLength(1)
 })
