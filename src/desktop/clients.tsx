@@ -9,7 +9,7 @@ import {
   type DesktopHost,
   type Windows,
 } from './contracts'
-import { FilesApp, type BindFileItem } from './files'
+import { FilesApp, focusFiles, type BindFileItem } from './files'
 import { SettingsApp, SettingsPage, type SettingsPageValue } from './settings'
 import { shortcuts } from './keys'
 import type { Workspaces } from './actions'
@@ -95,7 +95,11 @@ export class Clients {
     if (!model) return
     // The guest may have written since boot, even when this disk has no live watch.
     model.reload()
-    this.mount(app, () => <FilesApp model={model} bindItem={this.#options.bindFileItem} />)
+    this.mount(
+      app,
+      () => <FilesApp model={model} bindItem={this.#options.bindFileItem} />,
+      focusFiles,
+    )
   }
 
   #settings() {

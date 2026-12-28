@@ -112,8 +112,16 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
   )
 }
 
+/** The host can restore focus after mounting a previously open preview. */
+export function focusFiles(root: HTMLElement) {
+  const preview = root.querySelector<HTMLElement>('.wf-preview')
+  const target = preview && !preview.closest('[inert]') ? preview : root
+  target.focus({ preventScroll: true })
+}
+
 function focusPreview(element: HTMLElement) {
   onSettled(() => {
+    if (!element.isConnected) return
     // Removing the file button leaves focus on the body. Respect a newer focus choice.
     const { activeElement, body } = element.ownerDocument
     if (activeElement === body || activeElement?.contains(element))
