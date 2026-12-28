@@ -3,6 +3,7 @@ import {
   BootDataset,
   BootKey,
   BootView,
+  formatFirmwareMeta,
   DiagnosticsAction,
   ProbeStatus,
   type ClipboardLike,
@@ -19,12 +20,11 @@ import { createBootFrame } from './frame'
 import {
   AlertTone,
   BadgeTone,
-  CardMode,
   createActionButton,
   createAlertBanner,
   createBadge,
   createBlockLoader,
-  createCard,
+  createSection,
   createTable,
   type AlertToneValue,
   type BadgeToneValue,
@@ -84,7 +84,7 @@ function buildProbeBadge(doc: Document, probe: DiagnosticProbe): HTMLSpanElement
   return badge
 }
 
-function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElement {
+function buildSection(doc: Document, section: DiagnosticSection): HTMLElement {
   const rows: readonly (readonly TableCellContent[])[] = section.probes.map((probe) => [
     probe.label,
     buildProbeBadge(doc, probe),
@@ -92,12 +92,7 @@ function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElemen
   ])
   const table = createTable(doc, rows)
   table.classList.add('boot-diag-table')
-  const card = createCard(doc, {
-    title: section.title,
-    mode: CardMode.Left,
-    children: table,
-  })
-  return card.root
+  return createSection(doc, section.title, table)
 }
 
 export interface DiagnosticsViewOptions {
@@ -146,14 +141,15 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
   signal.addEventListener('abort', onParentAbort, { once: true })
 
   const content = doc.createElement('div')
-  content.className = 'boot-diag-content'
+  content.setAttribute('role', 'group')
+  content.setAttribute('aria-label', 'Diagnostics')
 
-  const copyButton = buildActionControl(doc, DiagnosticsAction.Copy, 'C', 'COPY REPORT')
-  const rerunButton = buildActionControl(doc, DiagnosticsAction.Rerun, 'R', 'RE-RUN')
-  const backButton = buildActionControl(doc, DiagnosticsAction.Back, 'ESC', 'BACK')
+  const copyButton = buildActionControl(doc, DiagnosticsAction.Copy, 'C', 'Copy report')
+  const rerunButton = buildActionControl(doc, DiagnosticsAction.Rerun, 'R', 'Re-run')
+  const backButton = buildActionControl(doc, DiagnosticsAction.Back, 'Esc', 'Back')
   copyButton.disabled = true
 
-  const { frame, status, bottomBar } = createBootFrame(doc, firmware, BootView.Diagnostics, content)
+  const { frame, status, bottomBar } = createBootFrame(doc, BootView.Diagnostics, content)
   bottomBar.append(copyButton, rerunButton, backButton)
 
   function setStatus(text: string, tone: AlertToneValue = AlertTone.Ok): void {
@@ -174,7 +170,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
     const row = doc.createElement('span')
     row.className = 'boot-status-row boot-diag-loading'
     const label = doc.createElement('span')
-    label.textContent = LOADING_TEXT
+    label.textContent = `${LOADING_TEXT} ${formatFirmwareMeta(firmware)}`
     row.append(createBlockLoader(doc, loadingController.signal), label)
     content.replaceChildren()
     content.append(row)
@@ -184,7 +180,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
     stopLoading()
     const groups = doc.createElement('div')
     groups.className = 'boot-diag-groups'
-    for (const section of report.sections) groups.append(buildSectionCard(doc, section))
+    for (const section of report.sections) groups.append(buildSection(doc, section))
     content.replaceChildren()
     content.append(groups)
   }
@@ -208,7 +204,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
     } catch (error) {
       if (runId !== activeRun || current.signal.aborted || viewController.signal.aborted) return
       stopLoading()
-      content.replaceChildren()
+      content.textContent = formatFirmwareMeta(firmware)
       setStatus(`Diagnostics failed: ${describe(error)}`, AlertTone.Error)
     }
   }

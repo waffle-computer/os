@@ -19,14 +19,10 @@ import { PostResetCloseError } from './reset'
 import { createResetView, type ResetViewHandle } from './reset-view'
 import {
   AlertTone,
-  BadgeTone,
-  CardMode,
   createActionButton,
   createActionListItem,
   createAlertBanner,
-  createBadge,
   createBlockLoader,
-  createCard,
   type ActionListItemElements,
 } from './wos'
 
@@ -80,7 +76,7 @@ const TARGETS: readonly TargetEntry[] = [
     target: BootTarget.Reset,
     shortcut: BootKey.Four,
     label: 'Reset workspace',
-    metaTag: '/HOME/USER',
+    metaTag: '/home/user',
   },
 ]
 
@@ -95,9 +91,9 @@ function isActivationKey(key: string): boolean {
 }
 
 const HINTS: readonly (readonly [hotkey: string, label: string])[] = [
-  ['↑↓/JK', 'Move'],
+  ['↑↓/jk', 'Move'],
   ['1-4', 'Jump'],
-  ['ENTER', 'Select'],
+  ['Enter', 'Select'],
 ]
 
 export const MenuActionKind = {
@@ -155,7 +151,9 @@ function buildTargetRow(doc: Document, entry: TargetEntry): TargetRow {
   const item = createActionListItem(doc, {
     icon: entry.shortcut,
     label: entry.label,
+    meta: isBootTarget(entry) ? undefined : entry.metaTag,
   })
+  item.button.setAttribute('aria-keyshortcuts', entry.shortcut)
   item.button.dataset[BootDataset.Target] = entry.target
   return { entry, item }
 }
@@ -199,22 +197,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const rows = TARGETS.map((entry) => buildTargetRow(doc, entry))
   for (const row of rows) list.append(row.item.button)
 
-  const targetCard = createCard(doc, {
-    title: 'SELECT BOOT TARGET',
-    mode: CardMode.Left,
-    children: list,
-  })
-
-  const caption = doc.createElement('p')
-  caption.className = 'boot-caption'
-  const instructions = 'Select a default boot target.'
-  caption.textContent = instructions
-
-  const {
-    frame: rootFrame,
-    status,
-    bottomBar,
-  } = createBootFrame(doc, firmware, BootView.Root, targetCard.root, caption)
+  const { frame: rootFrame, status, bottomBar } = createBootFrame(doc, BootView.Root, list)
   appendHints(doc, bottomBar)
 
   let view: BootViewValue = BootView.Root
@@ -222,7 +205,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   let resetView: ResetViewHandle | null = null
   let sessionTouched = false
   let touchedSession: BootSession | null = null
-  let effectiveDefault = defaultMode
   let selected = defaultTargetIndex(defaultMode)
   let interrupt = options.interrupt
   let booting = false
@@ -246,16 +228,9 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     resetView = null
   }
 
-  function syncDefaultBadges(): void {
-    for (const row of rows) {
-      row.item.metaEl.replaceChildren()
-      if (!isBootTarget(row.entry)) {
-        row.item.metaEl.append(createBadge(doc, row.entry.metaTag, BadgeTone.Neutral))
-        continue
-      }
-      if (row.entry.mode === effectiveDefault) {
-        row.item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
-      }
+  function syncDefault(mode: ShellModeValue): void {
+    for (const { entry, item } of rows) {
+      if (isBootTarget(entry)) item.metaEl.textContent = entry.mode === mode ? 'DEFAULT' : ''
     }
   }
 
@@ -270,7 +245,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       const row = rows[index]!
       const active = index === selected
       row.item.button.tabIndex = active ? 0 : -1
-      row.item.iconEl.textContent = active ? '▸' : row.entry.shortcut
       if (active) row.item.button.dataset[BootDataset.Selected] = 'true'
       else delete row.item.button.dataset[BootDataset.Selected]
     }
@@ -296,7 +270,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     stop()
     if (signal.aborted) return
     root.dataset[BootDataset.State] = BootState.Menu
-    caption.textContent = instructions
+    status.textContent = ''
     pauseButton?.remove()
   }
 
@@ -320,7 +294,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     pauseButton.addEventListener('pointerdown', choose, { signal })
     bottomBar.prepend(pauseButton)
     const entry = rows[selected]!.entry
-    if (isBootTarget(entry)) caption.textContent = entry.startingText
+    if (isBootTarget(entry)) status.textContent = entry.startingText
     list.addEventListener('pointerdown', pause, { signal })
   }
 
@@ -351,10 +325,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function restoreAfterBootFailure(mode: ShellModeValue, error: unknown): void {
     if (signal.aborted) return
-    if (!(error instanceof PostResetCloseError)) {
-      effectiveDefault = mode
-      syncDefaultBadges()
-    }
+    if (!(error instanceof PostResetCloseError)) syncDefault(mode)
     setBusy(false)
   }
 
@@ -380,7 +351,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const resetIndex = targetIndexOf(BootTarget.Reset)
     const subView = createResetView({
       doc,
-      firmware,
       signal,
       loadSession,
       observeLoad,
@@ -546,7 +516,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   doc.addEventListener('keydown', handleKeyDown, { capture: true, signal })
 
-  syncDefaultBadges()
+  syncDefault(defaultMode)
   showRoot(selected)
 
   return {

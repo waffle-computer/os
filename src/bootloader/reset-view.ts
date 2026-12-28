@@ -1,12 +1,5 @@
 import { ShellMode } from '../shell-mode'
-import {
-  BootDataset,
-  BootKey,
-  BootView,
-  ResetAction,
-  type FirmwareInfo,
-  type ResetActionValue,
-} from './contract'
+import { BootDataset, BootKey, BootView, ResetAction, type ResetActionValue } from './contract'
 import { createBootFrame } from './frame'
 import {
   ResetStage,
@@ -18,13 +11,12 @@ import {
 import {
   AlertTone,
   ButtonTheme,
-  CardMode,
   createActionButton,
   createAlertBanner,
   createBlockLoader,
   createButton,
   createButtonGroup,
-  createCard,
+  createSection,
   type AlertToneValue,
   type ButtonThemeValue,
 } from './wos'
@@ -75,8 +67,8 @@ function buildLockedHint(doc: Document, text: string): HTMLParagraphElement {
 
 function buildStaticBackHint(doc: Document): HTMLElement {
   const hint = createActionButton(doc, {
-    hotkey: 'ESC',
-    label: 'BACK TO MENU',
+    hotkey: 'Esc',
+    label: 'Back to menu',
     interactive: false,
   })
   hint.classList.add('boot-hints')
@@ -85,7 +77,6 @@ function buildStaticBackHint(doc: Document): HTMLElement {
 
 export interface ResetViewOptions extends Omit<ResetControllerOptions, 'onStateChange'> {
   readonly doc: Document
-  readonly firmware: FirmwareInfo
   readonly onBack: () => void
 }
 
@@ -97,14 +88,14 @@ export interface ResetViewHandle {
 }
 
 interface RenderedStage {
-  readonly cardTitle: string
+  readonly title: string
   readonly children: readonly Node[]
   readonly defaultFocus: HTMLButtonElement | null
   readonly bottomNodes: readonly Node[]
   readonly progressLabel?: HTMLSpanElement
 }
 
-function cardTitleFor(state: ResetViewState): string {
+function stageTitle(state: ResetViewState): string {
   if (state.stage === ResetStage.Confirm) return 'CONFIRM WORKSPACE RESET'
   if (state.stage === ResetStage.Running) return 'RESETTING WORKSPACE'
   if (state.stage === ResetStage.ResetDone || state.stage === ResetStage.ErasedDone) {
@@ -118,12 +109,11 @@ function cardTitleFor(state: ResetViewState): string {
 
 /** Build and run the full-screen WOS Reset workspace sub-view. */
 export function createResetView(options: ResetViewOptions): ResetViewHandle {
-  const { doc, firmware, signal, onBack } = options
+  const { doc, signal, onBack } = options
 
-  const cardSlot = doc.createElement('div')
-  cardSlot.className = 'boot-reset-slot'
+  const content = doc.createElement('div')
 
-  const { frame, status, bottomBar } = createBootFrame(doc, firmware, BootView.Reset, cardSlot)
+  const { frame, status, bottomBar } = createBootFrame(doc, BootView.Reset, content)
 
   let loaderAbort: AbortController | null = null
   let activeProgressLabel: HTMLSpanElement | null = null
@@ -191,7 +181,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       delete status.dataset[BootDataset.Error]
     }
     return {
-      cardTitle: 'WORKSPACE READY',
+      title: 'WORKSPACE READY',
       children,
       defaultFocus: bootDesktop,
       bottomNodes: [buildStaticBackHint(doc)],
@@ -216,7 +206,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     if (detail) children.push(buildDetailParagraph(doc, detail))
     children.push(createButtonGroup(doc, [primary, back]))
     return {
-      cardTitle: 'RESET FAILED',
+      title: 'RESET FAILED',
       children,
       defaultFocus: focusPrimary ? primary : back,
       bottomNodes: [buildStaticBackHint(doc)],
@@ -243,13 +233,13 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         () => void controller.confirmReset(),
       )
       const backBarBtn = createActionButton(doc, {
-        hotkey: 'ESC',
-        label: 'BACK TO MENU',
+        hotkey: 'Esc',
+        label: 'Back to menu',
         onClick: leave,
       })
       backBarBtn.dataset[BootDataset.Action] = ResetAction.Back
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children: [
           createAlertBanner(doc, CONFIRM_MESSAGE, AlertTone.Warn),
           createButtonGroup(doc, [cancel, confirm]),
@@ -262,7 +252,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     if (state.stage === ResetStage.Running) {
       const { row, label } = buildProgressNode(state.message)
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children: [row],
         defaultFocus: null,
         bottomNodes: [buildLockedHint(doc, 'Operation in progress...')],
@@ -275,7 +265,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         state.previous === ResetStage.ErasedDone ? ERASED_DONE_MESSAGE : RESET_DONE_MESSAGE
       const { row, label } = buildProgressNode(state.targetLabel)
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children: [createAlertBanner(doc, doneText, AlertTone.Ok), row],
         defaultFocus: null,
         bottomNodes: [buildLockedHint(doc, 'Starting selected target...')],
@@ -300,7 +290,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         leave,
       )
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children: [
           createAlertBanner(doc, state.message, AlertTone.Warn),
           createButtonGroup(doc, [back]),
@@ -332,7 +322,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         createButtonGroup(doc, [back, erase]),
       )
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children,
         defaultFocus: back,
         bottomNodes: [buildStaticBackHint(doc)],
@@ -358,7 +348,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       if (state.detail) children.push(buildDetailParagraph(doc, state.detail))
       children.push(createButtonGroup(doc, [retry, close]))
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children,
         defaultFocus: retry,
         bottomNodes: [buildLockedHint(doc, 'Choose Retry reset or Close session to continue.')],
@@ -369,7 +359,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       const children: Node[] = [createAlertBanner(doc, state.message, AlertTone.Error)]
       if (state.detail) children.push(buildDetailParagraph(doc, state.detail))
       return {
-        cardTitle: cardTitleFor(state),
+        title: stageTitle(state),
         children,
         defaultFocus: null,
         bottomNodes: [buildLockedHint(doc, 'Waiting for the previous session to release.')],
@@ -430,13 +420,8 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     const body = doc.createElement('div')
     body.className = 'boot-reset-body'
     for (const node of rendered.children) body.append(node)
-    const card = createCard(doc, {
-      title: rendered.cardTitle,
-      mode: CardMode.Left,
-      children: body,
-    })
-    cardSlot.replaceChildren()
-    cardSlot.append(card.root)
+    content.replaceChildren()
+    content.append(createSection(doc, rendered.title, body))
     bottomBar.replaceChildren()
     for (const node of rendered.bottomNodes) bottomBar.append(node)
     initialFocusButton = rendered.defaultFocus

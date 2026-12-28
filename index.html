@@ -59,98 +59,34 @@
         display: flex;
         flex: 1;
         flex-direction: column;
-        width: 100%;
         min-height: 0;
-      }
-      #bootloader .boot-topbar {
-        flex: 0 0 auto;
-        display: flex;
-        align-items: center;
-        gap: 1ch;
-        padding: max(calc(var(--theme-row) * 0.5), env(safe-area-inset-top))
-          max(2ch, env(safe-area-inset-right)) calc(var(--theme-row) * 0.5)
-          max(2ch, env(safe-area-inset-left));
-        background: var(--theme-background-modal);
-        box-shadow: inset 0 -2px 0 0 var(--theme-border);
-      }
-      #bootloader .boot-title {
-        flex: 1;
-        display: grid;
-        grid-template-columns: 2ch minmax(0, 1fr);
-        align-items: center;
-        gap: 1ch;
+        padding: max(var(--theme-row), env(safe-area-inset-top))
+          max(var(--gutter), env(safe-area-inset-right)) max(0.5em, env(safe-area-inset-bottom))
+          max(var(--gutter), env(safe-area-inset-left));
+        --gutter: 2ch;
         overflow-wrap: anywhere;
-        color: var(--theme-text);
-        font-size: var(--font-size);
-        font-weight: 600;
-        letter-spacing: 0.06em;
-      }
-      #bootloader .boot-title::before {
-        --mark: url('/src/waffle.svg?inline');
-        content: '';
-        height: var(--theme-row);
-        background-color: var(--theme-text-strong);
-        mask: var(--mark) center / contain no-repeat;
-      }
-      #bootloader .boot-meta {
-        flex-shrink: 0;
-        color: var(--theme-text-muted);
-        white-space: nowrap;
       }
       #bootloader .boot-main {
         flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: var(--theme-row) max(2ch, env(safe-area-inset-right)) var(--theme-row)
-          max(2ch, env(safe-area-inset-left));
-      }
-      #bootloader .boot-kicker {
-        margin: 0 0 var(--theme-row);
-        color: var(--theme-focused-foreground);
-        letter-spacing: 0.06em;
+        overflow: auto;
       }
       #bootloader .boot-note {
         margin: 0;
-        color: var(--theme-text);
-      }
-      #bootloader .boot-post,
-      #bootloader[data-boot-view='root'] .boot-main {
-        display: flex;
-        flex-direction: column;
-      }
-      #bootloader .boot-panel,
-      #bootloader[data-boot-view='root'] .boot-main-inner {
-        width: min(100%, 66ch);
-        margin: auto;
       }
       #bootloader .boot-bottombar {
-        flex: 0 0 auto;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 0.5ch 1ch;
-        padding: calc(var(--theme-row) * 0.5) max(2ch, env(safe-area-inset-right))
-          max(calc(var(--theme-row) * 0.5), env(safe-area-inset-bottom))
-          max(2ch, env(safe-area-inset-left));
-        background: var(--theme-background-modal);
-        box-shadow: inset 0 2px 0 0 var(--theme-border);
+        gap: 0.5em 3ch;
+        padding-top: 0.5em;
+        color: var(--theme-text-muted);
       }
-      @media (max-width: 480px) {
-        #bootloader .boot-topbar,
-        #bootloader .boot-main,
+      @media (max-width: 520px) {
+        #bootloader .boot-frame {
+          --gutter: 1ch;
+        }
         #bootloader .boot-bottombar {
-          padding-left: max(1ch, env(safe-area-inset-left));
-          padding-right: max(1ch, env(safe-area-inset-right));
-        }
-      }
-      @media (max-width: 320px) {
-        #bootloader .boot-meta {
-          display: none;
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        #bootloader {
-          scroll-behavior: auto;
+          gap: 0 2ch;
         }
       }
     </style>
@@ -168,20 +104,13 @@
     </main>
     <section id="bootloader" data-boot-state="post" aria-label="Waffle OS firmware">
       <div class="boot-frame">
-        <div class="boot-topbar">
-          <span class="boot-title">WAFFLE OS FIRMWARE</span>
-          <span class="boot-meta">WASM32-WASI</span>
-        </div>
-        <div class="boot-main boot-post">
-          <div class="boot-panel">
-            <p class="boot-kicker">FIRMWARE POST</p>
-            <p class="boot-note" aria-live="polite">Loading Waffle OS…</p>
-          </div>
+        <div class="boot-main">
+          <p class="boot-note" aria-live="polite">Loading Waffle OS…</p>
         </div>
         <div class="boot-bottombar">
           <button type="button" class="wos-tui-ab" data-boot-trigger>
             <span class="wos-tui-ab-hotkey">F2</span>
-            <span class="wos-tui-ab-content">BOOT MENU</span>
+            <span class="wos-tui-ab-content">Boot menu</span>
           </button>
         </div>
       </div>

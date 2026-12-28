@@ -1,56 +1,12 @@
 @import './wos/wos.css';
 
-#bootloader .boot-main-inner {
-  display: flex;
-  flex-direction: column;
-  gap: calc(var(--theme-row) * 0.75);
-  width: 100%;
-  max-width: 100%;
+#bootloader .boot-status:not(:empty) {
+  margin-top: var(--theme-row);
 }
 
-#bootloader .boot-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-#bootloader .boot-meta-mobile {
-  margin: 0;
-}
-
-#bootloader .boot-caption {
-  margin: 0;
-  color: var(--theme-text-muted);
-}
-
-#bootloader .boot-status {
-  min-height: var(--theme-row);
-  margin: 0;
-  color: var(--theme-text);
-  overflow-wrap: anywhere;
-}
-
-#bootloader .boot-status:empty {
-  min-height: 0;
-  margin-top: 0;
-}
-
-#bootloader .boot-status-pinned {
-  flex: 0 0 auto;
-  min-height: 0;
-  padding: calc(var(--theme-row) * 0.5) max(2ch, env(safe-area-inset-right))
-    calc(var(--theme-row) * 0.5) max(2ch, env(safe-area-inset-left));
-  background: var(--theme-background);
-  box-shadow: inset 0 1px 0 0 var(--theme-border);
-}
-
-#bootloader .boot-status-pinned:empty {
-  display: none;
-}
-
-#bootloader .boot-status-pinned .wos-tui-alert {
-  margin: 0 1ch calc(var(--theme-row) * 0.35) 0;
-  padding: calc(var(--theme-row) * 0.5) 2ch;
+#bootloader .boot-frame > .boot-status:not(:empty) {
+  max-height: 30%;
+  overflow: auto;
 }
 
 #bootloader .boot-reset-body {
@@ -59,27 +15,11 @@
   gap: var(--theme-row);
 }
 
-#bootloader .boot-reset-body .wos-tui-alert {
-  margin: 0 1ch calc(var(--theme-row) * 0.25) 0;
-}
-
-#bootloader .boot-reset-detail {
+#bootloader .boot-reset-detail,
+#bootloader .boot-reset-lock-hint,
+#bootloader .boot-touch-hint {
   margin: 0;
   color: var(--theme-text-muted);
-  overflow-wrap: anywhere;
-}
-
-#bootloader .boot-reset-progress {
-  color: var(--theme-text);
-}
-
-#bootloader .boot-reset-lock-hint {
-  margin: 0;
-  color: var(--theme-text-muted);
-}
-
-#bootloader .boot-status .wos-tui-alert {
-  margin: 0 1ch 1ch 0;
 }
 
 #bootloader .boot-status-row {
@@ -88,73 +28,34 @@
   gap: 1ch;
 }
 
-#bootloader .boot-diag-content {
-  margin: 0;
-}
-
 #bootloader .boot-diag-loading {
   color: var(--theme-text-muted);
 }
 
 #bootloader .boot-diag-groups {
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--theme-row) 2ch;
-}
-
-#bootloader .boot-diag-groups .wos-tui-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-#bootloader .boot-diag-groups .wos-tui-card-body {
-  flex: 1;
-  padding-top: calc(var(--theme-row) * 0.5);
-  padding-bottom: calc(var(--theme-row) * 0.75);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 60ch), 1fr));
+  gap: var(--theme-row) 3ch;
 }
 
 #bootloader .boot-diag-table {
-  border-collapse: separate;
-  border-spacing: 0 2px;
+  table-layout: fixed;
 }
 
-#bootloader .boot-diag-table .wos-tui-td {
-  vertical-align: top;
-}
-
-#bootloader .boot-diag-table .wos-tui-td:nth-child(1) {
+#bootloader .boot-diag-table td:first-child {
   width: 22ch;
-  color: var(--theme-text);
 }
 
-#bootloader .boot-diag-table .wos-tui-td:nth-child(2) {
-  width: 11ch;
-  white-space: nowrap;
+#bootloader .boot-diag-table td:nth-child(2) {
+  width: 10ch;
 }
 
-#bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
+#bootloader .boot-diag-table td:nth-child(3) {
   color: var(--theme-text-muted);
 }
 
-@media (min-width: 960px) {
-  #bootloader .boot-diag-groups {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-#bootloader .wos-tui-ali[data-selected='true'] .wos-tui-badge {
-  background: var(--theme-focused-text);
-  color: var(--theme-focused-foreground);
-}
-
-#bootloader .boot-touch-hint {
-  display: none;
-  margin: 0;
-  color: var(--theme-text-muted);
-}
-
-/* Keep the targets still between a press that stops automatic boot and its click. */
+#bootloader .boot-touch-hint,
 #bootloader[data-boot-state='post'] .boot-bottombar > :not([data-boot-trigger]) {
   display: none;
 }
@@ -171,71 +72,19 @@
   }
 }
 
-@media (max-width: 480px) {
-  #bootloader .boot-status-pinned {
-    padding-left: max(1ch, env(safe-area-inset-left));
-    padding-right: max(1ch, env(safe-area-inset-right));
-  }
-}
-
-@media (max-width: 520px) {
-  #bootloader .boot-meta-desktop {
-    display: none;
-  }
-
-  #bootloader .boot-meta-mobile {
-    display: flex;
-    gap: 1ch;
-  }
-
-  #bootloader .wos-tui-card-right {
-    flex: 1 1 1ch;
-    width: auto;
-    min-width: 1ch;
-  }
-
-  #bootloader .wos-tui-card-title {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
+@container (max-width: 52ch) {
   #bootloader .boot-diag-table .wos-tui-tr {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 1ch;
-    row-gap: calc(var(--theme-row) * 0.15);
-    align-items: center;
+    gap: 0.15em 1ch;
   }
 
-  #bootloader .boot-diag-table .wos-tui-td:nth-child(1),
-  #bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
+  #bootloader .boot-diag-table td:first-child,
+  #bootloader .boot-diag-table td:nth-child(2) {
     width: auto;
   }
 
-  #bootloader .boot-diag-table .wos-tui-td:nth-child(2) {
-    width: auto;
-    justify-self: end;
-  }
-
-  #bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
+  #bootloader .boot-diag-table td:nth-child(3) {
     grid-column: 1 / -1;
-    font-size: 0.92em;
-  }
-}
-
-@media (min-width: 521px) {
-  #bootloader .boot-meta-mobile {
-    display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  #bootloader *,
-  #bootloader *::before,
-  #bootloader *::after {
-    animation: none;
-    transition: none;
   }
 }
