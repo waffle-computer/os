@@ -99,6 +99,31 @@ test('a size received ahead of a local read splits bytes at the exact raw offset
   expect(app.source.resizes).toEqual([INITIAL_GRID])
 })
 
+test('undefined declines immediately while null retries the same request after progress', async () => {
+  const deferred = Promise.withResolvers<void>()
+  let attempts = 0
+  let parsed = false
+  await using app = local({
+    write() {
+      parsed = true
+    },
+    applySize() {},
+    serialize() {
+      attempts++
+      if (attempts === 1) return undefined
+      if (parsed) return state
+      deferred.resolve()
+      return null
+    },
+  })
+  expect(await capture(app.checkpoint)).toBeUndefined()
+  const second = capture(app.checkpoint)
+  await deferred.promise
+  app.source.pushOutput(encode('x'))
+  expect(await second).toMatchObject({ at: 1, state })
+  expect(attempts).toBe(3)
+})
+
 test('deferral yields to more output, abort cancels a retry, and oversize never truncates', async () => {
   let attempts = 0
   let parsed = 0

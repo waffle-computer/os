@@ -12,14 +12,14 @@ export interface ByteOutput {
   write(bytes: Uint8Array): void | Promise<void>
 }
 
-/** The parser needs more input before it can save its state. */
-export const CAPTURE_DEFERRED = Symbol('capture deferred')
+/** A null result keeps the request alive until the parser consumes more bytes. */
+export const CAPTURE_DEFERRED = null
 
 export interface LocalDisplay extends ByteOutput {
   /** Effective grid, never a request for the PTY to resize. */
   applySize(size: TerminalGeometry): void | Promise<void>
-  /** Check the actual grid synchronously. Decline unavailable state with undefined. */
-  serialize(expected: TerminalGeometry): Uint8Array | typeof CAPTURE_DEFERRED | undefined
+  /** Check the actual grid synchronously. Return null to defer or undefined to decline. */
+  serialize(expected: TerminalGeometry): Uint8Array | null | undefined
 }
 
 export interface MirrorDisplay {
