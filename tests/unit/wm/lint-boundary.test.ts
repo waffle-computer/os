@@ -186,6 +186,7 @@ describe('public WM entries', () => {
     ['src/desktop/test.tsx', "import { X } from '@lucide/solid'", false],
     ['src/desktop/test.tsx', "import type { LucideIcon } from '@lucide/solid'", true],
     ['src/desktop/test.tsx', "import X from '@lucide/solid/icons/x'", true],
+    ['src/desktop/test.tsx', "import { X } from '@lucide/solid/icons/index'", false],
     ['desktop-preview/main.tsx', "export { FileText } from '@lucide/solid/icons'", false],
     ['desktop-preview/main.tsx', "void import('@lucide/solid')", false],
     ['desktop-preview/main.tsx', "import { render } from '@solidjs/web'", true],

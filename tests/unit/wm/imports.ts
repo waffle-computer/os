@@ -6,7 +6,7 @@ const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
 const SOLID = CONSUMERS + 'solid.ts'
 const SOLID_PACKAGES = new Set(['solid-js', '@solidjs/web'])
-// Vite serves every JSX module in either catalogue. Import @lucide/solid/icons/<name> instead.
+// Vite serves every JSX module in the catalogue. Import @lucide/solid/icons/<name> instead.
 const ICON_CATALOGUES = new Set(['@lucide/solid', '@lucide/solid/icons'])
 const DIAGNOSTICS_OWNERS = new Map([
   ['@solidjs/diagnostics', 'tests/desktop/solid.dev.ts'],
@@ -45,7 +45,7 @@ export function violations(file: string, text: string): string[] {
       source.type === 'Literal' && typeof source.value === 'string'
         ? source.value
         : DYNAMIC + (callers.at(-1) ?? '<module>')
-    if (!allowed(file, spec) || (!typeOnly && ICON_CATALOGUES.has(spec))) result.push(spec)
+    if (!allowed(file, spec, typeOnly)) result.push(spec)
   }
   const parsed = parseSync(file, text)
   if (parsed.errors.length) throw new Error(`${file}: ${parsed.errors[0]!.message}`)
@@ -92,7 +92,7 @@ function pathOf(file: string, spec: string): string {
     .replace(/\/index$/, '')
 }
 
-function allowed(file: string, spec: string): boolean {
+function allowed(file: string, spec: string, typeOnly: boolean): boolean {
   // Unit tests load staged server files from disk. Only browser code loads live page chunks by URL.
   const unit = file.startsWith('tests/unit/')
   if (spec.startsWith(DYNAMIC)) return unit
@@ -102,6 +102,7 @@ function allowed(file: string, spec: string): boolean {
     return file === SOLID || file.startsWith('src/desktop/') || file.startsWith('desktop-preview/')
   if (/^(?:solid-js|@solidjs)(?:[/?#]|$)/.test(spec)) return false
   const target = pathOf(file, spec)
+  if (!typeOnly && ICON_CATALOGUES.has(target)) return false
   if (file.startsWith(CONSUMERS)) {
     return spec.startsWith('.') && (target.startsWith(CONSUMERS) || PUBLIC.has(target))
   }
