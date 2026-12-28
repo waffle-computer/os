@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { expect, type Page, type Route } from '@playwright/test'
+import { NOTICE } from '../../src/ui/recovery'
 import { command, runShellCapture, shellPid, submit } from './console'
 import {
   closeSession,
@@ -18,6 +19,7 @@ import {
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HTTP_UNAVAILABLE = 503
+const FLUSH_FAILURE = 'injected flush failure'
 
 /**
  * Boot the next runtime through the session's runtime factory with a filesystem whose first flush
@@ -25,7 +27,7 @@ const HTTP_UNAVAILABLE = 503
  * failure goes in through a proxy around the runtime the factory returns.
  */
 async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof current>>) {
-  await session.evaluate((s) => {
+  await session.evaluate((s, failure) => {
     const { platform } = s
     type Runtime = ReturnType<typeof platform.createRuntime>
     type Flush = Runtime['filesystem']['sync']
@@ -35,7 +37,7 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
       async () => {
         if (!failOnce) return flush()
         failOnce = false
-        throw new Error('injected flush failure')
+        throw new Error(failure)
       }
     const forward = <T extends object>(target: T, prop: PropertyKey): unknown => {
       const value: unknown = Reflect.get(target, prop, target)
@@ -57,7 +59,7 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
       platform.createRuntime = create
       return wrapRuntime(create(options))
     }
-  })
+  }, FLUSH_FAILURE)
 }
 
 test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS boot lines', async ({
@@ -125,20 +127,28 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
   await command(page, 'save', 'Synced /home/user to OPFS')
   await command(page, 'sync')
 
-  // Verify filesystem flush failure sets visible saveError and retry clears it during live shell.
+  // The guest redirects stderr. The host reports the failed save outside the PTY.
   await failNextRuntimeFlushOnce(session)
   await closeSession(page)
   await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
   await ready(page)
   const saveFail = await runShellCapture(page, 'save')
+  const message = `Could not save. ${FLUSH_FAILURE}`
   expect(saveFail.code).toBe(1)
-  expect(saveFail.stderr).toContain('injected flush failure')
-  expect(await session.evaluate((s) => s.state.saveError)).toContain('injected flush failure')
-  await expect.poll(() => screen(page)).toContain('injected flush failure')
+  expect(saveFail.stderr).toContain(message)
+  expect(await session.evaluate((s) => s.state.saveError)).toBe(message)
+  const notice = confirmBar(page, NOTICE)
+  await expect(notice.getByText(message, { exact: true })).toBeVisible()
+  expect(await screen(page)).not.toContain(FLUSH_FAILURE)
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(notice).toBeHidden()
+  expect(await session.evaluate((s) => s.state.saveError)).toBe(message)
+
   const saveRetry = await runShellCapture(page, 'save')
   expect(saveRetry.code).toBe(0)
   expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
   expect(await session.evaluate((s) => s.state.saveError)).toBeUndefined()
+  await expect(notice).toBeHidden()
 })
 
 async function hold(page: Page, pattern: string) {
