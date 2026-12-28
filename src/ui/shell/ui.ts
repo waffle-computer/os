@@ -62,8 +62,10 @@ export interface ShellUi {
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void
-  /** The session status changed. */
-  status(text: string): void
+  /** Current host status, replayed on attachment. Only local startup progress sets booting. */
+  status(text: string, booting?: boolean): void
+  /** While the presentation obscures the log, the host also shows notices in the bar. */
+  readonly coversSystemLog?: boolean
   /** The window manager asked for a new terminal (its chord or the phone overview). */
   newTerminal(output?: string): void
   /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */

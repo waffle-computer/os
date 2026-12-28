@@ -10,7 +10,7 @@ import {
   type BannerAction,
   type ConfirmBar,
 } from './confirm-bar'
-import type { StatusLine } from './status'
+import type { Status, StatusLine } from './status'
 
 /** A detached presentation cannot display its own retry. Keep the same host and running boot. */
 export function offerPresentationRetry(
@@ -233,6 +233,7 @@ export class Recovery {
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string, { untilShell = false } = {}): void {
     if (this.#failure || this.#retained) return
+    const previous = this.#status.get()
     this.#untilShell = untilShell
     this.#bar.showNotice({
       id: NOTICE,
@@ -245,6 +246,7 @@ export class Recovery {
         },
       ],
     })
+    this.#endProgress(previous, previous.text)
   }
 
   shellStarted(): void {
@@ -402,17 +404,25 @@ export class Recovery {
     ]
   }
 
-  /** Aborts a pending failed-reset question (the session is stopping). */
+  /** A new attachment during shutdown must not replay the cancelled boot. */
   cancel(): void {
+    const previous = this.#status.get()
     if (!this.#retire()) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
+    this.#endProgress(previous, '')
+  }
+
+  /** A prompt callback may already have published the next status. */
+  #endProgress(previous: Status, text: string): void {
+    if (previous.booting && previous === this.#status.get()) this.#status.announce(text)
   }
 
   /** A status listener can retire this failure or publish a newer one synchronously. */
   #announce(text: string, suffix?: string, booting = false): boolean {
     const failure = this.#failure
     this.#status.announce(text, suffix, booting)
-    return failure === this.#failure && text === this.#status.get().text
+    const current = this.#status.get()
+    return failure === this.#failure && text === current.text && booting === current.booting
   }
 
   /** The session moved on: the status follows, and a recovery banner no longer applies. */

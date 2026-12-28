@@ -114,7 +114,13 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       { once: true },
     )
     if (context.following) ui.following(context.following.mirrors)
-    page.status.subscribe(({ text }) => ui.status(text), signal)
+    page.status.subscribe(({ text, booting }) => {
+      try {
+        ui.status(text, booting)
+      } catch (error) {
+        if (!signal.aborted) binding.fail(error)
+      }
+    }, signal)
     wm.engine.frame.subscribe(() => this.#renderKeys(binding), signal)
     this.#renderKeys(binding)
     return wm.keys
@@ -196,7 +202,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
   notice(message: string): boolean {
     if (!this.#log || this.#following) return false
     this.#log.notice(message)
-    return this.#bootId === undefined
+    return this.#bootId === undefined && !this.#ui?.coversSystemLog
   }
 
   awaitFirst(): void {

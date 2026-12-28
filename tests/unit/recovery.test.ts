@@ -94,6 +94,37 @@ describe('Recovery', () => {
     expect(status.get().text).toBe('Booting')
   })
 
+  test('a wait published during progress keeps its banner even with identical text', () => {
+    const { bar, status, recovery } = setup()
+    const controller = new AbortController()
+    status.subscribe(({ text, booting }) => {
+      if (booting) recovery.booting({ message: text, wait: Wait.StorageHandoff })
+    }, controller.signal)
+    recovery.booting({ message: 'Opening storage' })
+    controller.abort()
+    expect(status.get().booting).toBe(false)
+    expect(bar.activeId).toBe(RecoveryBanner.Waiting)
+  })
+
+  test('a failure published while a notice is drawn keeps its status and Retry', () => {
+    const { owner, view, status, recovery, calls } = setup()
+    view.dispose()
+    const shown: BannerOptions[] = []
+    const update = (prompt: BannerOptions | null) => {
+      if (!prompt) return
+      shown.push(prompt)
+      if (prompt.id === NOTICE) recovery.unavailable('Storage unavailable')
+    }
+    const binding = owner.attach(() => ({ update, dispose() {} }))
+    recovery.booting()
+    recovery.notice('Save failed')
+    expect(status.get()).toMatchObject({ text: 'Storage unavailable', booting: false })
+    expect(shown.at(-1)?.id).toBe(RecoveryBanner.Error)
+    run(shown.at(-1)?.actions[0])
+    expect(calls).toEqual(['reopen'])
+    binding.dispose()
+  })
+
   test('retention takes precedence over a failed reset, reload progress and a closed reboot', () => {
     const retained: State = {
       phase: Phase.Failed,

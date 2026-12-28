@@ -1,6 +1,6 @@
 import { expect, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { FailedLoad } from '../../src/session/load'
-import { Phase, type State } from '../../src/session/state'
+import { Phase, Wait, type State } from '../../src/session/state'
 import {
   desktopSnapshot,
   desktopTarget,
@@ -9,7 +9,7 @@ import {
   setLayoutMode,
 } from '../../src/ui/desktop'
 import { createShellHost } from '../../src/ui/page-host'
-import { NOTICE, offerPresentationRetry } from '../../src/ui/recovery'
+import { NOTICE, offerPresentationRetry, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import type { DesktopPresentation, ShellUi, ShellUiContext } from '../../src/ui/shell/ui'
 import { ShellWm } from '../../src/ui/shell/wm'
@@ -149,6 +149,116 @@ test('the desktop shares the page output, the first shell and the active session
   }
 })
 
+test('an attachment replays local progress but never a wait, follower or cancelled boot as loading', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, presentation, session, publish, ui, banner } = fixture
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
+  using status = spyOn(ui, 'status')
+  const message = 'Opening workspace'
+  try {
+    const view = host.attach(slots, target.defaults)
+    const starting = host.start()
+    expect(status).toHaveBeenLastCalledWith('Opening terminal…', true)
+    await starting
+    view.dispose()
+    status.mockClear()
+    publish({ phase: Phase.Booting, message })
+    expect(status).not.toHaveBeenCalled()
+    const replacement = host.attach(slots, target.defaults)
+    expect(status.mock.calls).toEqual([[message, true]])
+    publish({ phase: Phase.Booting, message, wait: Wait.PreviousOwner })
+    expect(status).toHaveBeenLastCalledWith(message, false)
+    expect(banner()).toBe(RecoveryBanner.Waiting)
+    publish({ phase: Phase.Following, message })
+    expect(banner()).toBe(RecoveryBanner.Following)
+    publish({ phase: Phase.Booting, message })
+    expect(status).toHaveBeenLastCalledWith(message, true)
+    replacement.dispose()
+    publish({ phase: Phase.Booting, closing: true })
+    host.attach(slots, target.defaults)
+    expect(status).toHaveBeenLastCalledWith('', false)
+    expect(slots.status.hasAttribute('data-booting')).toBe(false)
+    publish({ phase: Phase.Booting, message })
+    await session.onStopping!()
+    expect(status).toHaveBeenLastCalledWith('', false)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
+test('a covered log keeps the notice and the bar shows it across reattachment', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, presentation, session, ui, banner, button } = fixture
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
+  using status = spyOn(ui, 'status')
+  try {
+    const view = host.attach(slots, target.defaults)
+    await host.start()
+    session.onSaveError!('Visible log')
+    expect(host.visibleLines()).toContain('Visible log')
+    expect(banner()).toBeUndefined()
+    Object.assign(ui, { coversSystemLog: true })
+    session.onSaveError!('Disk full')
+    expect(host.visibleLines()).toContain('Disk full')
+    expect(banner()).toBe(NOTICE)
+    expect(status).toHaveBeenLastCalledWith('Booting', false)
+    view.dispose()
+    status.mockClear()
+    host.attach(slots, target.defaults)
+    expect(status.mock.calls).toEqual([['Booting', false]])
+    expect(banner()).toBe(NOTICE)
+    button()!.click()
+    expect(banner()).toBeUndefined()
+    expect(slots.status.hasAttribute('data-booting')).toBe(false)
+  } finally {
+    await host.shutdown()
+  }
+})
+
+function retryHost({ roots, slots, presentation }: ReturnType<typeof presentationFixture>) {
+  const panic = document.createElement('pre')
+  document.body.append(panic)
+  const report = (error: unknown): void =>
+    offerPresentationRetry(panic, error, () => host.attach(slots, target.defaults), host.signal)
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target, onPresentationError: report })
+  return { host, panic, target }
+}
+
+test('a failed progress update retires only the presenter and Retry replays the current failure', async () => {
+  using fixture = presentationFixture()
+  const { slots, session, publish, ui, banner, button } = fixture
+  using open = spyOn(session, 'open')
+  using status = spyOn(ui, 'status')
+  const { host, panic, target } = retryHost(fixture)
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    const original = fixture.context()
+    status.mockImplementationOnce(() => {
+      throw new Error('Loading view failed')
+    })
+    publish({ phase: Phase.Booting, message: 'Opening workspace' })
+    expect(original.signal.aborted).toBe(true)
+    publish({ phase: Phase.Failed, message: 'Storage unavailable' })
+    await Promise.resolve()
+    expect(panic.textContent).toContain('Loading view failed')
+    panic.querySelector('button')!.click()
+    expect(status).toHaveBeenLastCalledWith('Storage unavailable', false)
+    expect(banner()).toBe(RecoveryBanner.Error)
+    expect(open).toHaveBeenCalledTimes(1)
+    button()!.click()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(status).toHaveBeenLastCalledWith('Booting', true)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
 test('the presenter handles app focus, focus restoration and close on the existing WM', async () => {
   using fixture = presentationFixture()
   const { roots, slots, presentation, focus, close } = fixture
@@ -207,12 +317,7 @@ test('a retired desktop retries outside the stage and keeps the live session and
   const { roots, slots, presentation, session, publish } = fixture
   using open = spyOn(session, 'open')
   using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
-  const panic = document.createElement('pre')
-  document.body.append(panic)
-  const report = (error: unknown): void =>
-    offerPresentationRetry(panic, error, () => host.attach(slots, target.defaults), host.signal)
-  const target = desktopTarget(presentation)
-  const host = createShellHost({ roots, target, onPresentationError: report })
+  const { host, panic, target } = retryHost(fixture)
   try {
     host.attach(slots, target.defaults)
     await host.start()
