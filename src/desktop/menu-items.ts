@@ -1,3 +1,4 @@
+import { createMemo, from } from 'solid-js'
 import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'
 import {
@@ -80,9 +81,10 @@ function programItem(
   }
 }
 
-export function menuItems(d: Desktop, target: string | null): readonly Command[] {
+export function menuItems(d: Desktop, target: string | null) {
   const { wm, spaces, clients } = d
   const output = spaces.current()
+  const layout = createMemo(() => spaces.output()?.layout)
   const phone = output.presentation === Presentation.Single
   // A new WM frame may already exist before the presenter has dismissed the old list.
   const current = () =>
@@ -98,14 +100,13 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       wm.views.executeCommand(d.doc, id, windowId)
     },
     lock: spaces.primary ? () => d.show(Panel.Lock) : undefined,
-    apps: [App.Files, App.Settings, App.Editor, App.Terminal]
-      .filter((app) => clients.available(app))
-      .map((app) => ({
-        title: app,
-        icon: CommandIcon[app],
-        image: appIcons[app],
-        run: () => clients.open(app),
-      })),
+    apps: [App.Files, App.Settings, App.Editor, App.Terminal].map((app) => ({
+      title: app,
+      icon: CommandIcon[app],
+      image: appIcons[app],
+      available: createMemo(() => clients.available(app)),
+      run: () => clients.open(app),
+    })),
     settings: (spaces.primary ? Object.values(SettingsPage) : []).map((page) => ({
       title: page,
       run: () => clients.openSettings(page),
@@ -119,11 +120,11 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
           run: () => d.services.cards.choose(look),
         }))
       : undefined,
-    layouts: layouts.map((layout) => ({
-      title: layoutTitles[layout],
-      hint: output.layout === layout ? 'Current' : '',
+    layouts: layouts.map((mode) => ({
+      title: layoutTitles[mode],
+      hint: () => (layout() === mode ? 'Current' : ''),
       run: () => {
-        if (current()) wm.setLayout(layout, output.id)
+        if (current()) wm.setLayout(mode, output.id)
       },
     })),
     workspaces: workspaces(d, selected, current),
@@ -139,30 +140,44 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
     }),
     themes: spaces.primary ? themeItems(d) : undefined,
   })
-  const unavailable = new Set<string>()
-  if (!d.services.canOpenTerminal()) unavailable.add(WmShortcut.NewTerminal)
-  if (!spaces.primary) unavailable.add(WmShortcut.ToggleOverview)
-  for (const item of ARRANGE_ENTRIES) {
-    if (target && wm.engine.check(item.command(target))) unavailable.add(item.id)
-  }
-  return list.filter((item) => !item.command || !unavailable.has(item.command))
+  const commands = createMemo(() => {
+    // Recheck the same captured actions when the layout changes under the open launcher.
+    layout()
+    const unavailable = new Set<string>()
+    if (!d.services.canOpenTerminal()) unavailable.add(WmShortcut.NewTerminal)
+    if (!spaces.primary) unavailable.add(WmShortcut.ToggleOverview)
+    for (const item of ARRANGE_ENTRIES) {
+      if (target && wm.engine.check(item.command(target))) unavailable.add(item.id)
+    }
+    return list.filter((item) =>
+      item.command ? !unavailable.has(item.command) : item.available?.() !== false,
+    )
+  })
+  const files = createMemo(() => {
+    const model = spaces.primary && d.services.files()
+    if (!model) return []
+    return from<readonly Command[]>((publish) => {
+      publish([])
+      return followFileItems(d, model, publish)
+    })
+  })
+  return createMemo(() => (files().length ? commands().concat(files()) : commands()))
 }
 
-export function followFileItems(
-  d: Desktop,
-  model: FilesModel,
-  publish: (files: Command[]) => void,
-) {
+type FileCommand = Command & Pick<FileEntry, 'ino'>
+
+function followFileItems(d: Desktop, model: FilesModel, publish: (files: Command[]) => void) {
   // The panel and its keyboard selection both use command identity.
-  let rows = new Map<string, Command>()
-  function row({ name, path, kind }: FileEntry): Command {
+  let rows = new Map<string, FileCommand>()
+  function row({ name, path, kind, ino }: FileEntry): FileCommand {
     const icon = kind === Kind.Directory ? CommandIcon.Folder : CommandIcon.File
     const existing = rows.get(path)
-    if (existing?.icon === icon) return existing
+    if (existing?.ino === ino && existing.icon === icon) return existing
     return {
       group: CommandGroup.Files,
       title: name,
       icon,
+      ino,
       hint: path,
       run() {
         if (d.signal.aborted || d.services.files() !== model || rows.get(path) !== this) return
@@ -174,7 +189,7 @@ export function followFileItems(
   return model.followSearch((entries) => {
     if (d.signal.aborted || d.services.files() !== model) return
     if (!entries) d.notice('Files are unavailable')
-    const next = new Map<string, Command>()
+    const next = new Map<string, FileCommand>()
     for (const entry of entries ?? []) next.set(entry.path, row(entry))
     rows = next
     publish(Array.from(rows.values()))

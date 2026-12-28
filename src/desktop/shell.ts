@@ -1,11 +1,11 @@
-import { createEffect, createRoot, createSignal, type Accessor } from 'solid-js'
+import { createRoot, createSignal, type Accessor } from 'solid-js'
 import { LayerKind, OVERVIEW_LAYER, WindowKind, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
 import { onRelease } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
-import { followFileItems, menuItems } from './menu-items'
+import { menuItems } from './menu-items'
 import type { Preferences } from './preferences'
 import { CommandGroup, type Command } from './commands/list'
 import { SettingsPage } from './settings'
@@ -29,13 +29,12 @@ export class Desktop {
   readonly #surface: HTMLElement
   readonly #layer: HTMLElement
   readonly #notice = createSignal('')
-  readonly #items = createSignal<readonly Command[]>([])
+  #commands?: ReturnType<typeof menuItems>
   readonly #suspended = new Set<HTMLElement>()
   #owned?: LayerEntry & { id: PanelName }
   #registration?: AbortController
   #returnTo?: HTMLElement
   #timer?: number
-  #stopSearch?: () => void
 
   constructor(
     root: HTMLElement,
@@ -127,7 +126,9 @@ export class Desktop {
     // Track the whole frame even when two consecutive layers have the same panel id.
     return this.panel() === Panel.Context ? this.#context : undefined
   }
-  readonly commands = this.#items[0]
+  get commands() {
+    return this.panel() === Panel.Commands ? this.#commands : undefined
+  }
   readonly message = this.#notice[0]
   activePanel() {
     return desktopPanels.find((id) => this.wm.isOpen(id))
@@ -225,8 +226,10 @@ export class Desktop {
     const id = engine.focusedId
     const target = id && engine.get(id)?.output === this.spaces.outputId ? id : null
     const { presentation } = this.spaces.current()
-    const commands = menuItems(this, target)
-    this.#items[1](commands)
+    this.#commands = createRoot((dispose) => {
+      onRelease(lifetime, dispose)
+      return menuItems(this, target)
+    })
     // A resize can change the available commands while the launcher holds focus.
     engine.frame.subscribe((frame) => {
       if (frame.outputs.get(this.spaces.outputId)?.presentation === presentation) return
@@ -234,30 +237,13 @@ export class Desktop {
         if (!lifetime.aborted) this.dismiss()
       })
     }, lifetime)
-    if (!this.spaces.primary) return
-    // Home can finish opening after the launcher already took focus.
-    this.#stopSearch = createRoot((dispose) => {
-      createEffect(
-        () => this.services.files(),
-        (model) => {
-          this.#items[1](commands)
-          if (model)
-            return followFileItems(this, model, (files) => this.#items[1](commands.concat(files)))
-        },
-      )
-      return dispose
-    })
   }
   #restore(restoreFocus = true) {
     const previous = this.#returnTo
     this.#returnTo = undefined
     const ownsFocus = this.#ownsFocus()
     this.#context = undefined
-    if (this.#owned?.id === Panel.Commands) {
-      this.#stopSearch?.()
-      this.#stopSearch = undefined
-      this.#items[1]([])
-    }
+    this.#commands = undefined
     // Hiding the layer alone can leave its button focused until the next render.
     const active = this.doc.activeElement as HTMLElement | null
     if (this.#layer.contains(active) && typeof active?.blur === 'function') active.blur()
@@ -287,7 +273,7 @@ export class Desktop {
     this.#restore(restoreFocus)
   }
   pickCommand(item: Command) {
-    if (this.#owned?.id !== Panel.Commands || !this.commands().includes(item)) return
+    if (this.#owned?.id !== Panel.Commands || !this.#commands?.().includes(item)) return
     if (item.selectPath) {
       const path = item.run()
       if (!path) this.dismiss()

@@ -7,6 +7,26 @@ const Navigation = {
   Pick: 'command-panel.pick',
 } as const
 
+const NO_SELECTION = -1
+
+export interface Choice {
+  readonly query: string
+  readonly item: Command | undefined
+  readonly index: number
+}
+
+/** Only an edited query can restore the default after an explicit choice disappears. */
+export function retainChoice(
+  previous: Choice | undefined,
+  query: string,
+  items: readonly Command[],
+): Choice | undefined {
+  if (previous?.query !== query) return
+  if (!previous.item || items[previous.index] === previous.item) return previous
+  const index = items.indexOf(previous.item)
+  return { query, index, item: items[index] }
+}
+
 interface Selection {
   items(): readonly Command[]
   active(): number
@@ -22,7 +42,10 @@ export function bindNavigation(
 ) {
   function move(delta: number) {
     const count = selection.items().length
-    if (count) selection.select((selection.active() + delta + count) % count)
+    if (!count) return
+    const active = selection.active()
+    if (active === NO_SELECTION) return selection.select(delta > 0 ? 0 : count - 1)
+    selection.select((active + delta + count) % count)
   }
   const scope = keys.scope(input, {
     bindings: [

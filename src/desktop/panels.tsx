@@ -217,14 +217,16 @@ export function Panels(props: { desktop: Desktop }) {
       <Match when={props.desktop.context} keyed>
         {(context) => <ContextMenu desktop={props.desktop} context={context} />}
       </Match>
-      <Match when={props.desktop.panel() === Panel.Commands}>
-        <CommandPanel
-          keys={props.desktop.panelKeys}
-          items={props.desktop.commands()}
-          shortcut={props.desktop.shortcut}
-          onDismiss={() => props.desktop.dismiss()}
-          onPick={(item) => props.desktop.pickCommand(item)}
-        />
+      <Match when={props.desktop.commands} keyed>
+        {(commands) => (
+          <CommandPanel
+            keys={props.desktop.panelKeys}
+            items={commands()}
+            shortcut={props.desktop.shortcut}
+            onDismiss={() => props.desktop.dismiss()}
+            onPick={(item) => props.desktop.pickCommand(item)}
+          />
+        )}
       </Match>
       <Match when={props.desktop.panel() === Panel.System}>
         <SystemMenu desktop={props.desktop} />

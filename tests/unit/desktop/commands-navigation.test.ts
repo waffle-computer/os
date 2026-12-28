@@ -1,9 +1,25 @@
 import { expect, test } from 'bun:test'
 import { commandList, type Command } from '../../../src/desktop/commands/list'
-import { bindNavigation } from '../../../src/desktop/commands/navigation'
+import { bindNavigation, retainChoice } from '../../../src/desktop/commands/navigation'
 import { bindDesktopKeys } from '../../../src/desktop/keys'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { createViews } from '../wm/harness'
+
+test('a choice follows its command through insertions and stays lost until a query edit', () => {
+  const items = commandList({ target: 'first', execute() {} })
+  const query = 'window'
+  const item = items[0]!
+  const inserted = { ...item }
+  const updated = [inserted].concat(items)
+  expect(retainChoice(undefined, query, updated)).toBeUndefined()
+  const moved = retainChoice({ query, item, index: 0 }, query, updated)
+  expect(moved?.item).toBe(item)
+  expect(moved?.index).toBe(1)
+  const missing = retainChoice(moved, query, [inserted])
+  expect(missing).toEqual({ query, item: undefined, index: -1 })
+  expect(retainChoice(missing, query, updated)).toBe(missing)
+  expect(retainChoice(missing, query + ' ', updated)).toBeUndefined()
+})
 
 test('the search field alone owns wraparound and picking for its mounted lifetime', () => {
   const { views, doc, root, abort } = createViews()
@@ -37,6 +53,14 @@ test('the search field alone owns wraparound and picking for its mounted lifetim
     expect(press('Enter', { isComposing: true })).toBe(false)
     expect(press('Enter')).toBe(true)
     expect(picked).toEqual([items[0]!])
+    active = -1
+    expect(press('Enter')).toBe(true)
+    expect(picked).toHaveLength(1)
+    press('ArrowUp')
+    expect(active).toBe(items.length - 1)
+    active = -1
+    press('ArrowDown')
+    expect(active).toBe(0)
     close.focus()
     expect(press('Enter')).toBe(false)
     expect(press('ArrowDown')).toBe(false)

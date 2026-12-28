@@ -12,8 +12,8 @@ import X from '@lucide/solid/icons/x'
 import type { HostedKeys } from '../../wm'
 import { WaffleMark } from '../mark'
 import { commandIcon } from './icons'
-import { CommandGroup, commandSearch, type Command } from './list'
-import { bindNavigation } from './navigation'
+import { CommandGroup, commandHint, commandSearch, type Command } from './list'
+import { bindNavigation, retainChoice, type Choice } from './navigation'
 import './panel.css'
 
 export interface CommandPanelProps {
@@ -43,15 +43,10 @@ export function CommandPanel(props: CommandPanelProps) {
   const [query, setQuery] = createSignal('')
   const search = createMemo(() => commandSearch(props.items))
   const items = createMemo(() => search()(query()))
-  // Keep the highlighted command when file results join the current query.
-  const [selected, setSelected] = createSignal<Command | undefined>(() => {
-    query()
-    return undefined
-  })
-  const active = createMemo(() => {
-    const row = selected()
-    return row ? Math.max(0, items().indexOf(row)) : 0
-  })
+  const [selected, setSelected] = createSignal<Choice | undefined>((previous) =>
+    retainChoice(previous, query(), items()),
+  )
+  const active = createMemo(() => selected()?.index ?? 0)
   createEffect(
     query,
     () => {
@@ -60,8 +55,13 @@ export function CommandPanel(props: CommandPanelProps) {
     { defer: true },
   )
 
+  function highlight(index: number) {
+    const item = items()[index]
+    if (item && selected()?.item !== item) setSelected({ query: query(), item, index })
+  }
+
   function select(index: number) {
-    setSelected(items()[index])
+    highlight(index)
     list.children.item(index)?.scrollIntoView({ block: 'nearest' })
   }
 
@@ -114,7 +114,7 @@ export function CommandPanel(props: CommandPanelProps) {
           autocapitalize='off'
           spellcheck='false'
           enterkeyhint='go'
-          onInput={(event) => setQuery(event.currentTarget.value.trim())}
+          onInput={(event) => setQuery(event.currentTarget.value)}
         />
         <button type='button' aria-label='Dismiss' onClick={() => props.onDismiss()}>
           <kbd>Esc</kbd>
@@ -144,10 +144,10 @@ export function CommandPanel(props: CommandPanelProps) {
             const verb = programVerb(item)
             const action = verb && verb + ' executable path'
             const size = !item.command && item.group === CommandGroup.Apps ? 25 : 18
-            const hint = item.command ? props.keys.label(item.command) : item.hint
+            const hint = () => (item.command ? props.keys.label(item.command) : commandHint(item))
             return (
               <div role='presentation'>
-                <Show when={!query() && items()[index() - 1]?.group !== item.group}>
+                <Show when={!query().trim() && items()[index() - 1]?.group !== item.group}>
                   <small aria-hidden='true'>{item.group}</small>
                 </Show>
                 <button
@@ -155,12 +155,12 @@ export function CommandPanel(props: CommandPanelProps) {
                   id={optionId(index())}
                   role='option'
                   aria-label={action ? action + ' for ' + item.title : item.title}
-                  aria-description={hint ?? item.group}
+                  aria-description={hint() ?? item.group}
                   aria-selected={active() === index() ? 'true' : 'false'}
                   tabindex={OUTSIDE_TAB_ORDER}
                   onMouseDown={(event) => event.preventDefault()}
                   onPointerMove={(event) => {
-                    if (event.pointerType === 'mouse') setSelected(item)
+                    if (event.pointerType === 'mouse') highlight(index())
                   }}
                   onClick={() => pick(item)}
                 >
@@ -172,10 +172,10 @@ export function CommandPanel(props: CommandPanelProps) {
                     )}
                   </span>
                   <span class='command-name' dir='auto'>
-                    {action ? item.title + ' · ' + hint : item.title}
+                    {action ? item.title + ' · ' + hint() : item.title}
                   </span>
                   <span class='command-hint' dir='auto'>
-                    {action ?? hint ?? (query() && item.group)}
+                    {action ?? hint() ?? (query().trim() && item.group)}
                   </span>
                 </button>
               </div>

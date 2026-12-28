@@ -55,7 +55,8 @@ export type CommandItem = {
   readonly icon?: CommandIconValue
   /** A trusted thumbnail URL from the desktop's asset catalogue. */
   readonly image?: string
-  readonly hint?: string
+  readonly hint?: string | (() => string)
+  available?(): boolean
 } & (
   | { readonly selectPath: true; run(): string | undefined }
   | { readonly selectPath?: false; run(): void }
@@ -157,13 +158,17 @@ function groupOrNames(item: Command) {
   return item.aliases?.map((path) => path.slice(path.lastIndexOf('/') + 1)).join(' ')
 }
 
+export function commandHint(item: Command) {
+  return typeof item.hint === 'function' ? item.hint() : item.hint
+}
+
 /** Search all providers together, keeping title hits ahead of equally strong metadata hits. */
 export function commandSearch(items: readonly Command[]) {
   const defaults = items.some((item) => item.group === CommandGroup.Programs)
     ? items.filter((item) => item.group !== CommandGroup.Programs)
     : items
   const index = fuzzysort.snapshot(items, {
-    keys: ['title', groupOrNames, (item) => item.aliases?.join(' ') ?? item.keywords, 'hint'],
+    keys: ['title', groupOrNames, (item) => item.aliases?.join(' ') ?? item.keywords, commandHint],
   })
   return (text: string): readonly Command[] => {
     const query = text.trim()
