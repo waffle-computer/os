@@ -3,7 +3,7 @@ import {
   type FileEntry,
   fileError,
   HOME_PATH,
-  isMissingPath,
+  isInvalidFolder,
   Kind,
   MANUAL_REFRESH,
 } from '../../session/home/files'
@@ -49,8 +49,7 @@ export class FilesModel {
   private all: readonly FileEntry[] = []
   private index?: Promise<readonly FileEntry[]>
   private scan?: AbortController
-  private request = 0
-  private loading?: Load
+  private loading?: { mode: Load; demand?: Refresh }
   private dirty?: Refresh
   private disposed = false
   private current: FilesState = {
@@ -97,10 +96,9 @@ export class FilesModel {
     this.refresh()
     return () => {
       this.listeners.delete(listener)
-      if (this.listeners.size || this.loading !== Load.Watch) return
-      this.request++
+      if (this.listeners.size || this.loading?.mode !== Load.Watch) return
+      this.preserveRefresh()
       this.loading = undefined
-      this.dirty ??= Load.Watch
       this.refresh()
     }
   }
@@ -223,7 +221,7 @@ export class FilesModel {
   async dispose() {
     if (this.disposed) return
     this.disposed = true
-    this.request++
+    this.loading = undefined
     this.listeners.clear()
     this.invalidateSearch()
     this.searches.clear()
@@ -257,6 +255,11 @@ export class FilesModel {
     this.refresh()
   }
 
+  // A new listing can satisfy an interrupted refresh. Keep the demand until it succeeds.
+  private preserveRefresh() {
+    if (this.dirty !== Load.Reload) this.dirty = this.loading?.demand ?? this.dirty
+  }
+
   private refresh() {
     if (this.disposed || !this.dirty || this.loading || this.current.saving) return
     if (!this.listeners.size && this.dirty === Load.Watch) return
@@ -266,7 +269,7 @@ export class FilesModel {
 
   private async mutate(work: () => Promise<void>) {
     if (this.disposed || this.current.saving) return false
-    this.request++
+    this.preserveRefresh()
     this.loading = undefined
     this.update({ saving: true, error: undefined })
     try {
@@ -304,7 +307,7 @@ export class FilesModel {
     }
   }
 
-  private skipMissing(mode: typeof Load.Back | typeof Load.Forward) {
+  private skipInvalidFolder(mode: typeof Load.Back | typeof Load.Forward) {
     const history = mode === Load.Back ? this.previous : this.next
     history.pop()
     const navigation = this.navigation(this.current.path, this.current.preview)
@@ -315,8 +318,9 @@ export class FilesModel {
 
   private async load(target: string, mode: Load = Load.Open): Promise<void> {
     if (this.disposed || this.current.saving) return
-    const request = ++this.request
-    this.loading = mode
+    this.preserveRefresh()
+    const request = { mode, demand: this.dirty }
+    this.loading = request
     this.dirty = undefined
     const refresh = mode === Load.Watch || mode === Load.Reload
     const history = mode === Load.Back || mode === Load.Forward
@@ -325,16 +329,16 @@ export class FilesModel {
     try {
       // History contains only folders. Never preview a file that replaced one.
       const file = !folder && (await this.port.kind(target)) === Kind.File
-      if (this.request !== request) return
+      if (this.loading !== request) return
       const path = file ? target.slice(0, target.lastIndexOf('/')) : target
       const entries = await this.port.list(path)
       listedTarget = true
-      if (this.request !== request) return
+      if (this.loading !== request) return
       const home = path === HOME_PATH ? entries : await this.port.list(HOME_PATH)
-      if (this.request !== request) return
+      if (this.loading !== request) return
       const preview = file ? await this.preview(entries, target) : undefined
       const places = await this.places(home, path)
-      if (this.request !== request) return
+      if (this.loading !== request) return
       if (!refresh) this.record(path, mode)
       this.loading = undefined
       this.all = entries
@@ -349,19 +353,18 @@ export class FilesModel {
         error: refresh ? this.current.error : undefined,
       })
     } catch (error) {
-      if (this.request !== request) return
+      if (this.loading !== request) return
       // A failed Places lookup says nothing about the target folder.
-      const missing = !listedTarget && isMissingPath(error)
-      if (missing && history) return this.skipMissing(mode)
+      const invalid = !listedTarget && isInvalidFolder(error)
+      if (!refresh) this.preserveRefresh()
+      if (invalid && history) return this.skipInvalidFolder(mode)
       this.update({ error: fileError(error) })
-      if (!refresh || this.request !== request || target === HOME_PATH) return
+      if (!refresh || this.loading !== request || target === HOME_PATH) return
       if (target !== this.current.path) return this.load(this.current.path, mode)
-      if (missing) return this.load(HOME_PATH, mode)
+      if (invalid) return this.load(HOME_PATH, mode)
     } finally {
-      if (this.request === request) {
-        this.loading = undefined
-        this.refresh()
-      }
+      if (this.loading === request) this.loading = undefined
+      this.refresh()
     }
   }
 

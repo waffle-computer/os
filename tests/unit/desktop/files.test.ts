@@ -472,9 +472,13 @@ test('idle Home notifications invalidate the view while search and returning vie
   expect(reads).toBe(1)
   expect(kinds).toBe(before.kinds)
   const searched = listings
-  const first = model.subscribe(() => {})
+  const updated = Promise.withResolvers<void>()
+  const first = model.subscribe((state) => {
+    if (state.preview?.text === 'updated') updated.resolve()
+  })
+  await updated.promise
   const second = model.subscribe(() => {})
-  await until(model, (state) => state.preview?.text === 'updated')
+  expect(kinds).toBe(before.kinds + 1)
   expect(reads).toBe(2)
   expect(listings).toBe(searched + 1)
   first()
@@ -497,4 +501,68 @@ test('a manual reload reads the folder even without a watch or a mounted view', 
   await requested.promise
   await until(model, (state) => state.places.includes('~/Guest'))
   expect(model.state.watchWarning).toContain('Refresh')
+})
+
+test('Back and Forward skip visited directories replaced by rejected symbolic links', async () => {
+  const { root, model, port } = await fixture()
+  await root.mkdir('home/user/Docs')
+  await root.mkdir('home/user/Downloads')
+  await model.open('~/Projects')
+  await model.open('~/Docs')
+  await model.open('~/Downloads')
+  await root.rename('home/user/Docs', 'home/user/Old')
+  await root.symlink('/other', 'home/user/Docs')
+  expect(await port.list('~/Docs').catch(errno)).toBe(Errno.ELOOP)
+  await model.back()
+  expect(model.state).toMatchObject({ path: '~/Projects', canForward: true, error: undefined })
+  await model.back()
+  await root.rename('home/user/Projects', 'home/user/Archive')
+  await root.symlink('Archive', 'home/user/Projects')
+  expect(await port.list('~/Projects').catch(errno)).toBe(Errno.ELOOP)
+  await model.forward()
+  expect(model.state).toMatchObject({ path: '~/Downloads', canForward: false, error: undefined })
+})
+
+test('a failed Forward during a Home refresh still updates the listing and Places', async () => {
+  const closed = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let watcher!: FilesystemWatchOptions
+  let pause = false
+  const { model, root } = await fixture(
+    (port) => ({
+      ...port,
+      async list(path) {
+        const entries = await port.list(path)
+        if (!pause || path !== '~') return entries
+        pause = false
+        started.resolve()
+        await release.promise
+        return entries
+      },
+    }),
+    (_, options) => {
+      watcher = options!
+      return { close: closed.resolve, closed: closed.promise }
+    },
+  )
+  await model.open('~/Projects')
+  await model.back()
+  expect(model.state.places).toContain('~/Projects')
+  expect(model.state.entries[0]?.path).toBe('~/Projects')
+  const refreshed = until(
+    model,
+    (state) => !state.entries.length && !state.places.includes('~/Projects'),
+  )
+  await root.rename('home/user/Projects', 'other/Projects')
+  pause = true
+  watcher.onBatch!({ kind: 'overflow', events: [] })
+  await started.promise
+  try {
+    await model.forward()
+  } finally {
+    release.resolve()
+  }
+  await refreshed
+  expect(model.state).toMatchObject({ path: '~', canForward: false, entries: [], places: ['~'] })
 })
