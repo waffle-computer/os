@@ -47,12 +47,15 @@ read -rsn1 -p REFRESHED key
 printf '\e[?1002l\e[?1015l\e[?1006l\e[2J\e[0;0f\e[0m\e[38;2;204;204;204m\e[48;2;0;0;0m\e[?1049l\e[?25h'
 `
 
-// The first strokes of the Options label in btop's menu, with and without highlighting.
-const MENU = /╔═╗╔═╗╔╦╗|┌─┐┌─┐┌┬┐/
+// Escape can leave the bottom of the banner and the top of Options on the dashboard.
+// Require the banner body, Help and Quit together. A partial transition is neither state.
+const MENU_PARTS = [/██████╗ ████████╗/, /├─┤├┤ │  ├─┘|╠═╣╠╣ ║  ╠═╝/, /└─┘└└─┘ ┴ ┴|╚═╝╚╚═╝ ╩ ╩/]
+const menuOpen = (text: string) => MENU_PARTS.every((part) => part.test(text))
 const dashboard = (text: string) =>
-  !MENU.test(text) &&
+  !MENU_PARTS.some((part) => part.test(text)) &&
   text.includes('¹cpu') &&
   text.includes('⁴proc') &&
+  /Pid: +Program: +Command:/.test(text) &&
   /│\s+\d+\s+btop\s+btop\b/.test(text)
 const frame = (page: Page, text: string) =>
   expect.poll(() => screen(page), { timeout: 60_000 }).toBe(text)
@@ -72,9 +75,14 @@ async function launch(leader: Page, program: Program, scenario: Scenario) {
   await frame(leader, 'ACTIVE')
 }
 
-async function redraw(page: Page) {
+async function openMenu(page: Page) {
+  await running(page)
   await page.keyboard.press('m')
-  await expect.poll(() => screen(page)).toMatch(MENU)
+  await expect.poll(async () => menuOpen(await screen(page))).toBe(true)
+}
+
+async function redraw(page: Page) {
+  await openMenu(page)
   await page.keyboard.press('Escape')
   await running(page)
 }
@@ -127,9 +135,11 @@ async function join(
   else await frame(other, 'ACTIVE')
   await using lag = await holdMirror(other, { lag: true })
   try {
-    await leader.keyboard.press('m')
-    if (program === Program.Btop) await expect.poll(() => screen(leader)).toMatch(MENU)
-    else await frame(leader, 'MOVING')
+    if (program === Program.Btop) await openMenu(leader)
+    else {
+      await leader.keyboard.press('m')
+      await frame(leader, 'MOVING')
+    }
     const heldEnd = await lag.evaluate((gate) => gate.held())
     if (program === Program.Btop) {
       await leader.keyboard.press('Escape')
