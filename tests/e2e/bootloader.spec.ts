@@ -23,6 +23,7 @@ import {
   chooseConsoleAfterReset,
   expectConsoleAnnouncement,
   expectFrozenConsoleMenu,
+  expectInitialPost,
   watchConsoleHandoff,
 } from './console-handoff'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
@@ -109,9 +110,10 @@ function expectNoDesktop(requests: Set<string>) {
 async function expectMenuLoading(page: Page) {
   const boot = page.locator('#bootloader')
   await expect(boot).toHaveAttribute('data-boot-state', 'menu')
-  await expect(boot.locator('.boot-note[aria-live="polite"]')).toHaveText(
-    'Loading firmware menu...',
-  )
+  const note = boot.locator('.boot-note[aria-live="polite"]')
+  await expect(note).toHaveText('Loading firmware menu...')
+  await expect(note).toBeVisible()
+  await expect(note).toHaveCSS('clip-path', 'none')
   await expect(boot.locator('[data-boot-trigger]')).toBeDisabled()
 }
 
@@ -380,7 +382,7 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
     await entry.requested
-    await expect(page.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Waffle OS…')
+    await expectInitialPost(page)
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
     await expectPlainFrame(page)
@@ -388,13 +390,15 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
     await page.keyboard.press('Tab')
     await expect(trigger).toBeFocused()
     await expect(trigger).toHaveCSS('outline-style', 'solid')
+    await page.keyboard.press('Control+F2')
+    await expectInitialPost(page)
     await page.keyboard.press('F2')
-    await expect(frame).toContainText('Loading firmware menu')
-    await expect(trigger).toBeDisabled()
+    await expectMenuLoading(page)
   } finally {
     entry.release()
   }
   await expect(desktopButton(page)).toBeFocused()
+  await expectFramedMenu(page)
   expectFirmwareOnly(requestedAssets)
 })
 
@@ -841,9 +845,10 @@ async function expectPhonePost(page: Page) {
     { times: 1 },
   )
   await navigate(page, '/')
-  await expect(page.locator('.boot-note')).toHaveText('Loading Waffle OS…')
-  await expect(page.locator('[data-boot-trigger]')).toHaveAccessibleName(/F2.*Boot menu/i)
+  await expectInitialPost(page)
   await expectPlainFrame(page)
+  await page.locator('[data-boot-trigger]').tap()
+  await expectMenuLoading(page)
 }
 
 test.describe('mobile 390x844 touch layout', () => {

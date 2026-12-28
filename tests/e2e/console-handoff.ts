@@ -57,7 +57,11 @@ export async function watchConsoleHandoff(page: Page) {
 async function expectClipped(status: Locator, message: string) {
   await expect(status).toHaveText(message)
   await expect(status).toHaveAttribute('aria-live', 'polite')
-  await expect(status).not.toHaveAttribute('aria-hidden', 'true')
+  const exposed = await status.evaluate(
+    (node) =>
+      node.getClientRects().length > 0 && !node.closest('[hidden], [inert], [aria-hidden="true"]'),
+  )
+  expect(exposed).toBe(true)
   await expect(status).toHaveClass(/\bsr-only\b/)
   await expect(status).toHaveCSS('visibility', 'visible')
   await expect(status).toHaveCSS('position', 'absolute')
@@ -66,6 +70,15 @@ async function expectClipped(status: Locator, message: string) {
   await expect(status).toHaveCSS('height', '1px')
   await expect(status).toHaveCSS('overflow', 'hidden')
   await expect(status).toHaveCSS('margin-top', '0px')
+}
+
+export async function expectInitialPost(page: Page) {
+  const boot = page.locator('#bootloader')
+  await expect(boot).toHaveAttribute('data-boot-state', 'post')
+  await expectClipped(boot.locator('.boot-note'), 'Loading Waffle OS…')
+  const interrupt = boot.getByRole('button', { name: /F2.*Boot menu/i })
+  await expect(interrupt).toBeVisible()
+  await expect(interrupt).toBeEnabled()
 }
 
 export async function expectConsoleAnnouncement(page: Page, { inline = false } = {}) {
