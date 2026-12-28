@@ -4,10 +4,41 @@ import { Panel, type DesktopHost, type Windows } from './contracts'
 import { Panels } from './panels'
 import { openContext } from './context-menu'
 import { onRelease } from './lifetime'
+import { LockClock } from './lock-clock'
+import type { Settings } from './preferences'
 import { Desktop } from './shell'
 import './styles.css'
 
 const SECONDARY_BUTTON = 2
+
+/** The host keeps the log's input field and the single accessible status. */
+export function mountBoot(
+  stage: HTMLElement,
+  settings: Settings,
+  message: () => string,
+  signal: AbortSignal,
+) {
+  const root = stage.ownerDocument.createElement('div')
+  root.className = 'desktop-boot'
+  root.setAttribute('aria-hidden', 'true')
+  onRelease(signal, settings.bind(root))
+  const { clock24 } = settings.snapshot()
+  const dispose = render(
+    () => (
+      <>
+        <LockClock clock24={clock24} />
+        <div class='desktop-boot-status'>
+          <span class='boot-spinner' />
+          <span class='boot-message'>{message()}</span>
+        </div>
+      </>
+    ),
+    root,
+  )
+  onRelease(signal, dispose)
+  onRelease(signal, () => root.remove())
+  stage.append(root)
+}
 
 function Controls(props: { desktop: Desktop }) {
   const notice = () => props.desktop.message() || props.desktop.services.progress?.()

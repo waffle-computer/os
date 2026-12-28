@@ -22,7 +22,7 @@ import { onRelease } from './lifetime'
 import { Settings } from './preferences'
 import { programSearch } from './programs'
 import type { Desktop } from './shell'
-import type { mountControls } from './mount'
+import type { mountBoot, mountControls } from './mount'
 
 type Controls = Pick<
   Desktop,
@@ -70,6 +70,8 @@ export class LiveDesktop implements ShellUi {
   readonly #status = createSignal('')
   readonly #shell = createSignal<ShellReadiness>(ShellReadiness.Starting)
   readonly #clipboard = createSignal(false)
+  readonly #settings: Settings
+  #boot?: AbortController
   #state = STOPPED
   readonly #controls = new Map<string, Controls>()
   #owner?: AbortController
@@ -77,12 +79,15 @@ export class LiveDesktop implements ShellUi {
   constructor(
     private readonly ctx: ShellUiContext,
     private readonly mount: Mount,
+    private readonly showBoot: typeof mountBoot,
   ) {
     const { signal, console } = ctx
     signal.throwIfAborted()
+    this.#settings = new Settings()
     const { hidden } = console
     onRelease(signal, () => {
       this.#retire()
+      this.#settings.dispose()
       console.hidden = hidden
     })
     followFormFactor(ctx)
@@ -175,7 +180,14 @@ export class LiveDesktop implements ShellUi {
     for (const controls of this.#controls.values()) controls.dismiss(false)
   }
 
+  #hideBoot() {
+    const boot = this.#boot
+    this.#boot = undefined
+    boot?.abort()
+  }
+
   #retire() {
+    this.#hideBoot()
     const owner = this.#owner
     this.#controls.clear()
     this.#owner = undefined
@@ -189,8 +201,6 @@ export class LiveDesktop implements ShellUi {
   ) {
     const { ctx } = this
     const { views } = ctx.wm
-    const settings = new Settings()
-    onRelease(signal, () => settings.dispose())
     const [available, update] = createSignal(views.newTerminalAvailable)
     views.onNewTerminalAvailabilityChange(() => update(views.newTerminalAvailable), signal)
     const boot = session?.state.bootId
@@ -204,7 +214,7 @@ export class LiveDesktop implements ShellUi {
       if (ctx.active() && canOpenTerminal()) ctx.power(mode, true)
     }
     const services: DesktopHost = {
-      settings,
+      settings: this.#settings,
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
       programs:
@@ -276,8 +286,22 @@ export class LiveDesktop implements ShellUi {
     this.#shell[1](readiness)
   }
 
-  status(text: string) {
+  get coversSystemLog() {
+    return this.#boot !== undefined
+  }
+
+  status(text: string, booting = false) {
+    if (this.ctx.signal.aborted) return
     this.#status[1](text)
+    if (!booting) return this.#hideBoot()
+    if (this.#state.live || this.#state.following || this.#boot) return
+    this.#boot = new AbortController()
+    try {
+      this.showBoot(this.ctx.stage, this.#settings, this.#status[0], this.#boot.signal)
+    } catch (error) {
+      this.#hideBoot()
+      this.ctx.fail(error)
+    }
   }
 
   setPendingClipboard(pending: boolean) {

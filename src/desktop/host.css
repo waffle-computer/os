@@ -1,3 +1,12 @@
+/* Keep the bundled status available to assistive technology while the clock shows its text. */
+#desktop-stage:has(> .desktop-boot) ~ #boot-progress[data-booting] {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+}
+
 /* PageHost keeps prompts above the stage and touch keys directly beneath it. */
 main.waffle-desktop.desktop-surface {
   position: fixed;

@@ -49,6 +49,7 @@ export function desktop() {
   let reject = false
   let context: ShellUiContext
   let mode: LiveDesktop
+  const mountBoot = mock<ConstructorParameters<typeof LiveDesktop>[2]>(() => {})
   const mount: ConstructorParameters<typeof LiveDesktop>[1] = (
     main,
     stage,
@@ -83,7 +84,7 @@ export function desktop() {
     parts: desktopParts,
     mount(ctx) {
       context = ctx
-      mode = new LiveDesktop(ctx, mount)
+      mode = new LiveDesktop(ctx, mount, mountBoot)
       return mode
     },
   }
@@ -105,7 +106,7 @@ export function desktop() {
     const starting = host.start()
     expect(views).toEqual([])
     expect(roots.console.hidden).toBe(false)
-    page.type('early input')
+    if (!context.signal.aborted) page.type('early input')
     await starting
     expect(load).toHaveBeenCalledTimes(1)
     expect(boot).toHaveBeenCalledTimes(1)
@@ -121,6 +122,7 @@ export function desktop() {
     page,
     host,
     start,
+    mountBoot,
     views,
     close,
     onCardLookChange,

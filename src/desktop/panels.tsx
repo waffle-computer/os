@@ -14,17 +14,12 @@ import { App, Panel } from './contracts'
 import { DesktopActions } from './desktop-actions'
 import { Overview } from './overview'
 import { ContextMenu } from './context-menu'
-import { now, today } from './clock'
+import { LockClock } from './lock-clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
 
-const hourCycle = 12
 function Lock(props: { desktop: Desktop }) {
   const [unlock, setUnlock] = createSignal(false)
-  const date = now()
-  const hours = () =>
-    props.desktop.prefs().clock24 ? date().getHours() : date().getHours() % hourCycle || hourCycle
-  const digits = (value: number) => String(value).padStart(2, '0')
   let area!: HTMLDivElement
   const advance = () => {
     if (unlock()) {
@@ -69,15 +64,8 @@ function Lock(props: { desktop: Desktop }) {
         when={unlock()}
         fallback={
           <button class='lock-clock' onClick={advance}>
-            <span>
-              <WaffleMark size={24} />
-              {today(date(), true)}
-            </span>
-            <span class='lock-digits'>
-              <span>{digits(hours())}</span>
-              {digits(date().getMinutes())}
-            </span>
-            <span>
+            <LockClock clock24={props.desktop.prefs().clock24} />
+            <span class='lock-prompt'>
               <LockKeyhole size={17} />
               {props.desktop.spaces.phone() ? 'Tap to unlock' : 'Press any key to unlock'}
             </span>
