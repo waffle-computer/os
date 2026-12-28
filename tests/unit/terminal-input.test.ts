@@ -536,3 +536,29 @@ test.each(['Ctrl-C', 'Ctrl then c'])(
     }
   },
 )
+
+test('handing the same textarea back keeps in-progress IME text out of Console', async () => {
+  const { view, session, terminal, calls, doc } = await consoleInput()
+  view.focus()
+  const field = new EarlyField(
+    terminal.element as unknown as HTMLElement,
+    new EarlyInput(),
+    undefined,
+    undefined,
+    view,
+  )
+  try {
+    const { textarea } = terminal
+    field.type({ type: 'text', data: 'echo ' })
+    textarea.dispatchEvent(new FakeEvent('compositionstart'))
+    textarea.value = 'ni'
+    textarea.dispatchEvent(new FakeEvent('input', { isComposing: true }))
+    field.handTo(view)
+    expect(doc.activeElement).toBe(textarea)
+    expect(calls).toEqual(['input echo '])
+  } finally {
+    field.remove()
+    view.dispose()
+    session.dispose()
+  }
+})

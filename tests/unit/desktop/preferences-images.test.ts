@@ -156,3 +156,64 @@ test('a newer upload stays selected after a slow write finishes', async () => {
   expect(settings.snapshot().wall).toBe(settings.snapshot().custom!)
   settings.dispose()
 })
+
+test('reselecting the current image while a replacement writes keeps the original on reload', async () => {
+  const options = fixture()
+  const first = photo()
+  const next = new File([Bun.file(new URL(forest!.wallpapers[0].thumbnail))], 'next.webp', {
+    type: 'image/webp',
+  })
+  const settings = new Settings(options)
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const write = options.images.write
+  options.images.write = async (blob) => {
+    if (blob === next) {
+      started.resolve()
+      await finish.promise
+    }
+    await write(blob)
+  }
+  try {
+    await settings.addWallpaper(first)
+    const original = settings.snapshot().wall
+    const replacing = settings.addWallpaper(next)
+    await started.promise
+    await settings.chooseWallpaper(original)
+    finish.resolve()
+    await replacing
+    expect(settings.snapshot().wall).toBe(original)
+  } finally {
+    finish.resolve()
+    settings.dispose()
+  }
+  const restored = new Settings(options)
+  try {
+    await restored.ready
+    expect(resolveObjectURL(restored.snapshot().wall.url)?.size).toBe(first.size)
+  } finally {
+    restored.dispose()
+  }
+})
+
+test('updating the font in another tab preserves a newer theme', async () => {
+  const options = fixture()
+  const first = new Settings(options)
+  const second = new Settings(options)
+  try {
+    await Promise.all([first.ready, second.ready])
+    await first.chooseTheme(forest!)
+    second.update({ font: 22 })
+  } finally {
+    first.dispose()
+    second.dispose()
+  }
+  const restored = new Settings(options)
+  try {
+    await restored.ready
+    expect(restored.snapshot().font).toBe(22)
+    expect(restored.snapshot().theme.key).toBe(forest!.key)
+  } finally {
+    restored.dispose()
+  }
+})

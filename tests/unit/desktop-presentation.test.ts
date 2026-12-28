@@ -502,3 +502,27 @@ test('a follower promoted before its first grant keeps the prepared renderer for
     await host.shutdown()
   }
 })
+
+test('a presenter throwing before admission still starts exactly one shell and offers Retry', async () => {
+  using fixture = presentationFixture()
+  const { slots, publish, ui } = fixture
+  const { host, panic, target } = retryHost(fixture)
+  using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
+  ui.booted = () => {
+    throw new Error('Desktop handoff failed')
+  }
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    await Promise.resolve()
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(panic.textContent).toContain('Desktop handoff failed')
+    panic.querySelector('button')!.click()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    expect(first).toHaveBeenCalledTimes(1)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})

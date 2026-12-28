@@ -351,3 +351,14 @@ test('distinguishes a binary file from empty text', async () => {
   expect(model.state.preview).toBeUndefined()
   expect(model.state.error).toContain('UTF-8')
 })
+
+test('Back skips a folder removed under the current view', async () => {
+  const { root, model } = await liveFixture()
+  await model.open('~/Projects')
+  await model.open('~/Projects/src')
+  const home = until(model, (state) => state.path === '~')
+  await root.rmdir('home/user/Projects/src')
+  await home
+  await model.back()
+  expect(model.state.path).toBe('~/Projects')
+})

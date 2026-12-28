@@ -70,9 +70,9 @@ async function mountFiles() {
 function observeSearch() {
   const follow = FilesModel.prototype.followSearch
   let active = 0
-  let create: () => Promise<boolean>
+  let current: () => FilesModel
   FilesModel.prototype.followSearch = function (listener) {
-    create = () => this.create('added.md', Kind.File)
+    current = () => this
     active++
     const stop = follow.call(this, listener)
     return () => {
@@ -82,7 +82,12 @@ function observeSearch() {
   }
   return {
     active: () => active,
-    create: () => create(),
+    create: (name = 'added.md') => current().create(name, Kind.File),
+    remove(name: string) {
+      const entry = current().state.entries.find((item) => item.name === name)
+      if (!entry) throw new Error('Missing test file ' + name)
+      return current().remove(entry)
+    },
     restore() {
       FilesModel.prototype.followSearch = follow
     },

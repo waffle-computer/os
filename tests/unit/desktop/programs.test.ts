@@ -51,7 +51,7 @@ test('the leader can look up an installed path without clipboard access until th
     expect(dash.showPath()).toBe(dash.path)
 
     h.view.dispose()
-    h.attach()
+    await h.attach().mounted
     const next = h.views[1]!
     await Promise.all(next.pending)
     expect(dash.showPath()).toBeUndefined()

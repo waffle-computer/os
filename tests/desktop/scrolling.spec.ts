@@ -90,3 +90,20 @@ test('native pans and wheel strokes settle with motion enabled', async ({ page }
   await page.keyboard.press('Alt+Shift+KeyL')
   expect(await centered(page, 'Editor')).toBe(editor)
 })
+
+test('hidden columns do not extend a one-window workspace’s native pan range', async ({ page }) => {
+  await openStrip(page)
+  await page.getByRole('button', { name: 'Desktop 2', exact: true }).click()
+  const tasks = page.getByRole('navigation', { name: 'Taskbar' })
+  await tasks.getByRole('button', { name: 'Terminal', exact: true }).click({ modifiers: ['Shift'] })
+  await expect(focused(page)).toHaveAttribute('data-app-id', 'Terminal')
+  await expect(strip(page).locator('.wos-win:visible')).toHaveCount(1)
+  await expect.poll(() => offset(page)).toBe(0)
+  // A hidden column still needs its terminal grid dimensions, but cannot extend a native pan.
+  const panRange = await strip(page).evaluate((el) => {
+    const overflow = getComputedStyle(el).overflowX
+    if (overflow === 'hidden' || overflow === 'clip') return 0
+    return el.scrollWidth - el.clientWidth
+  })
+  expect(panRange).toBe(0)
+})
