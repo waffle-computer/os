@@ -10,7 +10,7 @@ import {
   type State,
 } from '../session/state'
 import { requiredLoad } from '../update/load'
-import { ShellMode, type ShellModeValue } from '../shell-mode'
+import type { ShellModeValue } from '../shell-mode'
 import { bootFailure, cleanBootUrl, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 
@@ -97,7 +97,7 @@ export type ResetViewState =
     }
   | {
       readonly stage: typeof ResetStage.Booting
-      readonly targetLabel: string
+      readonly mode: ShellModeValue
       readonly previous: ResetDoneStage
     }
 
@@ -475,10 +475,8 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     if (inFlight || subView.signal.aborted) return
     if (state.stage !== ResetStage.ResetDone && state.stage !== ResetStage.ErasedDone) return
     const previous: ResetDoneStage = state.stage
-    const targetLabel =
-      mode === ShellMode.Console ? 'Starting /dev/console...' : 'Starting Desktop...'
     inFlight = true
-    publish({ stage: ResetStage.Booting, targetLabel, previous })
+    publish({ stage: ResetStage.Booting, mode, previous })
     try {
       await options.onBoot(mode)
     } catch (error) {

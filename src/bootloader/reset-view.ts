@@ -1,6 +1,6 @@
 import { ShellMode } from '../shell-mode'
 import { BootDataset, BootKey, BootView, ResetAction, type ResetActionValue } from './contract'
-import { createBootFrame } from './frame'
+import { createBootFrame, resetBootStatus, STARTING_DESKTOP } from './frame'
 import {
   ResetStage,
   createResetController,
@@ -117,6 +117,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
   let activeProgressLabel: HTMLSpanElement | null = null
   let initialFocusButton: HTMLButtonElement | null = null
   let renderedStage: string | null = null
+  let doneButtons: readonly HTMLButtonElement[] = []
 
   function stopLoader(): void {
     loaderAbort?.abort()
@@ -159,16 +160,14 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       () => void controller.bootTarget(ShellMode.Console),
     )
     const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
+    doneButtons = [bootDesktop, bootConsole, back]
     const children: Node[] = [
       createAlertBanner(doc, message, AlertTone.Ok),
-      createButtonGroup(doc, [bootDesktop, bootConsole, back]),
+      createButtonGroup(doc, doneButtons),
     ]
-    status.replaceChildren()
     if (bootError) {
       status.dataset[BootDataset.Error] = 'true'
       status.append(createAlertBanner(doc, `Boot failed: ${bootError}`, AlertTone.Error))
-    } else {
-      delete status.dataset[BootDataset.Error]
     }
     return {
       title: 'WORKSPACE READY',
@@ -198,9 +197,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
   }
 
   function renderStage(state: ResetViewState): RenderedStage {
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
-
     if (state.stage === ResetStage.Confirm) {
       const cancel = buildResetButton(doc, ResetAction.Cancel, 'Cancel', leave)
       const confirm = buildResetButton(
@@ -238,7 +234,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     if (state.stage === ResetStage.Booting) {
       const doneText =
         state.previous === ResetStage.ErasedDone ? ERASED_DONE_MESSAGE : RESET_DONE_MESSAGE
-      const { row, label } = buildProgressNode(state.targetLabel)
+      const { row, label } = buildProgressNode(STARTING_DESKTOP)
       return {
         title: stageTitle(state),
         children: [createAlertBanner(doc, doneText, AlertTone.Ok), row],
@@ -372,6 +368,13 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
     stopLoader()
     renderedStage = state.stage
+    const mode = state.stage === ResetStage.Booting ? state.mode : undefined
+    resetBootStatus(status, mode)
+    if (mode === ShellMode.Console) {
+      for (const button of doneButtons) button.disabled = true
+      return
+    }
+    doneButtons = []
     const rendered = renderStage(state)
     activeProgressLabel = rendered.progressLabel ?? null
     const body = doc.createElement('div')

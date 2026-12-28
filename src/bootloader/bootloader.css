@@ -24,11 +24,11 @@
   }
 }
 
-#bootloader .boot-status:not(:empty) {
+#bootloader .boot-status:not(:empty, .sr-only) {
   margin-top: var(--theme-row);
 }
 
-#bootloader .boot-frame > .boot-status:not(:empty) {
+#bootloader .boot-frame > .boot-status:not(:empty, .sr-only) {
   max-height: 30%;
   overflow: auto;
 }

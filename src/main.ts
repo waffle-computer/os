@@ -235,11 +235,12 @@ function showFirmware(
   if (trigger) trigger.disabled = !interruptible
   const note = root.querySelector<HTMLElement>('.boot-note')
   if (!note) return
+  note.classList.toggle('sr-only', mode === ShellMode.Console)
   if (!mode) {
     note.textContent = 'Loading firmware menu...'
     return
   }
-  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : ''
+  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : 'Loading Console…'
 }
 
 async function bootSelectedTarget(

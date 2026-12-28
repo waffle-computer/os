@@ -14,7 +14,7 @@ import {
 } from './contract'
 import { runDiagnostics as defaultRunDiagnostics } from './diagnostics'
 import { createDiagnosticsView, type DiagnosticsViewHandle } from './diagnostics-view'
-import { createBootFrame } from './frame'
+import { createBootFrame, resetBootStatus, STARTING_DESKTOP } from './frame'
 import { PostResetCloseError } from './reset'
 import { createResetView, type ResetViewHandle } from './reset-view'
 import {
@@ -31,7 +31,6 @@ interface BootTargetEntry {
   readonly mode: ShellModeValue
   readonly shortcut: string
   readonly label: string
-  readonly startingText?: string
 }
 
 interface DiagnosticsTargetEntry {
@@ -57,7 +56,6 @@ const TARGETS: readonly TargetEntry[] = [
     mode: ShellMode.Desktop,
     shortcut: BootKey.One,
     label: 'Boot Desktop (GUI)',
-    startingText: 'Starting Desktop...',
   },
   {
     target: BootTarget.Console,
@@ -265,7 +263,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function finishPost(): void {
     root.dataset[BootDataset.State] = BootState.Menu
-    status.textContent = ''
     pauseButton?.remove()
   }
 
@@ -274,7 +271,9 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const stop = interrupt
     interrupt = undefined
     stop()
-    if (!signal.aborted) finishPost()
+    if (signal.aborted) return
+    finishPost()
+    resetBootStatus(status)
   }
 
   function choose(event: Event): void {
@@ -296,8 +295,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     pauseButton.addEventListener('click', choose, { signal })
     pauseButton.addEventListener('pointerdown', choose, { signal })
     bottomBar.prepend(pauseButton)
-    const entry = rows[selected]!.entry
-    if (isBootTarget(entry) && entry.startingText) status.textContent = entry.startingText
+    resetBootStatus(status, defaultMode)
+    if (defaultMode === ShellMode.Desktop) status.textContent = STARTING_DESKTOP
     list.addEventListener('pointerdown', pause, { signal })
   }
 
@@ -383,8 +382,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function renderNotice(message: string): void {
     stopLoader()
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
+    resetBootStatus(status)
     status.append(createAlertBanner(doc, message, AlertTone.Warn))
   }
 
@@ -417,16 +415,15 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
   }
 
-  function renderStarting(text?: string): void {
+  function renderStarting(mode: ShellModeValue): void {
     stopLoader()
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
-    if (!text) return
+    resetBootStatus(status, mode)
+    if (mode === ShellMode.Console) return
     loaderAbort = new AbortController()
     const row = doc.createElement('span')
     row.className = 'boot-status-row'
     const label = doc.createElement('span')
-    label.textContent = text
+    label.textContent = STARTING_DESKTOP
     row.append(createBlockLoader(doc, loaderAbort.signal), label)
     status.append(row)
   }
@@ -438,8 +435,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
     restoreAfterBootFailure(mode, error)
     stopLoader()
+    resetBootStatus(status)
     status.dataset[BootDataset.Error] = 'true'
-    status.replaceChildren()
     status.append(createAlertBanner(doc, `Boot failed: ${describe(error)}`, AlertTone.Error))
     rows[selected]?.item.button.focus()
   }
@@ -461,7 +458,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
     failure.clear()
     setBusy(true)
-    renderStarting(entry.startingText)
+    renderStarting(entry.mode)
     try {
       await onBoot(entry.mode, { sessionTouched, session: touchedSession })
     } catch (cause) {
