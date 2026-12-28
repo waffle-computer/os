@@ -111,8 +111,12 @@ main.waffle-desktop.desktop-surface {
     padding: 0;
   }
 
+  & .desktop-notice {
+    z-index: var(--wos-chrome-level);
+  }
+
   & .desktop-layer {
-    z-index: 240;
+    z-index: var(--wos-panel-level);
     --menu-inset: env(safe-area-inset-top);
   }
 }

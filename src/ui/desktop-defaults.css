@@ -1,6 +1,6 @@
 .wos-top-bar {
   position: relative;
-  z-index: 5;
+  z-index: var(--wos-chrome-level);
   box-sizing: border-box;
   flex: 0 0 auto;
   display: flex;
@@ -173,7 +173,7 @@
   position: absolute;
   top: calc(36px + env(safe-area-inset-top));
   left: calc(var(--left) - 4px);
-  z-index: 230;
+  z-index: var(--wos-panel-level);
   display: flex;
   flex-direction: column;
   min-width: 200px;

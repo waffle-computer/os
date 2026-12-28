@@ -2,6 +2,15 @@
 @import '../wm/defaults.css';
 @import './desktop-defaults.css';
 
+/* The WM contains window ranks. In the shell, bars and notices sit above
+ * the confirmation bar (4). Secondary desktops have no data-shell. */
+[data-shell='desktop'],
+main:has(> #desktop-stage) {
+  --wos-chrome-level: 5;
+  --wos-popup-level: calc(var(--wos-chrome-level) + 1);
+  --wos-panel-level: calc(var(--wos-popup-level) + 1);
+}
+
 [data-shell='desktop'] .wos-console {
   z-index: 2;
 }
@@ -62,7 +71,7 @@ main[data-form-factor='mobile'] #desktop-stage {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 200;
+  z-index: var(--wos-popup-level);
 }
 .wayland-popup {
   position: absolute;
@@ -88,6 +97,5 @@ main[data-form-factor='mobile'] #desktop-stage {
   border: 0;
   opacity: 0;
   pointer-events: none;
-  z-index: 210;
   resize: none;
 }

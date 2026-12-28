@@ -222,6 +222,8 @@
 }
 .space .space-preview {
   position: relative;
+  /* Window ranks order thumbnails only within their own workspace. */
+  isolation: isolate;
   display: block;
   aspect-ratio: 1.72;
   overflow: hidden;
@@ -258,7 +260,7 @@
 .space .space-handle[data-held] {
   pointer-events: none;
   position: relative;
-  z-index: 2000;
+  z-index: 1;
   cursor: grabbing;
   background: var(--bg);
 }
