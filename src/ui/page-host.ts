@@ -431,14 +431,16 @@ class PageHost<P extends ShellParts> implements ShellHost<P> {
   #changed(state: State, options?: { replay: boolean }): void {
     if (this.#closing) return
     const session = this.#session
-    const current = session?.state === state
     if (state.phase !== Phase.Booting) cancelEarlyDownloads()
     this.#stage.setNewTerminalAvailable?.(Boolean(session?.canRequestTerminal))
     if (state.phase === Phase.Following) {
-      if (session && current) this.#follow(session)
+      // A follower can rejoin before this notification runs. Retire the old input either way.
+      if (!this.#following) this.#endBoot()
+      if (session?.state === state) this.#follow(session)
       return
     }
     if (this.#following) this.#endBoot()
+    const current = session?.state === state
     if (state.closing) return this.#recovery.cancel()
     if (state.phase === Phase.Booting) {
       this.#activeBootId = undefined
@@ -478,7 +480,6 @@ class PageHost<P extends ShellParts> implements ShellHost<P> {
   }
 
   #follow(session: Session): void {
-    if (!this.#following) this.#endBoot()
     this.#following = true
     const { mirrors } = session
     if (mirrors?.console) this.#mirrorReset = true

@@ -2,6 +2,7 @@ import { expect, jest, mock, spyOn, test } from 'bun:test'
 import { PageLoad } from '../../scripts/update-contract'
 import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { AssetLoadError } from '../../src/terminal/asset'
 import { consoleTarget } from '../../src/ui/console'
@@ -10,6 +11,7 @@ import { createShellHost, UPDATE_PROOF_LIMIT_MS } from '../../src/ui/page-host'
 import { NOTICE, Recovery, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
+import { consolePage } from './fixtures/console-page'
 import {
   createStubSession,
   desktopPage,
@@ -20,6 +22,7 @@ import {
   setFakeTerminalOpener,
   setFakeTerminalPreparer,
 } from './fixtures/desktop'
+import { changed, encode, follower } from './fixtures/terminal-view'
 import { type FakeElement, FakeEvent } from './wm/fake-dom'
 
 await mock.module('../../src/terminal/terminal', () => ({
@@ -186,6 +189,52 @@ test('session import overlaps console opening and waits for geometry before boot
       await ctx.cleanup()
     }
   })
+})
+
+test('Console drops early typing when following and rejoining in the same turn', async () => {
+  const { session, presence, boots } = await follower()
+  await using page = consolePage(session)
+  page.attach()
+  await page.start()
+  expect(session.state.phase).toBe(Phase.Booting)
+  page.type('old command\r')
+  const ready = changed(session, () => session.state.phase === Phase.Ready)
+  presence.follow()
+  presence.rejoin()
+  await ready
+
+  const { consoleHandle } = boots[0]!
+  consoleHandle.pushOutput(encode(LINE_EDITOR_READS))
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  page.type('new command\r')
+  // The final write waits for all preceding input to reach the PTY.
+  await session.writeInput(encode('last\r'))
+  expect(consoleHandle.writes).toEqual([encode('new command\r'), encode('last\r')])
+})
+
+test('Desktop replaces its early field and keeps the prepared terminal on immediate rejoin', async () => {
+  const { session, presence, opened } = await follower()
+  const page = desktopPage()
+  const target = desktopTarget()
+  const host = createShellHost({ roots: page.roots, target })
+  using startup = spySessionLoad(async () => session)
+  try {
+    host.attach(page.slots, target.defaults)
+    await host.start()
+    const field = page.roots.terminal.querySelector('textarea')!
+    const prepared = document.getElementsByClassName('wos-terminal-mount')[0]!
+    page.type('old command\r')
+    presence.follow()
+    presence.rejoin(false)
+    await opened
+    expect(session.state.phase).toBe(Phase.Booting)
+    expect(field.isConnected).toBe(false)
+    expect(prepared.isConnected).toBe(true)
+    page.type('new command\r')
+    expect(startup).toHaveBeenCalledTimes(1)
+  } finally {
+    await host.shutdown()
+  }
 })
 
 test('a failed replacement rolls back and leaves the running Console available to reattach', async () => {
