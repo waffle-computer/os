@@ -1,14 +1,15 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/shell-mode'
-import { command, submit } from './console'
+import { command, shellPid, submit } from './console'
 import { openDesktop } from './desktop'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
-import { rejoinMirror } from './mirror-gate'
+import { holdMirror, recoverGap, rejoinMirror } from './mirror-gate'
 import { navigate } from './navigation'
 import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
+import { watchOutput } from './terminal-output'
 import { SLOW_TAPS } from './touch'
 import {
   confirmBar,
@@ -295,4 +296,70 @@ test('custom printable keys send the supplied character during startup and in a 
     early: [47, 97],
     live: '047 097 120',
   })
+})
+
+test('a same-boot Console gap retires the Ctrl latch and pending touch', async ({ page }) => {
+  test.setTimeout(180_000)
+  await open(page)
+  const { bootId } = await sessionState(page)
+  const pid = await shellPid(page)
+  // Install the real byte-reporting guest before attaching the mirror.
+  await raw(page)
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+
+  const other = await page.context().newPage()
+  await touchConsumer(other, ShellMode.Console)
+  await navigate(other, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  const mount = other.locator('#terminal')
+  const end = button(other, 'End')
+  await using originalMount = await mount.elementHandle()
+  await using originalEnd = await end.elementHandle()
+  const send = endPointer(other)
+  await modifier(other).tap()
+  await send('pointerdown', 8)
+  await send('pointerup', 8)
+  await expect(modifier(other)).toHaveAttribute('aria-pressed', 'true')
+
+  await using meter = await watchOutput(page, { text: false })
+  await using lag = await holdMirror(other, { lag: true })
+  try {
+    // Stall on the echo, then exceed the watched terminal's 1 MiB history.
+    await page.keyboard.type('seq ')
+    await lag.evaluate((gate) => gate.held())
+    const before = await meter.count()
+    await submit(page, '100000 260000; ./raw')
+    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/260000\nRAW\nsize \d+x\d+$/)
+    expect((await meter.count()) - before).toBeGreaterThan(1024 * 1024)
+    await expect(modifier(other)).toHaveAttribute('aria-pressed', 'true')
+    await recoverGap(other, lag)
+    await expect(row(other)).toBeHidden()
+    await other.keyboard.press('b')
+    await using session = await current(other)
+    await session.evaluate((s) => s.writeInput(new TextEncoder().encode('c')))
+  } finally {
+    await lag.evaluate((gate) => gate.restore())
+  }
+
+  await mirrorReady(other)
+  await expect(mount.locator('.ghostty-webgpu-input')).toBeFocused()
+  expect(await mount.evaluate((node, old) => node === old, originalMount)).toBe(true)
+  expect(await end.evaluate((node, old) => node === old, originalEnd)).toBe(true)
+  await expect(modifier(other)).toHaveAttribute('aria-pressed', 'false')
+  await send('click', 8)
+  await other.keyboard.type('x')
+  await button(other, '/').tap()
+  await end.tap()
+  await other.keyboard.type('y')
+  for (const side of [page, other]) {
+    await expect.poll(() => screen(side)).toMatch(/121$/)
+    const bytes = (await screen(side)).split('RAW\n').at(-1)!
+    expect(bytes.replaceAll(/size \d+x\d+\s*/g, '').trim()).toBe('120 047 004 121')
+  }
+  await other.keyboard.press('q')
+  await expect.poll(() => screen(other)).toMatch(/~ \$$/)
+  await command(other, 'echo resumed-$$', 'resumed-' + pid)
+  await expect.poll(() => screen(page)).toContain(`\nresumed-${pid}\n~ $`)
+  expect((await sessionState(page)).bootId).toBe(bootId)
 })
