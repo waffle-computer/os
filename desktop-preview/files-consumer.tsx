@@ -94,6 +94,33 @@ function observeSearch() {
   }
 }
 
-const filesDriver = { mountFiles, observeSearch }
+/** Give the preview the same late Home connection as a booting desktop. */
+async function delayHome() {
+  const { Desktop } = await import('../src/desktop/shell')
+  const [connected, connect] = createSignal(false)
+  const show = Desktop.prototype.show
+  let restoreFiles: (() => void) | undefined
+  Desktop.prototype.show = new Proxy(show, {
+    apply(target, desktop: InstanceType<typeof Desktop>, args) {
+      Desktop.prototype.show = show
+      const { services } = desktop
+      const files = services.files
+      services.files = () => (connected() ? files() : undefined)
+      restoreFiles = () => {
+        services.files = files
+      }
+      return Reflect.apply(target, desktop, args)
+    },
+  })
+  return {
+    connect: () => connect(true),
+    restore() {
+      Desktop.prototype.show = show
+      restoreFiles?.()
+    },
+  }
+}
+
+const filesDriver = { mountFiles, observeSearch, delayHome }
 export type FilesPage = typeof window & { filesDriver: typeof filesDriver }
 Object.assign(window, { filesDriver })

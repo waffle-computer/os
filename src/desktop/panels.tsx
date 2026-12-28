@@ -221,7 +221,8 @@ export function Panels(props: { desktop: Desktop }) {
         {(commands) => (
           <CommandPanel
             keys={props.desktop.panelKeys}
-            items={commands()}
+            items={commands.items()}
+            onSearch={commands.searchFiles}
             shortcut={props.desktop.shortcut}
             onDismiss={() => props.desktop.dismiss()}
             onPick={(item) => props.desktop.pickCommand(item)}

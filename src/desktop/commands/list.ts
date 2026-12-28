@@ -162,17 +162,24 @@ export function commandHint(item: Command) {
   return typeof item.hint === 'function' ? item.hint() : item.hint
 }
 
-/** Search all providers together, keeping title hits ahead of equally strong metadata hits. */
-export function commandSearch(items: readonly Command[]) {
-  const defaults = items.some((item) => item.group === CommandGroup.Programs)
-    ? items.filter((item) => item.group !== CommandGroup.Programs)
-    : items
-  const index = fuzzysort.snapshot(items, {
+function suggestion(item: Command) {
+  return item.group !== CommandGroup.Programs && item.group !== CommandGroup.Files
+}
+
+function searchIndex(items: readonly Command[]) {
+  return fuzzysort.snapshot(items, {
     keys: ['title', groupOrNames, (item) => item.aliases?.join(' ') ?? item.keywords, commandHint],
   })
+}
+
+/** Search all providers together, keeping title hits ahead of equally strong metadata hits. */
+export function commandSearch(items: readonly Command[]) {
+  let defaults: readonly Command[] | undefined
+  let index: ReturnType<typeof searchIndex> | undefined
   return (text: string): readonly Command[] => {
     const query = text.trim()
-    if (!query) return defaults
+    if (!query) return (defaults ??= items.every(suggestion) ? items : items.filter(suggestion))
+    index ??= searchIndex(items)
     const path = query.includes('/')
     return fuzzysort
       .go(query, index, {

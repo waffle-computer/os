@@ -206,7 +206,10 @@ test('rooted Files and command search see the same create, rename and delete', a
   await expect(form).toBeHidden()
   await expect(button(page, 'brunch.txt')).toHaveCount(0)
   await task(page, 'Command bar').click()
-  // File commands arrive after the panel opens. Wait for a known file before checking absence.
+  await expect(commandSearch(page)).toBeFocused()
+  await expect(result(page, 'README.md')).toHaveCount(0)
+  // Request file results and wait for a known file before checking absence.
+  await commandSearch(page).fill('.md')
   await expect(result(page, 'README.md')).toBeAttached()
   await commandSearch(page).fill('brunch.txt')
   await expect(result(page, 'brunch.txt')).toHaveCount(0)

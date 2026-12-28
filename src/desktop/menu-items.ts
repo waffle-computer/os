@@ -1,4 +1,4 @@
-import { createMemo, from } from 'solid-js'
+import { createMemo, createSignal, from } from 'solid-js'
 import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'
 import {
@@ -153,15 +153,18 @@ export function menuItems(d: Desktop, target: string | null) {
       item.command ? !unavailable.has(item.command) : item.available?.() !== false,
     )
   })
+  const [searching, searchFiles] = createSignal(false)
   const files = createMemo(() => {
-    const model = spaces.primary && d.services.files()
+    const model = spaces.primary && searching() && d.services.files()
     if (!model) return []
     return from<readonly Command[]>((publish) => {
+      // Keep commands available while Home is still being read.
       publish([])
       return followFileItems(d, model, publish)
     })
   })
-  return createMemo(() => (files().length ? commands().concat(files()) : commands()))
+  const items = createMemo(() => (files().length ? commands().concat(files()) : commands()))
+  return { items, searchFiles }
 }
 
 type FileCommand = Command & Pick<FileEntry, 'ino'>

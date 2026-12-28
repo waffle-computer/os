@@ -273,7 +273,7 @@ export class Desktop {
     this.#restore(restoreFocus)
   }
   pickCommand(item: Command) {
-    if (this.#owned?.id !== Panel.Commands || !this.#commands?.().includes(item)) return
+    if (this.#owned?.id !== Panel.Commands || !this.#commands?.items().includes(item)) return
     if (item.selectPath) {
       const path = item.run()
       if (!path) this.dismiss()

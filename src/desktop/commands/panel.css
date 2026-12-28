@@ -97,12 +97,29 @@
   }
 
   .command-results {
+    --command-row-height: 41px;
     padding: 7px;
     overflow-y: auto;
+    overflow-anchor: none;
     overscroll-behavior: contain;
     scroll-padding: 5px;
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
+  }
+
+  .command-options {
+    height: 100%;
+  }
+
+  .command-options[data-filtered] {
+    position: relative;
+    height: calc(var(--rows) * var(--command-row-height));
+  }
+
+  .command-options[data-filtered] > div {
+    position: absolute;
+    inset-inline: 0;
+    top: calc(var(--index) * var(--command-row-height));
   }
 
   small {
@@ -115,7 +132,7 @@
 
   .command-results button {
     width: 100%;
-    min-height: 41px;
+    height: var(--command-row-height);
     justify-content: start;
     gap: 12px;
     padding: 0 10px;
@@ -226,8 +243,8 @@
       display: block;
     }
 
-    .command-results button {
-      min-height: 46px;
+    .command-results {
+      --command-row-height: 46px;
     }
   }
 }

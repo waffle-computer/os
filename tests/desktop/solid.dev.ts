@@ -183,6 +183,11 @@ test('an open command bar keeps its selection across Home updates and releases i
   const query = page.getByRole('combobox', { name: 'Search commands' })
   try {
     await launcher.click()
+    await expect(query).toBeFocused()
+    expect(await subscriptions()).toBe(0)
+    await query.fill('  ')
+    await expect(page.getByRole('option', { name: 'README.md' })).toHaveCount(0)
+    expect(await subscriptions()).toBe(0)
     await query.fill('.md')
     await expect(page.getByRole('option', { name: 'README.md' })).toBeVisible()
     expect(await subscriptions()).toBe(1)
@@ -196,8 +201,16 @@ test('an open command bar keeps its selection across Home updates and releases i
     await query.press('Escape')
     await expect.poll(subscriptions).toBe(0)
     await launcher.click()
+    await expect(query).toBeFocused()
+    expect(await subscriptions()).toBe(0)
+    await query.fill('.md')
     await expect.poll(subscriptions).toBe(1)
+    await expect(page.getByRole('option', { name: 'added.md' })).toBeVisible()
+    await query.clear()
+    await expect.poll(subscriptions).toBe(0)
+    await expect(page.getByRole('option', { name: 'added.md' })).toHaveCount(0)
     await query.fill('Lock screen')
+    await expect.poll(subscriptions).toBe(1)
     await query.press('Enter')
     await expect(page.getByRole('dialog', { name: 'Locked' })).toBeVisible()
     await expect.poll(subscriptions).toBe(0)
@@ -219,9 +232,9 @@ test('removing the highlighted file does not redirect Enter to Close Window', as
   const close = results.getByRole('option', { name: 'Close Window', exact: true })
   try {
     await page.getByRole('button', { name: 'Command bar' }).click()
+    await query.fill('Close Window')
     await expect.poll(() => home.evaluate((client) => client.active())).toBe(1)
     expect(await home.evaluate((client) => client.create('Close Window.txt'))).toBe(true)
-    await query.fill('Close Window')
     await expect(file).toBeVisible()
     await expect(close).toHaveAttribute('aria-selected', 'true')
     await query.press('ArrowDown')
@@ -280,4 +293,95 @@ test('the open command bar follows layout changes without reviving a lost choice
   await expect(query).toBeFocused()
   await query.fill('Left Half ')
   await expect(left).toHaveAttribute('aria-selected', 'true')
+})
+
+test('command results keep the active option through wrapping, reordering and scrolling', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.addScriptTag({ type: 'module', url: '/files-consumer.tsx' })
+  const home = await page.evaluateHandle(() => (window as FilesPage).filesDriver.observeSearch())
+  const list = page.getByRole('listbox', { name: 'Results' })
+  const selected = list.getByRole('option', { selected: true })
+  const query = page.getByRole('combobox', { name: 'Search commands' })
+  const files = list.getByRole('option', { name: 'Files', exact: true })
+  const checkActive = async () => {
+    await expect(selected).toBeInViewport({ ratio: 1 })
+    await expect(query).toHaveAttribute(
+      'aria-activedescendant',
+      (await selected.getAttribute('id'))!,
+    )
+    await expect(query).toBeFocused()
+  }
+  try {
+    await page.getByRole('button', { name: 'Command bar', exact: true }).click()
+    await query.fill('Files')
+    await expect
+      .poll(async () => {
+        const size = Number(await selected.getAttribute('aria-setsize'))
+        return size > (await list.getByRole('option').count())
+      })
+      .toBe(true)
+    const size = Number(await selected.getAttribute('aria-setsize'))
+    await expect(files).toHaveAttribute('aria-posinset', '1')
+    await query.press('ArrowUp')
+    await expect(selected).toHaveAttribute('aria-posinset', String(size))
+    await checkActive()
+    await query.press('ArrowDown')
+    await expect(files).toHaveAttribute('aria-selected', 'true')
+    await checkActive()
+
+    await query.press('ArrowUp')
+    await expect(selected).toHaveAttribute('aria-posinset', String(size))
+    await checkActive()
+    const path = await selected.getAttribute('aria-description')
+    expect(await home.evaluate((client) => client.create('Files.md'))).toBe(true)
+    await expect(selected).toHaveAttribute('aria-setsize', String(size + 1))
+    await expect(selected).toHaveAttribute('aria-description', path!)
+    await checkActive()
+    await list.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(files).toBeInViewport({ ratio: 1 })
+    await expect(selected).toHaveAttribute('aria-description', path!)
+    await expect(query).toHaveAttribute(
+      'aria-activedescendant',
+      (await selected.getAttribute('id'))!,
+    )
+    await files.hover()
+    await expect(files).toHaveAttribute('aria-selected', 'true')
+    await files.click()
+    await expect(page.getByRole('list', { name: 'Folder contents' })).toBeVisible()
+  } finally {
+    await home.evaluate((client) => client.restore())
+    await home.dispose()
+  }
+})
+
+test('the open command bar adds Files when Home connects without changing the chosen app', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.addScriptTag({ type: 'module', url: '/files-consumer.tsx' })
+  const home = await page.evaluateHandle(() => (window as FilesPage).filesDriver.delayHome())
+  const query = page.getByRole('combobox', { name: 'Search commands' })
+  const files = page.getByRole('option', { name: 'Files', exact: true })
+  const editor = page.getByRole('option', { name: 'Editor', exact: true })
+  try {
+    await page.getByRole('button', { name: 'Command bar', exact: true }).click()
+    await expect(query).toBeFocused()
+    await expect(files).toHaveCount(0)
+    await query.press('ArrowDown')
+    await expect(editor).toHaveAttribute('aria-selected', 'true')
+    await home.evaluate((client) => client.connect())
+    await expect(files).toBeVisible()
+    await expect(editor).toHaveAttribute('aria-selected', 'true')
+    await expect(query).toHaveAttribute('aria-activedescendant', (await editor.getAttribute('id'))!)
+    await query.fill('notes.md')
+    await expect(page.getByRole('option', { name: 'notes.md', exact: true })).toBeVisible()
+    await query.press('Escape')
+  } finally {
+    await home.evaluate((client) => client.restore())
+    await home.dispose()
+  }
 })

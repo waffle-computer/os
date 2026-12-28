@@ -90,7 +90,8 @@ test('search ranks exact titles above group hits, and searches aliases, paths an
     files: [file],
   })
   const search = commandSearch(items)
-  expect(search('  ')).toBe(items)
+  const suggestions = items.filter((item) => item.group !== CommandGroup.Files)
+  expect(search('  ')).toEqual(suggestions)
   expect(search('  FILES ')[0]?.title).toBe('Files')
   expect(search('settings wallpaper')[0]?.title).toBe('Appearance')
   expect(search('trm')[0]?.command).toBe(WmShortcut.NewTerminal)
@@ -99,7 +100,7 @@ test('search ranks exact titles above group hits, and searches aliases, paths an
   expect(search('never-a-match')).toEqual([])
   const matches = search('arrange').map((item) => item.command)
   for (const entry of ARRANGE_ENTRIES) expect(matches).toContain(entry.id)
-  expect(search('')).toBe(items)
+  expect(search('')).toEqual(suggestions)
 })
 
 test('an executable and its aliases share one search result and leave default actions alone', () => {
@@ -120,7 +121,11 @@ test('an executable and its aliases share one search result and leave default ac
   const search = commandSearch(commands)
   const programs = (query: string) =>
     search(query).filter((item) => item.group === CommandGroup.Programs)
-  expect(search('  ')).toEqual(commands.filter((item) => item.group !== CommandGroup.Programs))
+  expect(search('  ')).toEqual(
+    commands.filter(
+      (item) => item.group !== CommandGroup.Programs && item.group !== CommandGroup.Files,
+    ),
+  )
   const [python] = programs('python')
   expect(python).toMatchObject({ hint: '/usr/local/bin/python', icon: CommandIcon.Copy })
   for (const term of [
