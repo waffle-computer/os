@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
+  DEFAULT_WORKSPACE,
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
@@ -395,6 +396,62 @@ test('phone, locked pointer and one-window outputs keep their own input', () => 
   expect(settle(h)).toBe(0)
 })
 
+test('native overflow follows the wheel listener through layers, fills and minimization', () => {
+  const h = open()
+  const check = (free: boolean) => {
+    expect(layer(h).dataset.wmScroll).toBe(free ? 'free' : 'pinned')
+    expect(h.root.listenerCount('wheel')).toBe(Number(free))
+  }
+  check(true)
+  run(h, launcher)
+  check(false)
+  run(h, { kind: Cmd.LayerEscape })
+  check(true)
+  const maximize = { kind: Cmd.ToggleState, id: 'a', state: WindowStateKey.Maximized }
+  run(h, maximize)
+  check(false)
+  run(h, maximize)
+  check(true)
+  for (const id of ['d', 'c', 'b'])
+    run(h, { kind: Cmd.ToggleState, id, state: WindowStateKey.Minimized })
+  check(false)
+  expectColumn(h, 'a')
+  run(h, focus('b'))
+  check(true)
+  for (const id of ['a', 'b']) run(h, { kind: Cmd.Size, id, axis: SplitAxis.Horizontal, delta: -1 })
+  check(false)
+})
+
+test('each workspace keeps its last viewport while another strip scrolls', () => {
+  const h = open()
+  run(h, focus('d'))
+  const left = layer(h).scrollLeft
+  expect(left).toBeGreaterThan(0)
+  const terminal = h.frameOf('a')
+  const grid = [terminal.style.width, terminal.style.height]
+  const last = rectOf(h, 'd')!
+  const projected = { ...last, x: last.x - left }
+  run(h, { kind: Cmd.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'other' })
+  h.mount(addTerminal('single'))
+  expect(layer(h).dataset.wmScroll).toBe('pinned')
+  expectColumn(h, 'single')
+  expect(terminal.hidden).toBe(true)
+  expect([terminal.style.width, terminal.style.height]).toEqual(grid)
+  expect(rectOf(h, 'd')).toEqual(projected)
+  h.mount(addTerminal('second'))
+  expect(layer(h).dataset.wmScroll).toBe('free')
+  expect(layer(h).scrollLeft).toBeGreaterThan(0)
+  expect(rectOf(h, 'd')).toEqual(projected)
+  // Switching workspaces should never animate from the other workspace's scroll position.
+  manualSlides(h)
+  run(h, { kind: Cmd.SelectWorkspace, output: MAIN_OUTPUT, workspaceId: DEFAULT_WORKSPACE })
+  expectColumn(h, 'd')
+  expect(layer(h).scrollLeft).toBe(left)
+  expect(rectOf(h, 'd')).toEqual(last)
+  expect(h.frameOf('a')).toBe(terminal)
+  expect(terminal.hidden).toBe(false)
+})
+
 test('exclusive input and presentation replacement stop a pending gesture and remove listeners', () => {
   const h = open()
   wheel(client(h), { deltaX: 400 })
@@ -405,10 +462,12 @@ test('exclusive input and presentation replacement stop a pending gesture and re
   wheel(client(h), { deltaX: 400 })
   h.presentation.abort()
   expect(h.root.listenerCount('wheel')).toBe(0)
+  expect(layer(h).dataset.wmScroll).toBe('pinned')
   expect(settle(h)).toBe(0)
   h.output.present({ ...defaultWindowParts, footer: fakeFooter(h) }, h.abort.signal)
   expectColumn(h, 'a')
   expect(h.root.listenerCount('wheel')).toBe(1)
+  expect(layer(h).dataset.wmScroll).toBe('free')
   wheel(client(h), { deltaX: 400 })
   h.abort.abort()
   expect(settle(h)).toBe(0)

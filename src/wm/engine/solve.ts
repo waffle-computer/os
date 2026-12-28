@@ -46,7 +46,7 @@ export function solveOutputs(
       const win = state.windows.get(id)!
       const placement = result.placements.get(id)
       const last = prev.windows.get(id)
-      const frame = placement ?? hiddenPlacement(state, win, last)
+      const frame = placement ?? hiddenPlacement(state, win, prev, last)
       const title = frame.borderless ? 0 : state.titleBarHeightPx
       const view = buildWindowView(win, frame, title, context.focusedId, resizingId, last)
       windows.set(id, view)
@@ -61,7 +61,14 @@ export function solveOutputs(
 
 const HIDDEN_Z = 0
 
-function hiddenPlacement(state: WmState, win: WmWindow, last?: WindowView): Placement {
+function hiddenPlacement(
+  state: WmState,
+  win: WmWindow,
+  prev: WmFrame,
+  last?: WindowView,
+): Placement {
+  // Freeze a departing column in its own viewport. Later solves must not subtract another strip.
+  const offset = last?.visible ? prev.outputs.get(last.output)?.scrollLeft : null
   const rect = last?.rect ??
     state.workspaceOf(win).floating.getRect(win.id) ?? {
       x: 0,
@@ -72,7 +79,7 @@ function hiddenPlacement(state: WmState, win: WmWindow, last?: WindowView): Plac
         : win.constraints.minHeight,
     }
   return {
-    rect,
+    rect: offset ? { ...rect, x: rect.x - offset } : rect,
     zIndex: last?.zIndex ?? HIDDEN_Z,
     visible: false,
     borderless: last?.borderless ?? false,

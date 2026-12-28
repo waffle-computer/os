@@ -27,6 +27,7 @@ export interface WindowView {
   readonly minimized: boolean
   readonly label: string
   readonly appId: string
+  /** Visible columns use strip coordinates. Inactive windows retain their last viewport position. */
   readonly rect: WindowRect
   /** Frame size limits, including the title bar, for drop previews. */
   readonly constraints: WindowConstraints

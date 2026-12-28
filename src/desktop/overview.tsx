@@ -5,7 +5,7 @@ import Plus from '@lucide/solid/icons/plus'
 import X from '@lucide/solid/icons/x'
 import { desktopNumber } from './actions'
 import type { Desktop } from './shell'
-import type { WindowView } from '../wm'
+import type { OutputView, WindowView } from '../wm'
 
 const DRAG_DISTANCE = 6
 const PERCENT = 100
@@ -90,13 +90,15 @@ function drag(press: PointerEvent, owner: AbortSignal | undefined, drop: Destina
   doc.defaultView?.addEventListener('blur', cancel, { signal })
 }
 
-function thumbnail(w: WindowView, width: number, height: number) {
+function thumbnail(w: WindowView, output: OutputView) {
+  const { width, height } = output.viewport
+  const offset = w.visible ? (output.scrollLeft ?? 0) : 0
   const { rect } = w
   const percent = (n: number, dim: number) => (n / Math.max(dim, 1)) * PERCENT + '%'
   return {
     width: percent(rect.width, width),
     height: percent(rect.height, height),
-    left: percent(rect.x, width),
+    left: percent(rect.x - offset, width),
     top: percent(rect.y, height),
     'z-index': String(w.zIndex),
   }
@@ -175,13 +177,7 @@ export function Overview(props: { desktop: Desktop }) {
                 <For each={space().windowIds}>
                   {(id) => (
                     <Show when={!windowById(id).minimized}>
-                      <span
-                        style={thumbnail(
-                          windowById(id),
-                          output().viewport.width,
-                          output().viewport.height,
-                        )}
-                      >
+                      <span style={thumbnail(windowById(id), output())}>
                         <AppWindow size={18} />
                         {name(id)}
                       </span>

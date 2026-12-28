@@ -18,10 +18,13 @@
 }
 
 .wos-wm-scrolling {
-  overflow-x: auto;
-  overflow-y: hidden;
   overscroll-behavior-x: none;
   scrollbar-width: none;
+}
+
+/* Only the active columns decide whether the strip accepts a native pan. */
+.wos-wm-scrolling[data-wm-scroll='free'] {
+  overflow-x: auto;
 }
 
 /* Holds the Scrolling strip at its full width, so frames sliding inside it never shrink its scroll. */
@@ -44,11 +47,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* A filled window holds the strip still: no user scroll, and it moves in step with the window. */
-.wos-wm-scrolling[data-wm-scroll='pinned'] {
-  overflow-x: hidden;
 }
 
 .wos-win {

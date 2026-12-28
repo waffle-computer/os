@@ -5,6 +5,7 @@ import { PointerDomEvent, type SensorTimers } from '../sensors/pointer'
 import type { PartHit } from '../sensors/parts'
 
 const ScrollEvent = { Move: 'scroll', End: 'scrollend' } as const
+const LayerScroll = { Free: 'free', Pinned: 'pinned' } as const
 const Motion = { Jump: 'instant', Slide: 'smooth' } as const
 /** Wheel events include the device's coast, but have no final event. */
 const QUIET_MS = 120
@@ -63,20 +64,23 @@ export class ColumnScroll {
     this.#layer = layer
     this.#actions = actions
     this.#clock = clock
+    layer.dataset.wmScroll = LayerScroll.Pinned
     layer.addEventListener(ScrollEvent.Move, () => this.#moved(), { signal })
     layer.addEventListener(ScrollEvent.End, () => this.#ended(), { signal })
     signal.addEventListener('abort', () => this.listen(null), { once: true })
   }
 
-  /** Only a free, scrollable desktop needs a non-passive wheel listener. */
+  /** Native pans and wheel strokes must agree even when hidden windows extend the scroll range. */
   listen(output: ScrollableOutput | null): boolean {
     const previous = this.#output
     this.#output = output
     if (previous && !output) {
+      this.#layer.dataset.wmScroll = LayerScroll.Pinned
       this.#root.removeEventListener(PointerDomEvent.Wheel, this.#wheel, true)
       return this.#cancel()
     }
     if (!previous && output) {
+      this.#layer.dataset.wmScroll = LayerScroll.Free
       this.#root.addEventListener(PointerDomEvent.Wheel, this.#wheel, {
         capture: true,
         passive: false,

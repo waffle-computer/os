@@ -86,12 +86,6 @@ const FrameDomEvent = {
   FocusIn: 'focusin',
 } as const
 
-/** `data-wm-scroll` on the layer: whether the user may scroll the Scrolling strip. */
-const LayerScroll = {
-  Free: 'free',
-  Pinned: 'pinned',
-} as const
-
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
 const WINDOW_TOP = '--wos-window-top'
@@ -741,9 +735,6 @@ export class FrameView {
     if (prev?.presentation !== output.presentation) {
       layer.dataset.wmPresentation = output.presentation
     }
-    if (prev?.scrollPinned !== output.scrollPinned) {
-      layer.dataset.wmScroll = output.scrollPinned ? LayerScroll.Pinned : LayerScroll.Free
-    }
     if (prev?.stripWidth !== output.stripWidth) {
       this.#strip.style.width = `${output.stripWidth ?? 0}px`
     }
@@ -759,7 +750,11 @@ export class FrameView {
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const jumps =
-      !this.#presentation || pass.slides.length > 0 || pass.landing !== null || output.scrollPinned
+      !this.#presentation ||
+      pass.slides.length > 0 ||
+      pass.landing !== null ||
+      output.scrollPinned ||
+      pass.previous?.activeWorkspaceId !== output.activeWorkspaceId
     this.#scroll.go(target, jumps)
     return target - pass.scrollBefore
   }

@@ -93,6 +93,10 @@ test('native pans and wheel strokes settle with motion enabled', async ({ page }
 
 test('hidden columns do not extend a one-window workspace’s native pan range', async ({ page }) => {
   await openStrip(page)
+  const left = await offset(page)
+  const grid = strip(page).locator('.wos-terminal-window .wos-win-body').first()
+  const size = () => grid.evaluate((el) => [el.clientWidth, el.clientHeight])
+  const original = await size()
   await page.getByRole('button', { name: 'Desktop 2', exact: true }).click()
   const tasks = page.getByRole('navigation', { name: 'Taskbar' })
   await tasks.getByRole('button', { name: 'Terminal', exact: true }).click({ modifiers: ['Shift'] })
@@ -106,4 +110,50 @@ test('hidden columns do not extend a one-window workspace’s native pan range',
     return el.scrollWidth - el.clientWidth
   })
   expect(panRange).toBe(0)
+  await expect(strip(page)).toHaveCSS('overflow-x', 'hidden')
+  await expect(grid).toBeHidden()
+  expect(await size()).toEqual(original)
+  await page.getByRole('button', { name: 'Desktop 1', exact: true }).click()
+  await expect(strip(page)).toHaveCSS('overflow-x', 'auto')
+  await expect.poll(() => offset(page)).toBe(left)
+  await expect(focused(page)).toHaveAttribute('data-app-id', 'Settings')
+})
+
+test('the workspace preview keeps the last visible columns when another desktop takes over', async ({
+  page,
+}) => {
+  await openStrip(page)
+  const overview = page.getByRole('button', { name: 'All workspaces' })
+  const first = page.getByRole('button', { name: 'Open Desktop 1' })
+  const expectLastColumns = async () => {
+    await expect(first.getByText('Editor', { exact: true })).toBeInViewport({ ratio: 0.9 })
+    await expect(first.getByText('Settings', { exact: true })).toBeInViewport({ ratio: 0.9 })
+    await expect(first.getByText('Terminal', { exact: true })).not.toBeInViewport()
+  }
+  await overview.click()
+  await expectLastColumns()
+  await page.getByRole('button', { name: 'Open Desktop 2' }).click()
+  await expect.poll(() => offset(page)).toBe(0)
+  await overview.click()
+  await expectLastColumns()
+  await first.click()
+  await expect(focused(page)).toHaveAttribute('data-app-id', 'Settings')
+  await expect(focused(page)).toBeInViewport({ ratio: 0.9 })
+})
+
+test('maximizing and minimizing columns lock only strips that cannot pan', async ({ page }) => {
+  await openStrip(page)
+  const left = await offset(page)
+  await focused(page).getByRole('button', { name: 'Maximize' }).click()
+  await expect(strip(page)).toHaveCSS('overflow-x', 'hidden')
+  expect(await offset(page)).toBe(left)
+  await focused(page).getByRole('button', { name: 'Restore' }).click()
+  await expect(strip(page)).toHaveCSS('overflow-x', 'auto')
+  for (const app of ['Settings', 'Editor', 'Files']) {
+    await expect(focused(page)).toHaveAttribute('data-app-id', app)
+    await focused(page).getByRole('button', { name: 'Minimize' }).click()
+  }
+  await expect(focused(page)).toHaveAttribute('data-app-id', 'Terminal')
+  await expect(strip(page)).toHaveCSS('overflow-x', 'hidden')
+  await expect.poll(() => offset(page)).toBe(0)
 })
