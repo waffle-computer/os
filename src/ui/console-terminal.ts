@@ -1,5 +1,6 @@
 import { earlyFetch } from '../early/downloads'
 import { describe } from '../session/state'
+import { INITIAL_GRID } from '../session/terminal-display'
 import type { TerminalStyles } from '../terminal/appearance'
 import type { TerminalPort } from '../terminal/input'
 import { openTerminal, type View } from '../terminal/terminal'
@@ -18,20 +19,18 @@ interface ConsolePort extends Omit<TerminalPort, 'report'> {
 export async function openConsole(mount: HTMLElement, port: ConsolePort): Promise<View> {
   port.signal.throwIfAborted()
   const listeners = new AbortController()
-  const { signal } = listeners
+  const signal = AbortSignal.any([listeners.signal, port.signal])
   let view: View | undefined
+  // Padding presses must not blur the early field while Ghostty opens.
+  const keepFocus = (event: MouseEvent) => {
+    if (event.target === mount && (view?.inputEnabled() ?? port.inputEnabled()))
+      event.preventDefault()
+  }
+  mount.addEventListener('mousedown', keepFocus, { signal })
   try {
-    // Padding presses must not blur the early field while Ghostty opens.
-    mount.addEventListener(
-      'mousedown',
-      (event) => {
-        if (event.target === mount && (view?.inputEnabled() ?? port.inputEnabled()))
-          event.preventDefault()
-      },
-      { signal },
-    )
     const terminal = await openTerminal(mount, {
       ...port,
+      initial: INITIAL_GRID,
       rendererMode: TEXT_RENDERER,
       request: earlyFetch,
       report: (error) => {
@@ -39,7 +38,7 @@ export async function openConsole(mount: HTMLElement, port: ConsolePort): Promis
       },
     })
     view = terminal
-    port.signal.throwIfAborted()
+    signal.throwIfAborted()
     mount.addEventListener(
       'click',
       (event) => {
@@ -47,15 +46,15 @@ export async function openConsole(mount: HTMLElement, port: ConsolePort): Promis
       },
       { signal },
     )
-    return {
-      ...terminal,
-      dispose() {
-        if (signal.aborted) return
-        listeners.abort()
-        view = undefined
-        terminal.dispose()
-      },
+    // Extend the view's lifetime without copying its current parser and input getters.
+    const dispose = terminal.dispose.bind(terminal)
+    terminal.dispose = () => {
+      if (listeners.signal.aborted) return
+      listeners.abort()
+      view = undefined
+      dispose()
     }
+    return terminal
   } catch (error) {
     listeners.abort()
     view?.dispose()

@@ -175,6 +175,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
     if (!view) return
     const reset = () => {
       view.clear()
+      this.#mirrors.uncover()
       this.#resetPending = false
     }
     if (!this.#field) return reset()
@@ -185,6 +186,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
 
   visibleLines(): readonly string[] {
     if (this.#mirrors.following) return this.#mirrors.visibleLines()
+    if (this.#resetPending) return []
     return this.#view?.visibleLines() ?? []
   }
 
