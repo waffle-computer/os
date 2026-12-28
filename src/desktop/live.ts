@@ -4,13 +4,12 @@ import { ShellReadiness } from '../session/shell-startup'
 import {
   initialAvailability,
   LOCAL_BOOT,
-  PowerMode,
   sharedTerminals,
   STOPPED,
-  type PowerModeValue,
   type ShellUi,
   type ShellUiContext,
 } from '../ui/shell/ui'
+import { PowerMode, type PowerModeValue } from '../ui/stage'
 import type { SecondaryDesktopDocument } from '../ui/desktop-document'
 import type { ShellAvailability } from '../ui/shell/parts'
 import { resolveClipboard } from '../clipboard'
@@ -262,8 +261,6 @@ export class LiveDesktop implements ShellUi {
     if (!d?.activePanel()) d?.clients.focus(id)
   }
 
-  focusCleared() {}
-
   layerDismissed(layer: LayerEntry) {
     for (const d of this.#controls.values()) if (d.layerDismissed(layer.id)) return true
     return false
@@ -273,10 +270,6 @@ export class LiveDesktop implements ShellUi {
     const d = this.#controls.get(MAIN_OUTPUT)
     if (!d || d.activePanel() === Panel.Lock) return false
     return d.overview()
-  }
-
-  consoleInFront() {
-    return !this.#state.live
   }
 
   shellChanged(readiness: ShellReadiness) {

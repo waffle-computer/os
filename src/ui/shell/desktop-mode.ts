@@ -11,6 +11,7 @@ import {
   type LayerEntry,
   type WindowView,
 } from '../../wm'
+import { PowerMode } from '../stage'
 import type { SecondaryDesktopDocument } from '../desktop-document'
 import { DesktopWindows, type DesktopChoices } from './desktop-windows'
 import type { DesktopOutput } from './outputs'
@@ -22,7 +23,6 @@ import {
   LOCAL_BOOT,
   localBoot,
   mayTakeFocus,
-  PowerMode,
   sharedTerminals,
   STOPPED,
   type ShellUi,
@@ -298,12 +298,6 @@ export class DesktopUi implements ShellUi {
     if (layer !== this.#launcher.layer) return false
     this.#launcher.dismissed()
     return true
-  }
-
-  focusCleared(): void {}
-
-  consoleInFront(): boolean {
-    return !this.#availability.live
   }
 
   setPendingClipboard(pending: boolean): void {

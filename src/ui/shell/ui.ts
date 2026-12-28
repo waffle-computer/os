@@ -1,34 +1,25 @@
 import { modeEditor } from './controls'
-import type { ModeParts, ShellAvailability } from './parts'
+import type { DesktopModeParts, ShellAvailability } from './parts'
 import type { MirrorSet, Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
 import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
-import type { ShellParts, TerminalAppearance } from '../host'
+import type { DesktopParts, ShellParts, TerminalAppearance } from '../host'
+import type { PowerModeValue } from '../stage'
 import type { Terminals } from '../terminals'
 import type { WaylandTransfers } from '../wayland-transfer'
 import type { ShellWm } from './wm'
 
-type SessionPowerMode = Parameters<Session['requestPowerAction']>[0]
-
-/** Power requests the shell sends to the guest's PID 1. */
-export const PowerMode = {
-  PowerOff: 'poweroff',
-  Reboot: 'reboot',
-} as const satisfies Record<string, SessionPowerMode>
-
-export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
-
-/** PageHost presents the output once, then lends the mounted stage to these controls. */
+/** Desktop decorates the existing output and lends it to these controls. */
 export interface DesktopPresentation {
   readonly titleBarHeightPx: number
-  parts(wm: ShellWm, main: HTMLElement): Partial<ShellParts>
+  parts(wm: ShellWm, main: HTMLElement): Partial<Omit<DesktopParts, keyof ShellParts>>
   mount(ctx: ShellUiContext): ShellUi
 }
 
-/** What a shell mode gets from the shared wiring in `page-host.ts`. */
+/** Services scoped to one Desktop attachment. */
 export interface ShellUiContext {
-  readonly parts: ModeParts
+  readonly parts: DesktopModeParts
   readonly readiness?: ShellReadiness
   readonly following?: { readonly mirrors: MirrorSet | undefined }
   readonly status?: string
@@ -54,12 +45,11 @@ export interface ShellUiContext {
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
   newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
-  discardClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void
 }
 
-/** The parts of the shell that differ between Console mode and Desktop mode. */
+/** Desktop controls implemented by the stock and Solid presentations. */
 export interface ShellUi {
   /** Route app windows through their presenter. The host owns terminal and Wayland clients. */
   closeRequested?(id: string): void
@@ -80,10 +70,6 @@ export interface ShellUi {
   toggleOverview(): boolean
   /** A layer this mode owns closed; `false` when it is not one of its own. */
   layerDismissed(layer: LayerEntry): boolean
-  /** No window has focus any more. */
-  focusCleared(takeFocus: boolean): void
-  /** Whether what the system writes is what the user is looking at. */
-  consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
 }
 
