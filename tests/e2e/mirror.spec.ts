@@ -3,11 +3,11 @@ import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered } from './console'
 import { raw } from './raw'
-import { setVisibility, Visibility } from './visibility'
 import {
   confirmBar,
   current,
   follower,
+  halted,
   mirrorReady,
   open,
   screen,
@@ -16,6 +16,7 @@ import {
 } from './workspace'
 
 const ESCAPE = '\x1b'
+const RESET = ESCAPE + 'c'
 const QUERY = 'v'
 const BARRIER = 'z'
 
@@ -44,27 +45,39 @@ async function query(leader: Page, writer: Page) {
   expect(report.slice(1)).toMatch(/^\[\d+;\d+R$/)
 }
 
-/** Hold the next console write just before it would enter Ghostty. */
-async function holdOutput(page: Page) {
+/** A grant starts with a reset and retained output. A slow reader can receive another reset. */
+async function holdOutput(page: Page, { rejoining = false } = {}) {
   const session = await current(page)
-  return session.evaluateHandle((s) => {
-    const write = s.output
-    if (!write) throw new Error('No console renderer')
-    let entered = false
-    const release = Promise.withResolvers<void>()
-    s.output = async (bytes) => {
-      entered = true
-      await release.promise
-      await write(bytes)
-    }
-    return {
-      entered: () => entered,
-      resume() {
-        s.output = write
-        release.resolve()
-      },
-    }
-  })
+  return session.evaluateHandle(
+    (s, { rejoining, reset }) => {
+      const write = s.output
+      if (!write) throw new Error('No console renderer')
+      let entered = false
+      let replayed = false
+      const release = Promise.withResolvers<void>()
+      const held = async (bytes: Uint8Array) => {
+        entered = true
+        if (!replayed)
+          replayed = new TextDecoder().decode(bytes.subarray(0, reset.length)) === reset
+        await release.promise
+        await write(bytes)
+      }
+      s.output = rejoining ? undefined : held
+      return {
+        attach() {
+          s.output = held
+        },
+        entered: () => entered,
+        replayed: () => replayed,
+        resume: () => release.resolve(),
+        restore() {
+          s.output = write
+          release.resolve()
+        },
+      }
+    },
+    { rejoining, reset: RESET },
+  )
 }
 
 async function inputs(page: Page) {
@@ -74,14 +87,19 @@ async function inputs(page: Page) {
 }
 
 async function checkAdmission(page: Page, other: Page) {
-  const replay = await holdOutput(other)
+  const replay = await holdOutput(other, { rejoining: true })
   try {
-    await setVisibility(other, Visibility.Visible)
+    // Rejoin the existing leader. Without a display the follower has no console yet.
+    await other.bringToFront()
+    await other.keyboard.press('Enter')
+    await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+    await replay.evaluate((gate) => gate.attach())
     await expect.poll(() => replay.evaluate((gate) => gate.entered())).toBe(true)
+    expect(await replay.evaluate((gate) => gate.replayed())).toBe(true)
     await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
     await inputs(other)
   } finally {
-    await replay.evaluate((gate) => gate.resume())
+    await replay.evaluate((gate) => gate.restore())
   }
   await mirrorReady(other)
   await expect.poll(() => screen(other)).toMatch(/082\nsize \d+x\d+\n122$/)
@@ -96,7 +114,7 @@ async function checkAdmission(page: Page, other: Page) {
   await expect.poll(typed).toBe(`122 ${keys} 122`)
 }
 
-/** Hold the reader while the leader exceeds the 64 KiB output window. The next
+/** A watched terminal keeps 1 MiB. Six-digit numbers and newlines alone exceed that. The next
  * snapshot includes the query and its answer. Replaying it must send no bytes. */
 async function checkLag(page: Page, other: Page) {
   await page.keyboard.press('q')
@@ -104,15 +122,17 @@ async function checkLag(page: Page, other: Page) {
   const lag = await holdOutput(other)
   try {
     // Block on the echo before the command can produce any of the numbered lines.
-    await page.keyboard.type('seq 1 16000; ./raw')
+    await page.keyboard.type('seq 100000 260000; ./raw')
     await expect.poll(() => lag.evaluate((gate) => gate.entered())).toBe(true)
     await page.keyboard.press('Enter')
-    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/16000\nRAW\nsize \d+x\d+$/)
+    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/260000\nRAW\nsize \d+x\d+$/)
     await query(page, page)
-  } finally {
     await lag.evaluate((gate) => gate.resume())
+    await expect.poll(() => screen(other)).toMatch(/260000\nRAW\n[\s\S]*082\nsize \d+x\d+\n122$/)
+    expect(await lag.evaluate((gate) => gate.replayed())).toBe(true)
+  } finally {
+    await lag.evaluate((gate) => gate.restore())
   }
-  await expect.poll(() => screen(other)).toMatch(/16000\nRAW\n[\s\S]*082\nsize \d+x\d+\n122$/)
   await mirrorReady(other)
   await other.keyboard.press(BARRIER)
   await expect.poll(() => screen(page)).toMatch(/\n122 122$/)
@@ -125,8 +145,12 @@ test('replay admits input in the guest modes and only the leader answers cursor 
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+  // Hiding can pause an existing grant. Leave the workspace to require a fresh grant.
+  const followerSession = await current(other)
+  await followerSession.evaluate((s) => s.close())
+  await halted(other)
+  expect(await followerSession.evaluate((s) => s.attached)).toBe(false)
+  await page.bringToFront()
   await raw(page)
   const local = await grid(page)
   await query(page, page)
