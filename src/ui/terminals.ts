@@ -147,9 +147,10 @@ export class Terminals {
   focus(id: string, takeFocus = true): boolean {
     const term = this.#windows.get(id)
     if (!term) return false
-    const input = term.view ?? term.field
-    const eligible = !term.offer || this.#mirrorInput(term)
-    if (takeFocus && !term.placeholder && this.#admitted() && eligible) input?.focus()
+    if (takeFocus && !term.placeholder && this.#admitted()) {
+      const input = term.offer ? this.#mirrorTarget(term) : (term.view ?? term.field)
+      input?.focus()
+    }
     this.#recent = [id].concat(this.#recent.filter((other) => other !== id))
     return true
   }
@@ -168,9 +169,13 @@ export class Terminals {
 
   restoreMirrorFocus(): void {
     this.#replayFocus?.abort()
-    if (this.#options.session()?.state.phase !== Phase.Following || !this.canFocus()) return
+    if (this.#options.session()?.state.phase !== Phase.Following) return
     this.checkShell()
-    this.keyTarget(this.#options.wm.engine.focusedId)?.focus()
+    const term = this.#focused(this.#options.wm.engine.focusedId)
+    if (!term) return
+    // The touch row belongs to Main. The keyboard belongs to the selected mount's document.
+    const doc = term.mount.ownerDocument
+    if (doc.hasFocus() && this.canFocus(doc)) this.#mirrorTarget(term)?.focus()
   }
 
   bindBackdrop(stage: HTMLElement, signal: AbortSignal): void {
@@ -188,8 +193,9 @@ export class Terminals {
     if (following && !this.#admitted()) return
     const term = following ? this.#focused(focusedId) : this.#windowInView(focusedId)
     if (!term) return following ? undefined : this.#stage
-    if (following && !this.#mirrorInput(term)) return
-    if (term.move || term.placeholder || term.mount.ownerDocument !== this.#options.document) return
+    if (term.mount.ownerDocument !== this.#options.document) return
+    if (following) return this.#mirrorTarget(term)
+    if (term.move || term.placeholder) return
     return term.view ?? term.field
   }
 
@@ -255,6 +261,13 @@ export class Terminals {
     return this.#readyMirror(term) && this.#options.wm.engine.focusedId === term.id
   }
 
+  /** A transfer can still be finishing an edit on the outgoing route. Never refocus it. */
+  #mirrorTarget(term: TerminalWindow): View | undefined {
+    if (term.move || term.placeholder || term.mount.inert) return
+    if (this.#options.wm.views.mountOf(term.id) !== term.mount) return
+    if (this.#mirrorInput(term)) return term.view
+  }
+
   /** The snapshot is authoritative, even when the phase and share IDs have not changed. */
   follow(mirrors: MirrorSet | undefined): void {
     this.forgetFirst()
@@ -287,13 +300,13 @@ export class Terminals {
   #focusReplayed(mount: HTMLElement, current: () => boolean, focus: () => void): void {
     const { binding, wm } = this.#options
     const active = binding()
-    if (!active || active.aborted || !current() || !this.canFocus()) return
+    if (!active || active.aborted || !current() || !this.canFocus(mount.ownerDocument)) return
     const { layers } = wm.engine
     const eligible = () =>
       active === binding() &&
       !active.aborted &&
       current() &&
-      this.canFocus() &&
+      this.canFocus(mount.ownerDocument) &&
       !layers.length &&
       wm.engine.layers === layers
     this.#replayFocus?.abort()
@@ -535,7 +548,7 @@ export class Terminals {
         term.mount.inert = !ready
         this.transfers.changed()
         this.checkShell()
-        const shown = () => this.#selected === view && this.#mirrorInput(term)
+        const shown = () => this.#selected === view && this.#mirrorTarget(term) === view
         this.#focusReplayed(term.mount, shown, view.focus)
       })
       if (!port) return this.#remove(term)

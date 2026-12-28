@@ -909,7 +909,8 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     if (!console || screens.length > 1) await creating
     return screen.terminal
   })
-  const { engine, doc, views, abort } = createViews()
+  const desktop = createViews()
+  const { engine, doc, views, abort } = desktop
   const wm = {
     engine,
     views,
@@ -982,6 +983,8 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     presence,
     remote,
     engine,
+    desktop,
+    outputs: wm.outputs,
     doc,
     prompt,
     shell: () => stage?.shell ?? terminals!.shell,
@@ -1009,6 +1012,104 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     },
   }
 }
+
+function mirrorPopup(h: Awaited<ReturnType<typeof mirrorHost>>) {
+  const { desktop, engine, outputs, doc } = h
+  const { terminal, route } = h.screens[0]!
+  stubDesktopWindowApis(doc)
+  const popup = createSecondaryDesktop(doc)
+  const { output } = outputs.attach(popup.child, engine, desktop.views, {
+    ...defaultWindowParts,
+    footer: fakeFooter(desktop),
+  })
+  const painted = Promise.withResolvers<void>()
+  Object.assign(terminal, {
+    async moveTo(next: HTMLElement) {
+      next.append(next.ownerDocument.adoptNode(terminal.inputField()))
+    },
+    covered() {},
+    prepare: () => painted.promise,
+    reveal() {},
+    retireRoute() {},
+  })
+  terminal.inputField().addEventListener('keydown', (event) => {
+    route({ bytes: encode(event.key), origin: 'input' })
+  })
+  return { ...popup, output, painted }
+}
+
+test('a moved mirror restores typing only in its own document and leaves touch keys on Main', async () => {
+  const h = await mirrorHost(false)
+  const { doc, desktop, engine, grant, prompt } = h
+  const screen = h.screens[0]!
+  const { terminal, field, mount } = screen
+  const id = engine.focusedId!
+  const popup = mirrorPopup(h)
+  try {
+    grant.push()
+    await screen.shown.promise
+    h.restoreFocus()
+    expect(doc.activeElement).not.toBe(field)
+    screen.release.resolve()
+    await settled()
+    expect(h.keyTarget()?.focus).toBe(terminal.focus)
+    doc.body.focus()
+    h.restoreFocus()
+    expect(doc.activeElement).toBe(field)
+    doc.activeElement!.dispatchEvent(new FakeEvent('keydown', { key: 'm', code: 'KeyM' }))
+    h.terminals!.transfers.choose(id, mount, popup.output)
+    // The emulator has moved its field, but the old mount still owns the WM registration.
+    h.terminals!.focus(id)
+    h.restoreFocus()
+    expect(popup.doc.activeElement).not.toBe(field)
+    await settled()
+    expect(engine.get(id)?.output).toBe(popup.output.id)
+    expect(h.keyTarget()).toBeUndefined()
+    h.restoreFocus()
+    expect(popup.doc.activeElement).not.toBe(field)
+    popup.painted.resolve()
+    await settled()
+    expect(popup.doc.activeElement).toBe(field)
+
+    const editor = popup.doc.createElement('input')
+    popup.doc.body.append(editor)
+    editor.focus()
+    h.restoreFocus()
+    expect(popup.doc.activeElement).toBe(editor)
+    popup.doc.body.focus()
+    prompt.visible = true
+    h.restoreFocus()
+    expect(popup.doc.activeElement).toBe(popup.doc.body)
+    prompt.visible = false
+    popup.doc.focused = false
+    h.restoreFocus()
+    expect(popup.doc.activeElement).toBe(popup.doc.body)
+    popup.doc.focused = true
+    const opener = doc.createElement('button')
+    doc.body.append(opener)
+    opener.focus()
+    doc.focused = false
+    h.restoreFocus()
+    expect(doc.activeElement).toBe(opener)
+    expect(popup.doc.activeElement).toBe(field)
+    expect(h.keyTarget()).toBeUndefined()
+    popup.doc.activeElement!.dispatchEvent(new FakeEvent('keydown', { key: 'p', code: 'KeyP' }))
+    await settled()
+    expect(grant.writes).toEqual([encode('m'), encode('p')])
+    popup.doc.body.focus()
+    const current = desktop.views.mountOf(id)!
+    desktop.views.unregisterMount(id, current)
+    h.restoreFocus()
+    expect(popup.doc.activeElement).toBe(popup.doc.body)
+  } finally {
+    screen.release.resolve()
+    popup.painted.resolve()
+    h.leave()
+    popup.close()
+    desktop.abort.abort()
+    await h.session.close()
+  }
+})
 
 for (const primary of [true, false]) {
   test(`a ${primary ? 'console' : 'window'} mirror gates edits before encoding and drops stale input`, async () => {
