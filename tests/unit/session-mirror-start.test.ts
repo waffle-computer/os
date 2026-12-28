@@ -63,30 +63,36 @@ test('the primary grant stays mounted and announces both sides of a gap through 
   }
 })
 
+function blockedDisplay(onAbort: () => void) {
+  const writing = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const display = mirrorDisplay((_, signal) => {
+    signal.addEventListener('abort', onAbort, { once: true })
+    writing.resolve()
+    return finish.promise
+  })
+  return { display, writing: writing.promise, finish: finish.resolve }
+}
+
 test('a grant replaced inside a parser abort cannot acquire the primary until its write drains', async () => {
   const { session, view, presence, opened } = await follower()
   const old = view.terminal('login')
   const fresh = view.terminal(old.id)
-  const writing = Promise.withResolvers<void>()
-  const finish = Promise.withResolvers<void>()
-  session.output = mirrorDisplay((_, signal) => {
-    signal.addEventListener('abort', () => view.grant(fresh), { once: true })
-    writing.resolve()
-    return finish.promise
-  })
+  const { display, writing, finish } = blockedDisplay(() => view.grant(fresh))
+  session.output = display
   view.publish({ console: old.id, extras: [] })
   view.grant(old)
   presence.follow()
   await opened
   try {
     old.push()
-    await writing.promise
+    await writing
     const first = session.console
     view.grant(view.terminal(old.id, 'read only', true))
     expect(first.readiness).toBe(ShellReadiness.Ended)
     expect(fresh.output.locked).toBe(false)
     const attached = changed(session, () => session.attached)
-    finish.resolve()
+    finish()
     await attached
     expect(session.console).not.toBe(first)
     expect(session.console.readiness).toBe(ShellReadiness.Starting)
@@ -94,7 +100,7 @@ test('a grant replaced inside a parser abort cannot acquire the primary until it
     expect(await session.console.ready).toBe(ShellReadiness.Ready)
     expect(old.closes).toBe(1)
   } finally {
-    finish.resolve()
+    finish()
     await session.close()
   }
 })
@@ -103,13 +109,7 @@ test('an extra granted during parser abort survives the refresh that withdrew it
   const { session, view, presence, opened } = await follower()
   const old = view.terminal('window')
   const fresh = view.terminal(old.id)
-  const writing = Promise.withResolvers<void>()
-  const finish = Promise.withResolvers<void>()
-  const display = mirrorDisplay((_, signal) => {
-    signal.addEventListener('abort', () => view.grant(fresh), { once: true })
-    writing.resolve()
-    return finish.promise
-  })
+  const { display, writing, finish } = blockedDisplay(() => view.grant(fresh))
   view.publish({ console: null, extras: [old.id] })
   view.grant(old)
   presence.follow()
@@ -118,7 +118,7 @@ test('an extra granted during parser abort survives the refresh that withdrew it
     const first = session.mirrors!.extras[0]!
     const port = first.open(geometry, display, () => {})!
     old.push()
-    await writing.promise
+    await writing
     view.grant(view.terminal(old.id, 'read only', true))
     expect(port.io.readiness).toBe(ShellReadiness.Ended)
     const replacement = session.mirrors?.extras[0]
@@ -127,14 +127,14 @@ test('an extra granted during parser abort survives the refresh that withdrew it
     const next = replacement!.open(geometry, mirrorDisplay(), () => {})!
     fresh.push()
     expect(await next.io.ready).toBe(ShellReadiness.Ready)
-    finish.resolve()
+    finish()
     await port.close()
     expect(session.mirrors?.extras[0]).toBe(replacement)
     await next.io.send(encode('new'))
     expect(fresh.writes).toEqual([encode('new')])
     expect(fresh.closes).toBe(0)
   } finally {
-    finish.resolve()
+    finish()
     await session.close()
   }
 })

@@ -164,23 +164,29 @@ test('a gap cancels blocked and queued input without waiting for a credit or clo
   expect(app.errors).toBeEmpty()
 })
 
-test('explicit close interrupts a drain and prevents a queued frame from reaching the display', async () => {
+function suspendedDisplay() {
   const entered = Promise.withResolvers<AbortSignal>()
   const release = Promise.withResolvers<void>()
   const seen: TerminalFrame[] = []
-  await using app = mirror({
+  const display: MirrorDisplay = {
     frame(item, signal) {
       seen.push(item)
       entered.resolve(signal)
       return release.promise
     },
-  })
+  }
+  return { display, seen, entered: entered.promise, release: release.resolve }
+}
+
+test('explicit close interrupts a drain and prevents a queued frame from reaching the display', async () => {
+  const { display, seen, entered, release } = suspendedDisplay()
+  await using app = mirror(display)
   app.push(start())
   app.push(frame())
-  const signal = await entered.promise
+  const signal = await entered
   const drain = app.io.drainMirror()
   const closed = app.io.closeImmediate()
-  release.resolve()
+  release()
   expect(signal.aborted).toBe(true)
   expect(await app.signal.ready).toBe(ShellReadiness.Ended)
   await Promise.all([closed, drain])
@@ -271,18 +277,10 @@ test('a start accepted after list removal can finish without admitting input', a
 
 for (const errno of [Errno.EACCES, Errno.EPIPE]) {
   test(`stream error ${errno} interrupts a suspended display and reports once`, async () => {
-    const entered = Promise.withResolvers<AbortSignal>()
-    const release = Promise.withResolvers<void>()
-    const seen: TerminalFrame[] = []
-    await using app = mirror({
-      frame(item, signal) {
-        seen.push(item)
-        entered.resolve(signal)
-        return release.promise
-      },
-    })
+    const { display, seen, entered, release } = suspendedDisplay()
+    await using app = mirror(display)
     app.push(start())
-    const signal = await entered.promise
+    const signal = await entered
     app.push(frame(0, 'unread'))
     const drain = errno === Errno.EACCES ? app.io.drainMirror() : undefined
     const error = new VfsErrnoError(errno)
@@ -294,7 +292,7 @@ for (const errno of [Errno.EACCES, Errno.EPIPE]) {
       if (drain) expect(app.io.closeImmediate()).toBe(drain)
       expect(await app.signal.ready).toBe(ShellReadiness.Ended)
     } finally {
-      release.resolve()
+      release()
     }
     await (drain ?? app.io.closeImmediate())
     expect(seen).toHaveLength(1)
