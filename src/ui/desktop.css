@@ -71,7 +71,8 @@ main[data-form-factor='mobile'] #desktop-stage {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: var(--wos-popup-level);
+  /* Without a shell, the compositor mounts on body above the WM (1) and transfer preview (2). */
+  z-index: var(--wos-popup-level, 3);
 }
 .wayland-popup {
   position: absolute;
