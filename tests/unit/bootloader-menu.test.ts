@@ -95,19 +95,23 @@ test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/
   expect(resolveMenuKey('5', 0, 4)).toBeNull()
 })
 
-test('renders Desktop, Console, Diagnostics, and Reset targets with injected firmware metadata and clean ARIA', () => {
+test('renders four numbered boot targets with a single default and no firmware banner', () => {
   const { root, rows, handle } = mountFixture({ defaultMode: ShellMode.Console })
   expect(rows).toHaveLength(4)
   expect(rows[0]!.dataset[BootDataset.Target]).toBe(BootTarget.Desktop)
   expect(rows[1]!.dataset[BootDataset.Target]).toBe(BootTarget.Console)
   expect(rows[2]!.dataset[BootDataset.Target]).toBe(BootTarget.Diagnostics)
   expect(rows[3]!.dataset[BootDataset.Target]).toBe(BootTarget.Reset)
-  expect(allText(root)).toContain('v0.0.207 · ABI 8')
+  expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
+  expect(allText(root)).not.toContain('ABI')
+  expect(root.findFirst((el) => el.tagName === 'H2')).toBeNull()
   expect(allText(root)).toContain('1-4')
+  expect(rows.map((row) => row.attributes.get('aria-keyshortcuts'))).toEqual(['1', '2', '3', '4'])
+  expect(rows.map((row) => allText(row)[0])).toEqual(['1', '2', '3', '4'])
   expect(allText(rows[0]!)).not.toContain('DEFAULT')
   expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(allText(rows[2]!)).toContain('READ-ONLY')
-  expect(allText(rows[3]!)).toContain('/HOME/USER')
+  expect(allText(rows[3]!)).toContain('/home/user')
   expect(rows[0]!.tabIndex).toBe(-1)
   expect(rows[1]!.tabIndex).toBe(0)
   expect(rows[2]!.tabIndex).toBe(-1)
@@ -117,20 +121,23 @@ test('renders Desktop, Console, Diagnostics, and Reset targets with injected fir
   expect(root.findFirst((el) => el.attributes.get('role') === 'alertdialog')).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'menu')).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'status')).toBeNull()
-  expect(root.findFirst((el) => el.attributes.get('role') === 'group')).not.toBeNull()
+  const group = root.findFirst((el) => el.tagName === 'FIELDSET')!
+  expect(group.children[0]?.tagName).toBe('LEGEND')
+  expect(group.children[0]?.textContent).toBe('Select boot target')
+  expect(collectButtons(group)).toHaveLength(4)
   handle.dispose()
 })
 
-test('menu feedback follows the caption and subview feedback stays above the footer', () => {
+test('live feedback follows the choices in the menu and stays above the subview controls', () => {
   const { doc, root, status, handle } = mountFixture()
-  const caption = root.findFirst((el) => el.classList.contains('boot-caption'))!
-  expect(caption.nextElementSibling).toBe(status())
+  const list = root.findFirst((el) => el.tagName === 'FIELDSET')!
+  expect(list.nextElementSibling).toBe(status())
   for (const key of [BootKey.Three, BootKey.Four]) {
     pressKey(doc, key)
-    expect(status().classList.contains('boot-status-pinned')).toBe(true)
+    expect(status().parentElement?.className).toBe('boot-frame')
     expect(status().nextElementSibling?.className).toBe('boot-bottombar')
     pressKey(doc, BootKey.Escape)
-    expect(caption.nextElementSibling).toBe(status())
+    expect(list.nextElementSibling).toBe(status())
   }
   handle.dispose()
 })
@@ -386,7 +393,7 @@ test.each(['move', 'focus', 'diagnostics', 'reset', 'dispose', 'boot'])(
   },
 )
 
-test('transient boot failure moves DEFAULT badge to the attempted target and preserves Diagnostics READ-ONLY badge', async () => {
+test('transient boot failure moves DEFAULT to the attempted target and keeps Diagnostics read-only', async () => {
   const { doc, rows, handle } = mountFixture({
     defaultMode: ShellMode.Desktop,
     onBoot: async () => {
@@ -409,11 +416,12 @@ test('transient boot failure moves DEFAULT badge to the attempted target and pre
 
 test('Diagnostics can display a failure that cannot be converted to a string', async () => {
   const probes = Promise.withResolvers<DiagnosticsReport>()
-  const { doc, status, handle } = mountFixture({ runDiagnostics: () => probes.promise })
+  const { doc, root, status, handle } = mountFixture({ runDiagnostics: () => probes.promise })
   pressKey(doc, BootKey.Three)
   probes.reject(Object.create(null))
   await flushMicrotasks()
   expect(allText(status())).toBe('Diagnostics failed: Unknown error')
+  expect(allText(root)).toContain('v0.0.207 · ABI 8')
   handle.dispose()
 })
 
@@ -445,7 +453,8 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   // Digit 3 opens Diagnostics immediately.
   pressKey(doc, BootKey.Three)
   expect(root.dataset[BootDataset.View]).toBe(BootView.Diagnostics)
-  expect(allText(root)).toContain('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  expect(root.findFirst((el) => el.attributes.get('aria-label') === 'Diagnostics')).not.toBeNull()
+  expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
   expect(allText(root)).toContain('v0.0.207 · ABI 8')
   expect(allText(root)).toContain('Running read-only probes...')
   expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
@@ -480,6 +489,7 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   runs[1]!.deferred.resolve(fresh)
   await flushMicrotasks()
   expect(allText(root)).toContain('fresh-result')
+  expect(root.findFirst((el) => el.tagName === 'H2')?.textContent).toBe(ProbeGroup.Capabilities)
   expect(root.findFirst((el) => el.classList.contains('wos-tui-table'))).not.toBeNull()
   expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-ok'))).not.toBeNull()
   expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-warn'))).not.toBeNull()

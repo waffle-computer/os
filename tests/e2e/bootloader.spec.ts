@@ -6,6 +6,7 @@ import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { requiredAssets } from '../required-assets'
 import { bootStyle, entry as assetEntry } from './boot-assets'
+import { doubleText, expectFramedMenu, expectPlainFrame, repeatResetPress } from './boot-layout'
 import { command, runShellCapture } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -113,17 +114,21 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   await expect(bootloader).toBeVisible()
   await expect(bootloader).toHaveAttribute('data-boot-state', 'menu')
   await expect(bootloader.locator('.boot-frame')).toBeVisible()
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE')
-  await expect(bootloader).toContainText('ABI ')
+  await expectFramedMenu(page)
+  await expect(bootloader.locator('.boot-hints')).toHaveText([
+    /↑↓.*Move/,
+    /1-4.*Jump/,
+    /Enter.*Select/,
+  ])
 
-  const group = page.getByRole('group', { name: 'Boot targets' })
+  const group = page.getByRole('group', { name: /select boot target/i })
   await expect(group.getByRole('button')).toHaveCount(4)
   await expect(desktopButton(page)).toBeVisible()
   await expect(consoleButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toContainText('READ-ONLY')
   await expect(resetTargetButton(page)).toBeVisible()
-  await expect(resetTargetButton(page)).toContainText('/HOME/USER')
+  await expect(resetTargetButton(page)).toContainText('/home/user')
   await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
@@ -168,11 +173,12 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   await page.keyboard.press('3')
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  await expect(bootloader.getByRole('group', { name: 'Diagnostics' })).toBeVisible()
+  await expectPlainFrame(page)
   await expect(bootloader).toContainText('ABI ')
   await expect(copyReportButton(page)).toBeEnabled()
 
-  // Verify live probe rows and verdicts inside WOS table cards.
+  // Verify the live probes and the versions supplied by the build.
   const probeRow = (name: string) =>
     bootloader.locator('.boot-diag-table tr', {
       has: page.locator('td:first-child', { hasText: name }),
@@ -186,6 +192,7 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   await expect(probeRow('Web Locks API')).toContainText('PASS')
   await expect(probeRow('Web Locks API')).toContainText('available (not acquired)')
   await expect(probeRow('Runtime / Ghostty')).toContainText('INFO')
+  await expect(probeRow('Runtime / Ghostty')).toContainText(/\d+\.\d+\.\d+ \/ \d+\.\d+\.\d+/)
   await expect(probeRow('Programs release')).toContainText('ABI ')
 
   // Verify strictly zero OPFS files created, zero Waffle locks held, and zero shell chunks loaded.
@@ -348,25 +355,16 @@ test('Phase A [F2] Boot menu button interrupts auto-boot while the shared page i
   await expectPhaseAInterrupt(page, (active) => active.locator('[data-boot-trigger]').click())
 })
 
-async function expectInlineMark(frame: Locator) {
-  const icon = frame.page().locator('link[rel="icon"]')
-  await expect(icon).toHaveAttribute('href', /^data:image\/svg\+xml[;,]/)
-  const mask = await frame
-    .locator('.boot-title')
-    .evaluate((el) => getComputedStyle(el, '::before').maskImage)
-  expect(mask).toContain((await icon.getAttribute('href'))!)
-}
-
 test('POST and its interrupt work before the entry module arrives', async ({ page }) => {
   const entry = await holdAsset(page, '**/assets/index-*.js')
   const requestedAssets = trackAssetPaths(page)
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
     await entry.requested
+    await expect(page.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Waffle OS…')
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
-    await expect(frame).toContainText('FIRMWARE POST')
-    await expectInlineMark(frame)
+    await expectPlainFrame(page)
     const trigger = frame.locator('[data-boot-trigger]')
     await page.keyboard.press('Tab')
     await expect(trigger).toBeFocused()
@@ -427,8 +425,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     await expect(panic).toBeHidden()
     await expect(boot).toHaveAttribute('data-boot-state', 'post')
     const frame = boot.locator('.boot-frame')
-    await expect(frame).toContainText('FIRMWARE POST')
-    await expectInlineMark(frame)
+    await expectPlainFrame(page)
     await expect(frame.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Console…')
     const interrupt = frame.locator('[data-boot-trigger]')
     await expect(interrupt).toBeEnabled()
@@ -641,6 +638,16 @@ test('#panic opens the firmware menu via F2 and boots via digit shortcut', async
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 })
 
+test('a repeated click on Reset workspace stays on the confirmation screen', async ({ page }) => {
+  const requests = trackAssetPaths(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await navigate(page, '/?boot=menu')
+  await repeatResetPress(page, false)
+  expectFirmwareOnly(requests)
+  await page.keyboard.press('Escape')
+  await expect(resetTargetButton(page)).toBeFocused()
+})
+
 test('Firmware Reset deletes /home/user files, keeps installed system programs intact, and navigates cleanly to Console', async ({
   page,
 }) => {
@@ -660,7 +667,8 @@ test('Firmware Reset deletes /home/user files, keeps installed system programs i
 
   await page.keyboard.press('4')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'reset')
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // RESET WORKSPACE')
+  await expect(bootloader.getByRole('heading')).toHaveText('CONFIRM WORKSPACE RESET')
+  await expectPlainFrame(page)
   await expect(bootloader).toContainText('Deletes all files in /home/user.')
   await expect(cancelResetButton(page)).toBeFocused()
   await expect(confirmResetButton(page)).not.toBeFocused()
@@ -756,39 +764,6 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
   expect(new URL(page.url()).searchParams.has('boot')).toBe(false)
 })
 
-async function expectPhoneTitle(page: Page) {
-  const title = page.locator('#bootloader .boot-title')
-  await expect(page.locator('#bootloader .boot-topbar')).toHaveCSS(
-    'background-color',
-    'rgb(24, 27, 36)',
-  )
-  const { clip, lines, fits } = await title.evaluate(async (el) => {
-    await document.fonts.ready
-    const text = document.createRange()
-    text.selectNodeContents(el)
-    const { x, y, height } = el.getBoundingClientRect()
-    const width = parseFloat(getComputedStyle(el, '::before').width)
-    return {
-      clip: { x, y, width, height },
-      lines: text.getClientRects().length,
-      fits: el.scrollWidth <= el.clientWidth,
-    }
-  })
-  expect({ lines, fits }).toEqual({ lines: 1, fits: true })
-
-  // Sample the painted mark itself. An adaptive SVG can resolve to black on the dark bar.
-  const shot = await page.screenshot({ clip, scale: 'css' })
-  const ink = await page.evaluate(async (png) => {
-    const image = new Image()
-    image.src = 'data:image/png;base64,' + png
-    await image.decode()
-    const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d')!
-    ctx.drawImage(image, 0, 0)
-    return Array.from(ctx.getImageData(image.width / 2, image.height / 2, 1, 1).data)
-  }, shot.toString('base64'))
-  expect(ink).toEqual([255, 255, 255, 255])
-}
-
 async function expectPhonePost(page: Page) {
   // Keep the inline POST on screen while allowing the document and its fonts to finish loading.
   await page.route(
@@ -802,34 +777,55 @@ async function expectPhonePost(page: Page) {
     { times: 1 },
   )
   await navigate(page, '/')
-  await expect(page.locator('.boot-kicker')).toHaveText('FIRMWARE POST')
-  await expectPhoneTitle(page)
+  await expect(page.locator('.boot-note')).toHaveText('Loading Waffle OS…')
+  await expect(page.locator('[data-boot-trigger]')).toHaveAccessibleName(/F2.*Boot menu/i)
+  await expectPlainFrame(page)
 }
 
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
   for (const colorScheme of ['light', 'dark'] as const) {
-    test(`firmware keeps a white mark and a single-line phone title in ${colorScheme} mode`, async ({
+    test(`firmware has one framed list, legible labels and plain controls in ${colorScheme} mode`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme })
       await expectPhonePost(page)
       await navigate(page, '/?boot=menu')
       await expect(desktopButton(page)).toBeVisible()
-      await expectPhoneTitle(page)
+      await expectFramedMenu(page)
+      await expect(page.locator('.boot-touch-hint')).toBeVisible()
       await page.setViewportSize({ width: 320, height: 568 })
-      await expectPhoneTitle(page)
+      await expectFramedMenu(page)
+      await doubleText(page)
+      await expectFramedMenu(page, false)
       await page.setViewportSize({ width: 390, height: 844 })
       await diagnosticsButton(page).tap()
       await expect(copyReportButton(page)).toBeVisible()
-      await expectPhoneTitle(page)
+      await expect(copyReportButton(page)).toBeEnabled()
+      await expectPlainFrame(page)
       await backButton(page).tap()
       await resetTargetButton(page).tap()
       await expect(cancelResetButton(page)).toBeVisible()
-      await expectPhoneTitle(page)
+      await expect(cancelResetButton(page)).toBeFocused()
+      await expectPlainFrame(page)
     })
   }
+
+  test('repeated taps miss Reset even with a scrolled list and enlarged text', async ({ page }) => {
+    const requests = trackAssetPaths(page)
+    await navigate(page, '/?boot=menu')
+    await repeatResetPress(page, true)
+    await cancelResetButton(page).tap()
+    await expect(resetTargetButton(page)).toBeFocused()
+    await page.setViewportSize({ width: 320, height: 220 })
+    await doubleText(page)
+    await repeatResetPress(page, true)
+    expectFirmwareOnly(requests)
+    await expectPlainFrame(page)
+    await cancelResetButton(page).tap()
+    await expect(resetTargetButton(page)).toBeFocused()
+  })
 
   test('a tap retries POST and its touch interrupt works while firmware is still loading', async ({
     page,
@@ -846,7 +842,7 @@ test.describe('mobile 390x844 touch layout', () => {
       const trigger = page.locator('[data-boot-trigger]')
       await expect(trigger).toBeVisible()
       const first = (await trigger.boundingBox())!
-      expect(first.height).toBeGreaterThanOrEqual(44)
+      expect(first.height).toBeGreaterThanOrEqual(45)
       entry.release()
       await host.requested
       const desktop = desktopButton(page)
@@ -880,7 +876,7 @@ test.describe('mobile 390x844 touch layout', () => {
     }
   })
 
-  test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 44px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
+  test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 45px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
     page,
   }) => {
     test.setTimeout(HANG_CAP)
@@ -911,12 +907,12 @@ test.describe('mobile 390x844 touch layout', () => {
     const consoleBox = await consoleButton(page).boundingBox()
     const diagBox = await diagnosticsButton(page).boundingBox()
     const resetBox = await resetTargetButton(page).boundingBox()
-    expect(desktopBox!.height).toBeGreaterThanOrEqual(44)
-    expect(consoleBox!.height).toBeGreaterThanOrEqual(44)
-    expect(diagBox!.height).toBeGreaterThanOrEqual(44)
-    expect(resetBox!.height).toBeGreaterThanOrEqual(44)
+    expect(desktopBox!.height).toBeGreaterThanOrEqual(45)
+    expect(consoleBox!.height).toBeGreaterThanOrEqual(45)
+    expect(diagBox!.height).toBeGreaterThanOrEqual(45)
+    expect(resetBox!.height).toBeGreaterThanOrEqual(45)
 
-    // Open Diagnostics on mobile, verify zero horizontal overflow, >= 44px footer buttons,
+    // Open Diagnostics on mobile, verify zero horizontal overflow, >= 45px footer buttons,
     // and that tapping COPY REPORT shows feedback inside the 390x844 viewport without scrolling.
     await diagnosticsButton(page).tap()
     await expect(copyReportButton(page)).toBeEnabled()
@@ -925,9 +921,9 @@ test.describe('mobile 390x844 touch layout', () => {
     const copyBox = await copyReportButton(page).boundingBox()
     const rerunBox = await rerunButton(page).boundingBox()
     const backBox = await backButton(page).boundingBox()
-    expect(copyBox!.height).toBeGreaterThanOrEqual(44)
-    expect(rerunBox!.height).toBeGreaterThanOrEqual(44)
-    expect(backBox!.height).toBeGreaterThanOrEqual(44)
+    expect(copyBox!.height).toBeGreaterThanOrEqual(45)
+    expect(rerunBox!.height).toBeGreaterThanOrEqual(45)
+    expect(backBox!.height).toBeGreaterThanOrEqual(45)
 
     await copyReportButton(page).tap()
     const diagStatus = page.locator('#bootloader .boot-status')
@@ -937,7 +933,7 @@ test.describe('mobile 390x844 touch layout', () => {
     expect(statusBox!.y).toBeGreaterThanOrEqual(0)
     expect(statusBox!.y + statusBox!.height).toBeLessThanOrEqual(844)
 
-    // Return to root menu, inspect Reset workspace confirm on mobile: zero overflow & >= 44px buttons.
+    // Return to root menu, inspect Reset workspace confirm on mobile: zero overflow & >= 45px buttons.
     await backButton(page).tap()
     await expect(resetTargetButton(page)).toBeVisible()
     await resetTargetButton(page).tap()
@@ -947,8 +943,8 @@ test.describe('mobile 390x844 touch layout', () => {
 
     const cancelBox = await cancelResetButton(page).boundingBox()
     const confirmBox = await confirmResetButton(page).boundingBox()
-    expect(cancelBox!.height).toBeGreaterThanOrEqual(44)
-    expect(confirmBox!.height).toBeGreaterThanOrEqual(44)
+    expect(cancelBox!.height).toBeGreaterThanOrEqual(45)
+    expect(confirmBox!.height).toBeGreaterThanOrEqual(45)
 
     // Return to root menu via Cancel and boot Console via tap.
     await cancelResetButton(page).tap()

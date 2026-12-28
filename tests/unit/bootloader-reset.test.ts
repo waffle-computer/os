@@ -213,8 +213,9 @@ describe('Reset workspace sub-view', () => {
 
     pressKey(doc, BootKey.Four)
     expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
-    expect(allText(root)).toContain('WAFFLE OS FIRMWARE // RESET WORKSPACE')
-    expect(allText(root)).toContain('v0.0.207 · ABI 8')
+    expect(root.findFirst((el) => el.tagName === 'H2')?.textContent).toBe('CONFIRM WORKSPACE RESET')
+    expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
+    expect(allText(root)).not.toContain('ABI')
     expect(allText(root)).toContain(
       'Deletes all files in /home/user. Installed system programs stay intact. Site data is never cleared.',
     )
@@ -223,7 +224,9 @@ describe('Reset workspace sub-view', () => {
     const confirmBtn = findAction(root, ResetAction.Confirm)!
     expect(cancelBtn).not.toBeNull()
     expect(confirmBtn).not.toBeNull()
-    expect(cancelBtn.classList.contains('wos-tui-btn-secondary')).toBe(true)
+    expect(cancelBtn.classList.contains('wos-tui-btn-danger')).toBe(false)
+    expect(cancelBtn.attributes.get('aria-keyshortcuts')).toBe(BootKey.Escape)
+    expect(confirmBtn.parentElement?.parentElement?.className).toBe('boot-bottombar')
     expect(confirmBtn.classList.contains('wos-tui-btn-danger')).toBe(true)
     expect(doc.activeElement).toBe(cancelBtn)
     expect(doc.activeElement).not.toBe(confirmBtn)
@@ -700,7 +703,7 @@ describe('Reset workspace sub-view', () => {
     expect(nav.getRemembered()).toBe(0)
     expect(nav.getNavigated()).toBe(0)
     expect(allText(first.root)).toContain('Boot failed: Could not close the workspace.')
-    // DEFAULT badge must remain on Desktop since rememberMode never ran.
+    // DEFAULT must remain on Desktop since rememberMode never ran.
     const desktopRow = first.root.findFirst((el) => el.dataset[BootDataset.Target] === 'desktop')!
     expect(allText(desktopRow)).toContain('DEFAULT')
     first.handle.dispose()
