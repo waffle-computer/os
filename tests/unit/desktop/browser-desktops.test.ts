@@ -117,6 +117,36 @@ test('browser desktops need an active gesture and a current windowed presentatio
   }
 })
 
+test('the two outputs share one preference view until the controls retire', async () => {
+  const { h, attach, primary, child, shutdown } = await setup()
+  try {
+    const { settings, prefs } = primary.services
+    using follow = spyOn(settings, 'follow')
+    const side = await attach()
+    expect(side.services.prefs).toBe(prefs)
+    expect(follow).not.toHaveBeenCalled()
+    settings.update({ font: 19 })
+    await nextMacrotask()
+    expect(side.services.prefs.font).toBe(19)
+    child.close()
+    expect(side.signal.aborted).toBe(true)
+    settings.update({ font: 20 })
+    await nextMacrotask()
+    expect(prefs.font).toBe(20)
+    h.mode().following({ extras: [] })
+    const replacement = h.views.at(-1)!.services
+    expect(replacement.settings).toBe(settings)
+    expect(replacement.prefs).not.toBe(prefs)
+    expect(follow).toHaveBeenCalledTimes(1)
+    settings.update({ font: 21 })
+    await nextMacrotask()
+    expect(replacement.prefs.font).toBe(21)
+    expect(prefs.font).toBe(20)
+  } finally {
+    await shutdown()
+  }
+})
+
 test('a secondary uses the same WM, its own workspace and only its live terminal capability', async () => {
   const { h, attach, primary, child, doc, shutdown } = await setup()
   try {

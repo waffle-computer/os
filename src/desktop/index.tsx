@@ -7,6 +7,7 @@ import type { Desktop } from './shell'
 import '../wm/wm.css'
 import '../wm/defaults.css'
 import { mountControls } from './mount'
+import { preferenceView } from './preference-view'
 
 export type { DesktopServices, ClientProps, WindowEvents } from './contracts'
 
@@ -24,7 +25,7 @@ function openComponent(
     app,
     (id) => (
       <View
-        preferences={d.prefs()}
+        preferences={d.services.prefs}
         layout={d.spaces.output().layout}
         phone={d.spaces.phone()}
         open={(name) => d.clients.open(name)}
@@ -80,6 +81,7 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
     const host = {
       cards: cardPicker(wm, signal),
       settings: services.settings,
+      prefs: preferenceView(services.settings, signal),
       setTerminalAppearance: services.setTerminalAppearance,
       files: () => services.files,
       canOpenTerminal: () => wm.views.newTerminalAvailable,

@@ -9,7 +9,7 @@ import { bindTerminalFont } from '../../terminal/appearance'
 import type { LayoutModeValue } from '../../wm'
 import type { CardPicker } from '../card-picker'
 import type { shortcuts } from '../keys'
-import { ranges, type Settings } from '../preferences'
+import { ranges } from '../preferences'
 import { desktopFont } from '../themes/colors'
 import { Appearance } from './appearance'
 import { ariaState, Range, type SettingsView } from './controls'
@@ -27,8 +27,7 @@ export const SettingsPage = {
 
 export type SettingsPageValue = (typeof SettingsPage)[keyof typeof SettingsPage]
 
-interface SettingsProps {
-  model: Settings
+interface SettingsProps extends SettingsView {
   cards: CardPicker
   page: SettingsPageValue
   layout: (layout: LayoutModeValue) => void
@@ -46,30 +45,25 @@ const icons = {
 
 export function SettingsApp(props: SettingsProps) {
   const [page, navigate] = createSignal(() => props.page)
-  const [prefs, sync] = createSignal(() => props.model.snapshot())
-  createEffect(
-    () => props.model,
-    (model) => model.follow(sync),
-  )
 
   const panels = {
-    [SettingsPage.Appearance]: () => <Appearance model={props.model} prefs={prefs()} />,
+    [SettingsPage.Appearance]: () => <Appearance model={props.model} prefs={props.prefs} />,
     [SettingsPage.Desktop]: () => (
       <Desktop
         model={props.model}
-        prefs={prefs()}
+        prefs={props.prefs}
         phone={props.phone}
         cards={props.cards}
         layout={props.layout}
         lock={props.lock}
       />
     ),
-    [SettingsPage.Terminal]: () => <TerminalSettings model={props.model} prefs={prefs()} />,
+    [SettingsPage.Terminal]: () => <TerminalSettings model={props.model} prefs={props.prefs} />,
     [SettingsPage.Shortcuts]: () => <Shortcuts shortcuts={props.shortcuts} />,
   }
 
   return (
-    <div class='waffle-settings' data-motion={String(prefs().motion)}>
+    <div class='waffle-settings' data-motion={String(props.prefs.motion)}>
       <div class='settings-frame'>
         <nav aria-label='Settings'>
           <For each={Object.values(SettingsPage)}>

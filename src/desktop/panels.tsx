@@ -23,7 +23,9 @@ function Lock(props: { desktop: Desktop }) {
   const [unlock, setUnlock] = createSignal(false)
   const date = now()
   const hours = () =>
-    props.desktop.prefs().clock24 ? date().getHours() : date().getHours() % hourCycle || hourCycle
+    props.desktop.services.prefs.clock24
+      ? date().getHours()
+      : date().getHours() % hourCycle || hourCycle
   const digits = (value: number) => String(value).padStart(2, '0')
   let area!: HTMLDivElement
   const advance = () => {

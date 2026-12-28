@@ -59,7 +59,7 @@ export function themeItems(d: Desktop): CommandItem[] {
   return themes.map((theme) => ({
     title: theme.name,
     image: theme.wallpapers[0].thumbnail,
-    hint: d.prefs().theme === theme ? 'Current' : '',
+    hint: d.services.prefs.theme === theme ? 'Current' : '',
     run: () => d.perform(d.services.settings.chooseTheme(theme)),
   }))
 }

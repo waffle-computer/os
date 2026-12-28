@@ -50,6 +50,7 @@ export interface DesktopHost {
   readonly desktops?: BrowserDesktops
   readonly cards: CardPicker
   readonly settings: Settings
+  readonly prefs: Preferences
   files(): FilesModel | undefined
   programs?(): readonly InstalledProgram[]
   canOpenTerminal(): boolean

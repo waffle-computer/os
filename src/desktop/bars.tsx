@@ -27,7 +27,7 @@ function Clock(props: { clock24: boolean }) {
 
 export function TopBar(props: { desktop: Desktop }) {
   const output = () => props.desktop.spaces.output()
-  const clock24 = createMemo(() => props.desktop.prefs().clock24)
+  const clock24 = createMemo(() => props.desktop.services.prefs.clock24)
   const fullScreen = createMemo(() => props.desktop.spaces.fullScreenTarget(), {
     equals: (previous, next) => previous?.key === next?.key,
   })

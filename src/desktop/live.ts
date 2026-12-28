@@ -26,6 +26,7 @@ import { browserDesktops, type BrowserDesktops } from './browser-desktops'
 import { cardPicker } from './card-picker'
 import { FilesModel } from './files/model'
 import { onRelease } from './lifetime'
+import { preferenceView } from './preference-view'
 import { Settings } from './preferences'
 import { programSearch } from './programs'
 import type { Desktop } from './shell'
@@ -204,6 +205,7 @@ export class LiveDesktop implements ShellUi {
     const services: DesktopHost = {
       desktops,
       settings: host.settings,
+      prefs: host.prefs,
       cards: host.cards,
       files: () => undefined,
       canOpenTerminal: () => !lifetime.aborted && host.canOpenTerminal(),
@@ -278,6 +280,7 @@ export class LiveDesktop implements ShellUi {
     }
     const services: DesktopHost = {
       settings: this.#settings,
+      prefs: preferenceView(this.#settings, signal),
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
       programs:

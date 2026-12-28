@@ -1,4 +1,4 @@
-import { createRoot, createSignal, type Accessor } from 'solid-js'
+import { createRoot, createSignal } from 'solid-js'
 import { LayerKind, OVERVIEW_LAYER, WindowKind, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
@@ -6,7 +6,6 @@ import { Clients } from './clients'
 import { onRelease } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
 import { menuItems } from './menu-items'
-import type { Preferences } from './preferences'
 import { CommandGroup, type Command } from './commands/list'
 import { SettingsPage } from './settings'
 import type { Context } from './context-menu'
@@ -24,7 +23,6 @@ export class Desktop {
   readonly clients: Clients
   readonly doc: Document
   readonly stage: HTMLElement
-  readonly prefs: Accessor<Preferences>
   readonly signal: AbortSignal
   readonly #surface: HTMLElement
   readonly #layer: HTMLElement
@@ -52,10 +50,7 @@ export class Desktop {
     this.wm = wm
     this.#surface = root
     this.#layer = layer
-    const [prefs, setPrefs] = createSignal(services.settings.snapshot())
-    this.prefs = prefs
     onRelease(signal, services.settings.bind(root, services.setTerminalAppearance))
-    onRelease(signal, services.settings.follow(setPrefs))
     const spaces = new Workspaces(wm, signal, services.desktops?.id)
     this.spaces = spaces
     const keys = wm.views.keys(this.doc)
