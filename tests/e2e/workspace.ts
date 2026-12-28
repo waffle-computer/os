@@ -77,6 +77,7 @@ export interface Fixture extends Pick<
   | 'confirmations'
   | 'geometry'
   | 'resize'
+  | 'writeInput'
   | 'output'
   | 'onChange'
   | 'mirrors'

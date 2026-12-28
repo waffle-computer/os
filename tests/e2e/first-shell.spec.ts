@@ -111,9 +111,21 @@ function controlInit(session: Fixture) {
 async function openBeforeInit(page: Page) {
   const wasm = await openWithoutTerminal(page)
   await loaded(page)
-  const init = await (await current(page)).evaluateHandle(controlInit)
+  const session = await current(page)
+  const init = await session.evaluateHandle(controlInit)
+  const around = await aroundOpens(session)
+  const adopted = await around.evaluateHandle((wrap) => {
+    const first = Promise.withResolvers<string | undefined>()
+    wrap(async (open, ...args) => {
+      const port = await open(...args)
+      first.resolve(port?.tty)
+      return port
+    })
+    return () => first.promise
+  })
   wasm.release()
   return {
+    firstTty: () => adopted.evaluate((tty) => tty()),
     answer: (loseReport = false) => init.evaluate(({ answer }, lose) => answer(lose), loseReport),
     drop: () => init.evaluate(({ drop }) => drop()),
   }
@@ -192,6 +204,8 @@ async function gatePrompt(page: Page, { fallback = false } = {}) {
     const init = await openBeforeInit(page)
     await expect(log(page)).toContainText('waiting-for-choice', { timeout: 60_000 })
     await init.answer()
+    expect(await init.firstTty()).toBe('/dev/console')
+    await expect.poll(() => screen(page)).toContain('waiting-for-choice')
   } else {
     await page.reload()
     await loaded(page)

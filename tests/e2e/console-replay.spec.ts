@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import type { View } from '../../src/terminal/terminal'
 import { ShellMode } from '../../src/shell-mode'
 import { command, rendered, shellPid, submit } from './console'
 import { observation, observeFrames } from './console-frames'
@@ -38,6 +39,7 @@ read -rsn1 -p $'\e[HACTIVE' key
 read -rsn1 -p $'\e[HMOVING' key
 printf '%*s\n' "$1" ''
 read -rsn1 -p $'\e[2J\e[0;0fJOINED' key
+[[ $key == m ]] || exit 1
 read -rsn1 -p $'\e[HMENU\e[K' key
 printf '\e[0m\e[38;2;204;204;204m\e[48;2;0;0;0m\e[2J\e[0;0f'
 read -rsn1 -p REFRESHED key
@@ -134,7 +136,7 @@ async function join(
       await running(leader)
     }
     const produced = await fill(leader, program, scenario, count)
-    await recoverGap(other, lag)
+    await recoverGap(other, lag, program === Program.Bash ? leader : undefined)
     return { other, produced, heldEnd }
   } finally {
     await lag.evaluate((gate) => gate.restore())
@@ -194,35 +196,70 @@ async function primary(page: Page, stage: string, marker: string) {
   await expectBackground(page, stage, DEFAULT_BACKGROUND)
 }
 
-async function resizeBoth(
-  leader: Page,
-  other: Page,
-  width: number,
-  height: number,
-  cols: number,
-  rows: number,
-) {
-  // The last typist owns the effective grid. Either tab can have sent q.
-  const previous = (await observation(other)).latest!
-  for (const page of [leader, other]) await page.setViewportSize({ width, height })
-  await expect.poll(async () => (await observation(other)).latest).toMatchObject({ cols, rows })
-  expect((await observation(other)).latest!.generation).toBeGreaterThan(previous.generation)
+/** Session.geometry is the proposed fit. The public Console view reports the live parser. */
+async function live(page: Page) {
+  await using owner = await current(page)
+  return await owner.evaluate((s) => {
+    const { columns, rows, cursor } = (s.output as View).geometry()
+    const { x, y, visible } = cursor
+    return { cols: columns, rows, cursor: { x, y, visible } }
+  })
+}
+
+async function sameScreen(leader: Page, other: Page, cols: number, rows: number) {
+  const prompt = (await screen(leader)).split('\n').length - 1
+  await expect
+    .poll(() => live(leader))
+    .toEqual({
+      cols,
+      rows,
+      cursor: { x: PROMPT.length + 1, y: prompt, visible: true },
+    })
+  const expected = await live(leader)
+  await expect.poll(() => live(other)).toEqual(expected)
   await expect.poll(async () => (await visibleLines(other)).length).toBe(rows)
 }
 
-async function checkGrid(leader: Page, other: Page, marker: string) {
-  const { cols, rows } = (await observation(other)).latest!
+async function checkGrid(leader: Page, other: Page, writer: Page, marker: string) {
+  const { cols, rows, generation } = (await observation(other)).latest!
+  await sameScreen(leader, other, cols, rows)
   const canvas = other.locator('#terminal .ghostty-webgpu-canvas')
   const box = (await canvas.boundingBox())!
-  const height = VIEWPORT.height + Math.round((2 * box.height) / rows)
-  await resizeBoth(leader, other, VIEWPORT.width, height, cols, rows + 2)
+  const taller = (extra: number) => VIEWPORT.height + Math.round((extra * box.height) / rows)
+
+  // A different proposal must not resize the PTY or either parser, even when both tabs are visible.
+  const idle = writer === leader ? other : leader
+  await idle.setViewportSize({ width: VIEWPORT.width, height: taller(3) })
+  await using session = await current(idle)
+  await expect.poll(() => session.evaluate((s) => s.geometry)).toEqual({ cols, rows: rows + 3 })
+  await sameScreen(leader, other, cols, rows)
+  expect((await observation(other)).latest!.generation).toBe(generation)
+
+  const height = taller(2)
+  await writer.setViewportSize({ width: VIEWPORT.width, height })
+  await expect
+    .poll(async () => (await observation(other)).latest)
+    .toMatchObject({
+      cols,
+      rows: rows + 2,
+      generation: generation + 1,
+    })
   await primary(other, 'Two more rows', marker)
-  await other.keyboard.press('Enter')
-  await expect.poll(() => screen(other)).toMatch(/~ \$\n~ \$$/)
+  await sameScreen(leader, other, cols, rows + 2)
+  await writer.keyboard.press('Enter')
+  for (const page of [leader, other]) await expect.poll(() => screen(page)).toMatch(/~ \$\n~ \$$/)
   await primary(other, 'Enter', marker)
+  await sameScreen(leader, other, cols, rows + 2)
   const narrower = 35
   const width = VIEWPORT.width - Math.floor((narrower * box.width) / cols)
-  await resizeBoth(leader, other, width, height, cols - narrower, rows + 2)
+  await writer.setViewportSize({ width, height })
+  await expect
+    .poll(async () => (await observation(other)).latest)
+    .toMatchObject({
+      cols: cols - narrower,
+      rows: rows + 2,
+      generation: generation + 2,
+    })
   await expect
     .poll(async () => {
       const applied = await canvas.boundingBox()
@@ -230,6 +267,7 @@ async function checkGrid(leader: Page, other: Page, marker: string) {
     })
     .toBe(cols - narrower)
   await primary(other, 'Narrower grid', marker)
+  await sameScreen(leader, other, cols - narrower, rows + 2)
   await submit(other, String.raw`printf '\e[48;2;0;0;0m\e[2J\e[H\e[0mPRIMARY\n'`)
   await frame(other, 'PRIMARY\n' + PROMPT)
   await expectBackground(other, 'Explicit primary screen black', BLACK)
@@ -266,7 +304,7 @@ async function checkReplay(leader: Page, program: Program, scenario: Scenario) {
   await writer.keyboard.press('q')
   await primary(leader, 'Leader after quit', marker)
   await primary(other, 'Follower after quit', marker)
-  await checkGrid(leader, other, marker)
+  await checkGrid(leader, other, writer, marker)
   await submit(other, 'echo live-$$')
   for (const page of [leader, other]) {
     await expect.poll(() => screen(page)).toContain(`\nlive-${pid}\n~ $`)

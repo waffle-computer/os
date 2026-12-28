@@ -66,6 +66,25 @@ async function lateCommit(page: Page) {
   })
 }
 
+/** Native IME can miss an inert target. Deliver a late edit to the actual replacement too. */
+function unadmittedEdit(node: Element, before: Element) {
+  if (!(node instanceof HTMLTextAreaElement) || node === before)
+    throw new Error('Missing replacement input')
+  const edit = { bubbles: true, cancelable: true, data: '遅' }
+  const started = node.dispatchEvent(new CompositionEvent('compositionstart', edit))
+  node.value = edit.data
+  const accepted = node.dispatchEvent(
+    new InputEvent('input', {
+      ...edit,
+      inputType: 'insertCompositionText',
+      isComposing: true,
+    }),
+  )
+  const remaining = node.value
+  const ended = node.dispatchEvent(new CompositionEvent('compositionend', edit))
+  return { started, accepted, remaining, ended }
+}
+
 async function disconnect(other: Page) {
   await setVisibility(other, Visibility.Hidden)
   await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
@@ -82,6 +101,9 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     const other = await follower(page, shellUrl('/', mode))
     await mirrorReady(other)
     const cdp = await other.context().newCDPSession(other)
+    const mount = other.locator(mode === ShellMode.Console ? '#terminal' : '.wos-terminal-window')
+    const field = mount.locator('textarea.ghostty-webgpu-input')
+    await using original = await field.elementHandle()
     await disconnect(other)
     await using gate = await holdMirror(other, { extra: mode === ShellMode.Desktop })
     try {
@@ -89,6 +111,9 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
       await expectBlocked(other, gate)
       await compose(cdp, '未')
       await cdp.send('Input.insertText', { text: '未' })
+      const rejected = await field.evaluate(unadmittedEdit, original)
+      expect(rejected).toEqual({ started: false, accepted: false, remaining: '', ended: false })
+      await expect(field).toHaveValue('')
     } finally {
       await gate.evaluate((g) => g.restore())
     }
