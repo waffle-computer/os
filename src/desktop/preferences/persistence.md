@@ -10,6 +10,12 @@ Settings owns the current choice, cancellation and object URLs. The image store 
 
 Serialize only the short read, merge and write across browser tabs. Each edit changes just its own controls, layout or appearance. A delayed automatic fallback may replace only the selection it read. Restoration and local notifications alone never write preferences. A timeout keeps the temporary background until the next deliberate choice or reload.
 
+Each deliberate choice gets a fresh ID even when someone returns to the same wallpaper. An upload can publish only if the saved choice still matches the one at the click. Picking an image already loading at startup shares its decode and follows the same publication check. A font or layout edit keeps the choice ID.
+
+## Earlier custom wallpapers
+
+The previous cache used one path, `/waffle/desktop/wallpaper`. A canceled upload could overwrite that path, so the remaining bytes cannot reliably identify the selected image. Desktop leaves the old entry untouched. A saved custom selection without an image ID falls back to the theme default and saves that wallpaper when it loads. To restore a personal photo, open **Settings → Appearance → Add wallpaper** and select the original file.
+
 ## Threat model & non-goals
 
 Treat saved values and image bytes as untrusted. Confine cache keys to validated IDs. Account for denied storage, late completions, replacement attachments and overlapping edits. A failed custom publication leaves the previous selection intact. Cleanup touches only known obsolete IDs. Crashes, eviction and failed deletes can leave missing or orphaned data. Sweeping unknown entries risks deleting another tab's pending write. Live replication, crash recovery and coordination with unrelated writers are outside this change.

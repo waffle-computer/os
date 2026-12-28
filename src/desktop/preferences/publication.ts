@@ -37,7 +37,13 @@ export async function publishChoice(
     const previous = await edit(storage, signal, (latest) => {
       conflict = !sameSelection(latest, expected)
       if (conflict) return
-      return { theme: theme.key, wall: wall.key, image: candidate?.id ?? latest.image }
+      // Returning to the same wallpaper is still a newer choice than a pending upload.
+      return {
+        theme: theme.key,
+        wall: wall.key,
+        image: candidate?.id ?? latest.image,
+        choice: crypto.randomUUID(),
+      }
     })
     if (conflict) throw new Error('Could not save the wallpaper. Another tab changed it.')
     if (!candidate) return

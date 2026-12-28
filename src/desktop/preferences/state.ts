@@ -74,13 +74,20 @@ function validated(json: string | null) {
     clock24: true,
     motion: !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   })
-  const image =
-    typeof saved.image === 'string' && IMAGE_ID.test(saved.image) ? saved.image : undefined
-  const selection = { theme: theme.key, wall: saved.wall === CUSTOM ? CUSTOM : wall.key, image }
+  const selection = {
+    theme: theme.key,
+    wall: saved.wall === CUSTOM ? CUSTOM : wall.key,
+    image: identifier(saved.image),
+    choice: identifier(saved.choice),
+  }
   return { current: Object.freeze({ ...values, layout, theme, wall }), selection }
 }
 
-const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+function identifier(value: unknown) {
+  return typeof value === 'string' && UUID.test(value) ? value : undefined
+}
 
 export function restore(storage: StoragePort | null) {
   try {
@@ -93,7 +100,7 @@ export function restore(storage: StoragePort | null) {
 export type Selection = ReturnType<typeof restore>['selection']
 
 export function sameSelection(a: Selection, b: Selection) {
-  return a.theme === b.theme && a.wall === b.wall && a.image === b.image
+  return a.theme === b.theme && a.wall === b.wall && a.image === b.image && a.choice === b.choice
 }
 
 interface Saved extends Controls, Selection {

@@ -170,21 +170,31 @@ export class Settings {
   }
 
   #request(theme: Theme, wall: Wallpaper, file?: File): PendingWallpaper {
-    if (wall === this.#restoring?.wall && !this.#startup.signal.aborted) {
-      const request = this.#restoring
+    const pending = this.#restoring
+    if (pending?.wall === wall && !pending.controller.signal.aborted) {
       this.#restoring = undefined
-      return request
+      // Share the decode, but check the saved choice from the time of this click.
+      const { controller } = pending
+      const done = this.#choose(controller.signal, theme, wall, file, pending.done)
+      return { controller, wall, done }
     }
     const controller = new AbortController()
     const done = this.#choose(controller.signal, theme, wall, file)
     return { controller, wall, done }
   }
 
-  async #choose(signal: AbortSignal, theme: Theme, wall: Wallpaper, file?: File) {
+  async #choose(
+    signal: AbortSignal,
+    theme: Theme,
+    wall: Wallpaper,
+    file?: File,
+    restoring?: Promise<void>,
+  ) {
     const { selection } = restore(this.#storage)
     try {
       if (file && !this.#load) throw new Error('An image decoder is required')
-      if (wall !== this.#displayed) await this.#load?.(wall.url, signal)
+      if (restoring) await restoring
+      else if (wall !== this.#displayed) await this.#load?.(wall.url, signal)
       if (signal.aborted) return
       // Another tab may have retired this gallery entry. Re-publish its bytes under a fresh ID.
       const stale = wall === this.#current.custom && this.#source?.id !== selection.image
@@ -273,12 +283,11 @@ export class Settings {
       if (!signal.aborted) throw error
     }
     if (signal.aborted) return
-    // A timeout leaves the preference intact unless the picker explicitly chose the fallback.
-    const explicit = this.#choice?.wall === wall
-    if (explicit || (!temporary && (this.#restoreSelected || wall !== this.#current.wall))) {
+    // Only a missing or corrupt selection needs automatic repair. Picker actions publish separately.
+    if (!this.#choice && !temporary && (this.#restoreSelected || wall !== this.#current.wall)) {
       const theme = this.#current.theme.key
       await edit(this.#storage, signal, (latest) => {
-        if (!explicit && (this.#choice || !sameSelection(latest, this.#initial))) return
+        if (this.#choice || !sameSelection(latest, this.#initial)) return
         return { theme, wall: wall.key }
       })
       if (signal.aborted) return

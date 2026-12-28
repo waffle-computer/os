@@ -364,3 +364,114 @@ test('a late custom restore or fallback cannot republish the previous tab’s ap
   second.dispose()
   reloaded.dispose()
 })
+
+test('a newer built-in choice survives another tab’s delayed upload and reload', async () => {
+  const options = fixture()
+  const first = new Settings(options)
+  const original = photo()
+  await first.addWallpaper(original)
+  const second = new Settings(options)
+  await second.ready
+  const pending = photo()
+  const hold = holdWrite(options, pending)
+  const upload = first.addWallpaper(pending)
+  await hold.started
+  const chosen = tokyo.wallpapers[1]!
+  await second.chooseWallpaper(chosen)
+  const saved = options.storage.getItem()
+  hold.release()
+  await expect(upload).rejects.toThrow('Another tab changed it')
+  await hold.removed
+  expect(options.storage.getItem()).toBe(saved)
+  expect(options.entries.size).toBe(1)
+  expect(options.current()).toBe(original)
+  expect(first.snapshot().wall).toBe(first.snapshot().custom!)
+  first.dispose()
+  second.dispose()
+  const reopened = new Settings(options)
+  await reopened.ready
+  expect(reopened.snapshot().wall).toBe(chosen)
+  reopened.dispose()
+})
+
+test('a late successful restore and font edit preserve another tab’s theme and new image', async () => {
+  const options = fixture()
+  const second = new Settings(options)
+  const original = photo()
+  await second.addWallpaper(original)
+  const read = Promise.withResolvers<Blob>()
+  const first = new Settings({
+    ...options,
+    images: { ...options.images, read: () => read.promise },
+  })
+  await second.chooseTheme(forest!)
+  const winner = new File([Bun.file(new URL(forest!.wallpapers[0].thumbnail))], 'winner.webp', {
+    type: 'image/webp',
+  })
+  await second.addWallpaper(winner)
+  const saved = options.storage.getItem()
+  read.resolve(original)
+  await first.ready
+  expect(await resolveObjectURL(first.snapshot().wall.url)?.bytes()).toEqual(await original.bytes())
+  expect(options.storage.getItem()).toBe(saved)
+  const applied = Promise.withResolvers<void>()
+  first.follow(({ font }) => {
+    if (font === 22) applied.resolve()
+  })
+  first.update({ font: 22 })
+  await applied.promise
+  first.dispose()
+  second.dispose()
+  const reopened = new Settings(options)
+  await reopened.ready
+  const { wall, theme, font } = reopened.snapshot()
+  expect(theme).toBe(forest!)
+  expect(font).toBe(22)
+  expect(await resolveObjectURL(wall.url)?.bytes()).toEqual(await winner.bytes())
+  expect(options.entries.size).toBe(1)
+  expect(options.current()).toBe(winner)
+  reopened.dispose()
+})
+
+test('joining a slow restore cannot overwrite a later deliberate choice in another tab', async () => {
+  const options = fixture()
+  const second = new Settings(options)
+  const selected = tokyo.wallpapers[1]!
+  await second.chooseWallpaper(selected)
+  const pending = Promise.withResolvers<void>()
+  const first = new Settings({ ...options, load: () => pending.promise })
+  const pick = first.chooseWallpaper(selected)
+  await second.chooseTheme(forest!)
+  pending.resolve()
+  await expect(pick).rejects.toThrow('Another tab changed it')
+  await first.ready
+  first.dispose()
+  second.dispose()
+  const next = new Settings(options)
+  await next.ready
+  expect(next.snapshot().theme).toBe(forest!)
+  next.dispose()
+})
+
+test('a newer choice to return to the original wallpaper retires a queued upload', async () => {
+  const options = fixture()
+  const first = new Settings(options)
+  const second = new Settings(options)
+  await Promise.all([first.ready, second.ready])
+  const pending = photo()
+  const hold = holdWrite(options, pending)
+  const upload = first.addWallpaper(pending)
+  await hold.started
+  await second.chooseWallpaper(tokyo.wallpapers[1]!)
+  await second.chooseWallpaper(tokyo.wallpapers[0])
+  hold.release()
+  await expect(upload).rejects.toThrow('Another tab changed it')
+  await hold.removed
+  expect(options.entries.size).toBe(0)
+  first.dispose()
+  second.dispose()
+  const next = new Settings(options)
+  await next.ready
+  expect(next.snapshot().wall).toBe(tokyo.wallpapers[0])
+  next.dispose()
+})

@@ -194,3 +194,39 @@ test('disposal while a completed upload awaits the lock leaves the old pointer i
   expect(await removed.promise).toBe(staged)
   expect(storage.getItem()).toBe(saved)
 })
+
+test('an unversioned selection falls back without reading or deleting the old cache slot', async () => {
+  const storage = preferences()
+  storage.setItem('', JSON.stringify({ theme: forest!.key, wall: 'custom', font: 21 }))
+  const access: string[] = []
+  installPageGlobals({
+    caches: {
+      async match(path: string) {
+        access.push(path)
+        return new Response(new Blob(['unverified'], { type: 'image/webp' }))
+      },
+      async open(name: string) {
+        access.push(name)
+        throw new Error('Unexpected cache operation')
+      },
+    },
+  })
+  const requests: string[] = []
+  const settings = new Settings({
+    storage,
+    async load(url) {
+      requests.push(url)
+    },
+  })
+  await settings.ready
+  const [fallback] = forest!.wallpapers
+  expect(access).toEqual([])
+  expect(requests).toEqual([fallback.url])
+  expect(settings.snapshot().custom).toBeUndefined()
+  expect(JSON.parse(storage.getItem()!)).toMatchObject({
+    theme: forest!.key,
+    wall: fallback.key,
+    font: 21,
+  })
+  settings.dispose()
+})
