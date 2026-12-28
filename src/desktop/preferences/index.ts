@@ -22,6 +22,12 @@ interface Options {
 
 type Listener = (prefs: Preferences) => void
 
+interface PendingWallpaper {
+  readonly wall: Wallpaper
+  readonly controller: AbortController
+  readonly done: Promise<void>
+}
+
 export class Settings {
   readonly #storage?: StoragePort
   readonly #images: ImageStore
@@ -31,8 +37,8 @@ export class Settings {
   readonly #bindings = new Set<ReturnType<typeof bindAppearance>>()
   readonly #startup = new AbortController()
   #displayed?: Wallpaper
-  #restoring?: Wallpaper
-  #choice?: { wall: Wallpaper; controller: AbortController; done: Promise<void> }
+  #restoring?: PendingWallpaper
+  #choice?: PendingWallpaper
   #current: Preferences
   #restoreSelected: boolean
   #writing = Promise.resolve()
@@ -126,15 +132,25 @@ export class Settings {
     if (wall === this.#choice?.wall) return this.#choice.done
     this.#choice?.controller.abort()
     this.#choice = undefined
-    if (wall === this.#displayed || wall === this.#restoring) return
+    if (wall === this.#displayed) return
+    const choice = this.#request(theme, wall, file)
+    this.#choice = choice
+    try {
+      await choice.done
+    } finally {
+      if (choice === this.#choice) this.#choice = undefined
+    }
+  }
+
+  #request(theme: Theme, wall: Wallpaper, file?: File): PendingWallpaper {
+    if (wall === this.#restoring?.wall && !this.#startup.signal.aborted) {
+      const request = this.#restoring
+      this.#restoring = undefined
+      return request
+    }
     const controller = new AbortController()
     const done = this.#choose(controller.signal, theme, wall, file)
-    this.#choice = { controller, wall, done }
-    try {
-      await done
-    } finally {
-      if (controller === this.#choice?.controller) this.#choice = undefined
-    }
+    return { controller, wall, done }
   }
 
   async #choose(signal: AbortSignal, theme: Theme, wall: Wallpaper, file?: File) {
@@ -186,15 +202,25 @@ export class Settings {
     // A picker choice can still fail. Only fetch a fallback if it did not replace startup.
     while (this.#choice && !signal.aborted) await this.#choice.done.catch(() => {})
     if (signal.aborted) return
-    this.#restoring = wall
+    const done = this.#restoreStill(wall, signal)
+    this.#restoring = { controller: this.#startup, wall, done }
     try {
-      await this.#load?.(wall.url, signal)
-    } catch {
-      const [fallback] = this.#current.theme.wallpapers
-      if (!signal.aborted && wall !== fallback) await this.#restoreWall(fallback)
+      await done
       return
+    } catch {
+      // The picker sees the decode error. Automatic restoration can still fall back.
     } finally {
       this.#restoring = undefined
+    }
+    const [fallback] = this.#current.theme.wallpapers
+    if (!signal.aborted && wall !== fallback) await this.#restoreWall(fallback)
+  }
+
+  async #restoreStill(wall: Wallpaper, signal: AbortSignal) {
+    try {
+      await this.#load?.(wall.url, signal)
+    } catch (error) {
+      if (!signal.aborted) throw error
     }
     if (signal.aborted) return
     if (this.#restoreSelected || wall !== this.#current.wall) {

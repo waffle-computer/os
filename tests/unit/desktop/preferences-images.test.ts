@@ -103,9 +103,9 @@ test('superseded image decoding neither writes the file nor leaks its object URL
     },
   })
   const uploading = settings.addWallpaper(photo())
-  await settings.chooseTheme(tokyo)
+  const choice = settings.chooseTheme(tokyo)
   pending.resolve()
-  await uploading
+  await Promise.all([uploading, choice])
   expect(resolveObjectURL(url)).toBeUndefined()
   expect(settings.snapshot().custom).toBeUndefined()
   expect(await options.images.read()).toBeUndefined()

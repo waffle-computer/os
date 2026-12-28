@@ -183,21 +183,74 @@ test('disposal during custom decode releases the URL without binding or requesti
   expect(app.saved().wall).toBe(CUSTOM)
 })
 
-test('the picker shares a pending fallback decode', async () => {
-  const started = Promise.withResolvers<void>()
+async function pendingFallback() {
+  const started = Promise.withResolvers<AbortSignal>()
   const pending = Promise.withResolvers<void>()
-  const app = start(selected!.key, async (url) => {
+  const app = start(selected!.key, async (url, signal) => {
     if (url === selected!.url) throw new Error('Missing')
-    started.resolve()
+    if (url !== fallback.url) return
+    started.resolve(signal)
     await pending.promise
   })
-  await started.promise
+  const signal = await started.promise
   const pick = app.settings.chooseWallpaper(fallback)
-  pending.resolve()
-  await Promise.all([pick, app.settings.ready])
-  expect(app.requests).toEqual([selected!.url, fallback.url])
+  return { ...app, pick, pending, signal }
+}
+
+test('the picker waits for the shared fallback to be displayed and saved', async () => {
+  const app = await pendingFallback()
+  let settled = false
+  const pick = app.pick.then(() => {
+    settled = true
+  })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(settled).toBe(false)
+  expect(app.background()).toBe('var(--background)')
+  app.pending.resolve()
+  await pick
+  expect(app.settings.snapshot().wall).toBe(fallback)
+  expect(app.saved().wall).toBe(fallback.key)
   expect(app.background()).toContain(fallback.url)
+  await app.settings.ready
+  expect(app.requests).toEqual([selected!.url, fallback.url])
   app.settings.dispose()
+})
+
+test('a shared fallback error reaches the picker while startup completes on the theme color', async () => {
+  const app = await pendingFallback()
+  const failure = new Error('Could not decode Liftoff')
+  app.pending.reject(failure)
+  await expect(app.pick).rejects.toBe(failure)
+  await app.settings.ready
+  expect(app.settings.snapshot().wall).toBe(selected!)
+  expect(app.saved().wall).toBe(selected!.key)
+  expect(app.background()).toBe('var(--background)')
+  expect(app.requests).toEqual([selected!.url, fallback.url])
+  app.settings.dispose()
+})
+
+test('a later theme supersedes the shared fallback even if decoding succeeds late', async () => {
+  const app = await pendingFallback()
+  const next = app.settings.chooseTheme(forest!)
+  expect(app.signal.aborted).toBe(true)
+  app.pending.resolve()
+  await Promise.all([app.pick, next, app.settings.ready])
+  const [chosen] = forest!.wallpapers
+  expect(app.requests).toEqual([selected!.url, fallback.url, chosen.url])
+  expect(app.saved().wall).toBe(chosen.key)
+  expect(app.background()).toContain(chosen.url)
+  app.settings.dispose()
+})
+
+test('disposing a shared fallback cancels the picker without surfacing an abort error', async () => {
+  const app = await pendingFallback()
+  app.settings.dispose()
+  expect(app.signal.aborted).toBe(true)
+  app.pending.reject(app.signal.reason)
+  await Promise.all([app.pick, app.settings.ready])
+  expect(app.requests).toEqual([selected!.url, fallback.url])
+  expect(app.saved().wall).toBe(selected!.key)
+  expect(app.background()).toBe('')
 })
 
 test('the picker can retry a failed default and shares concurrent selections', async () => {
