@@ -1,0 +1,181 @@
+import { readFileSync } from 'node:fs'
+import { expect, test, type Page } from '@playwright/test'
+import { task } from '../e2e/desktop-controls'
+
+const PREFERENCES = 'waffle.desktop.preferences'
+const CACHE = 'waffle.desktop.wallpaper'
+const PREFIX = '/waffle/desktop/wallpaper/'
+const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const original = readFileSync('src/desktop/themes/thumbs/tokyo-night-1-winding-road.webp')
+const replacement = readFileSync('src/desktop/themes/thumbs/everforest-1-the-cedar-path.webp')
+type UploadAction = 'Add wallpaper' | 'Replace image'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const myImage = (page: Page) => button(page, 'My image')
+
+async function openAppearance(page: Page) {
+  await task(page, 'Settings').click()
+  await expect(page.getByRole('region', { name: 'Appearance' })).toBeVisible()
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/')
+  await openAppearance(page)
+  await expect(button(page, 'Tokyo Night')).toHaveAttribute('aria-pressed', 'true')
+})
+
+async function upload(page: Page, action: UploadAction, buffer: Buffer) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    button(page, action).click(),
+  ])
+  await chooser.setFiles({ name: 'photo.webp', mimeType: 'image/webp', buffer })
+}
+
+function saved(page: Page) {
+  return page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '{}'), PREFERENCES)
+}
+
+async function selectedImage(page: Page) {
+  await expect(myImage(page)).toHaveAttribute('aria-pressed', 'true')
+  const id: string = (await saved(page)).image
+  expect(id).toMatch(IMAGE_ID)
+  return id
+}
+
+/** Gate one real write in this document. Release waits for the bytes to land before checking cleanup. */
+function holdWallpaper({ cache, prefix }: { cache: string; prefix: string }) {
+  const open = caches.open
+  const resume = Promise.withResolvers<void>()
+  let id = ''
+  let writing: Promise<void> | undefined
+  caches.open = async (name) => {
+    const store = await open.call(caches, name)
+    if (name !== cache) return store
+    const put = store.put.bind(store)
+    store.put = (request, response) => {
+      const target = new URL(new Request(request).url).pathname
+      if (writing || !target.startsWith(prefix)) return put(request, response)
+      id = target.slice(prefix.length)
+      writing = resume.promise.then(() => put(request, response))
+      return writing
+    }
+    return store
+  }
+  return {
+    candidate: () => id,
+    release() {
+      caches.open = open
+      resume.resolve()
+      return writing
+    },
+  }
+}
+
+async function interruptUpload(page: Page, action: UploadAction, choose: () => Promise<string>) {
+  const gate = await page.evaluateHandle(holdWallpaper, { cache: CACHE, prefix: PREFIX })
+  let winner: string
+  try {
+    await upload(page, action, replacement)
+    await expect.poll(() => gate.evaluate((held) => held.candidate())).toMatch(IMAGE_ID)
+    winner = await choose()
+    expect(await gate.evaluate((held) => held.candidate())).not.toBe(winner)
+  } finally {
+    await gate.evaluate((held) => held.release())
+    await gate.dispose()
+  }
+  const stored = () =>
+    page.evaluate(async (name) => {
+      const keys = await (await caches.open(name)).keys()
+      return keys.map((request) => new URL(request.url).pathname)
+    }, CACHE)
+  await expect.poll(stored).toEqual([PREFIX + winner])
+  return winner
+}
+
+async function expectOriginal(page: Page, winner: string) {
+  expect(await selectedImage(page)).toBe(winner)
+  const bytes = await myImage(page)
+    .locator('img')
+    .evaluate(async (image: HTMLImageElement) => {
+      const background = getComputedStyle(document.querySelector('#desktop')!).backgroundImage
+      if (!background.includes(image.src))
+        throw new Error('The selected wallpaper is not displayed')
+      return Array.from(new Uint8Array(await (await fetch(image.src)).arrayBuffer()))
+    })
+  expect(Buffer.from(bytes)).toEqual(original)
+}
+
+test('reselecting My image cancels a replacement already writing to the cache', async ({
+  page,
+}) => {
+  await upload(page, 'Add wallpaper', original)
+  const first = await selectedImage(page)
+  await interruptUpload(page, 'Replace image', async () => {
+    await myImage(page).click()
+    return first
+  })
+  await expectOriginal(page, first)
+  await page.reload()
+  await openAppearance(page)
+  await expectOriginal(page, first)
+})
+
+test('an upload finishing late cannot replace a newer choice from another tab', async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage()
+  try {
+    await other.goto('/')
+    await openAppearance(other)
+    await page.bringToFront()
+    const winner = await interruptUpload(page, 'Add wallpaper', async () => {
+      await other.bringToFront()
+      await upload(other, 'Add wallpaper', original)
+      const id = await selectedImage(other)
+      await page.bringToFront()
+      return id
+    })
+    await page.reload()
+    await openAppearance(page)
+    await expectOriginal(page, winner)
+  } finally {
+    await other.close()
+  }
+})
+
+test('a font edit in a second tab preserves the first tab’s theme and wallpaper on reload', async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage()
+  try {
+    await other.goto('/')
+    await openAppearance(other)
+    await expect(button(other, 'Tokyo Night')).toHaveAttribute('aria-pressed', 'true')
+    await other
+      .getByRole('navigation', { name: 'Settings' })
+      .getByRole('button', { name: 'Terminal' })
+      .click()
+    const font = other.getByRole('slider', { name: 'Font size' })
+    await expect(font).toHaveAttribute('aria-valuetext', '15 px')
+    await page.bringToFront()
+    await button(page, 'Everforest').click()
+    await expect(page.locator('#desktop')).toHaveAttribute('data-theme', 'everforest')
+    await other.bringToFront()
+    // The shared record has changed while this tab still has the earlier settings open.
+    const forest = { theme: 'everforest', wall: 'everforest-1-the-cedar-path' }
+    await expect.poll(() => saved(other)).toMatchObject(forest)
+    await font.press('End')
+    await expect(font).toHaveAttribute('aria-valuetext', '22 px')
+    await other.reload()
+    await expect(other.locator('#desktop')).toHaveCSS('--font', '22px')
+    expect(await saved(other)).toMatchObject({ ...forest, font: 22 })
+    await openAppearance(other)
+    await expect(button(other, 'Everforest')).toHaveAttribute('aria-pressed', 'true')
+    await expect(button(other, 'The cedar path')).toHaveAttribute('aria-pressed', 'true')
+  } finally {
+    await other.close()
+  }
+})
