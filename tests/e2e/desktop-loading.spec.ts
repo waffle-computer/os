@@ -2,7 +2,17 @@ import { expect, type Page } from '@playwright/test'
 import { PageLoad } from '../../scripts/update-contract'
 import { BootKey } from '../../src/bootloader/contract'
 import { ShellMode } from '../../src/shell-mode'
-import { entry, watchWallpapers } from './boot-assets'
+import {
+  DEFAULT_WALL,
+  entry,
+  expectCoveredDesktop,
+  holdWallpaperDecode,
+  loading,
+  SELECTED_WALL,
+  selectWallpaper,
+  wallpaperGlob,
+  watchWallpapers,
+} from './boot-assets'
 import { watchResources } from './console-resources'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -13,7 +23,6 @@ import { test, WorkspaceProfile } from './workspace'
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const OPENING = 'Opening terminal…'
-const loading = (page: Page) => page.locator('.desktop-boot')
 const indicator = (page: Page) => loading(page).locator('.boot-track > .boot-indicator')
 const desktop = (page: Page) => page.getByRole('button', { name: /Boot Desktop/ })
 
@@ -25,17 +34,16 @@ async function expectProgress(page: Page, message: string) {
   await expect(status).toHaveAttribute('data-booting', '')
   await expect(status).toHaveText(message)
   await expect(status).toHaveCSS('clip-path', 'inset(50%)')
+  await expectCoveredDesktop(page)
   const view = loading(page)
   await expect(view).toHaveAttribute('aria-hidden', 'true')
   await expect(view).toHaveCSS('pointer-events', 'none')
-  await expect(view).toHaveCSS('background-color', 'rgb(13, 15, 20)')
-  await expect(view).toHaveCSS('background-image', 'none')
   await expect(view).toHaveText('')
   await expect(view.locator('.waffle-mark')).toHaveCount(1)
   await expect(view.locator('.waffle-mark')).toBeInViewport({ ratio: 1 })
   await expect(view.locator('.boot-track')).toBeInViewport({ ratio: 1 })
   await expect(indicator(page)).toBeVisible()
-  await expect(page.locator('.lock-screen, .desktop-layer, .wos-win')).toHaveCount(0)
+  await expect(page.locator('.lock-screen')).toHaveCount(0)
   await expect(view.locator('.lock-date, .lock-digits, .lock-prompt, .unlock')).toHaveCount(0)
   await expect(view.locator('button, [tabindex], [aria-valuenow]')).toHaveCount(0)
   await expect(page.locator('#terminal textarea')).toBeFocused()
@@ -45,8 +53,6 @@ async function expectProgress(page: Page, message: string) {
 async function expectLayout(page: Page) {
   const view = loading(page)
   const { width, height } = page.viewportSize()!
-  await expect(view).toHaveCSS('width', width + 'px')
-  await expect(view).toHaveCSS('height', height + 'px')
   const mark = (await view.locator('.waffle-mark').boundingBox())!
   const track = (await view.locator('.boot-track').boundingBox())!
   const bar = (await indicator(page).boundingBox())!
@@ -90,7 +96,7 @@ test('F2 and Console keep firmware and terminal progress free of Desktop assets'
     await expect(progress).toHaveCSS('clip-path', 'none')
     await expect(loading(page)).toHaveCount(0)
     expect(watched.desktopFiles()).toEqual([])
-    expect(wallpapers.size).toBe(0)
+    expect(wallpapers).toEqual([])
   } finally {
     terminal.release()
   }
@@ -99,19 +105,19 @@ test('F2 and Console keep firmware and terminal progress free of Desktop assets'
 async function checkDesktop(page: Page, motion: boolean) {
   const watched = await watchResources(page)
   const wallpapers = watchWallpapers(page)
+  await selectWallpaper(page, motion)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await navigate(page, '/?boot=menu')
   await expect(desktop(page)).toBeVisible()
   await watched.expectFirmwareOnly()
-  expect(wallpapers.size).toBe(0)
-  await page.evaluate((motion) => {
-    localStorage.setItem('waffle.desktop.preferences', JSON.stringify({ motion }))
-  }, motion)
+  expect(wallpapers).toEqual([])
+  const image = await holdAsset(page, wallpaperGlob(SELECTED_WALL))
+  const decode = await holdWallpaperDecode(page)
   const terminal = await holdAsset(page, TERMINAL_WASM)
   const session = await holdAsset(page, '**' + entry(PageLoad.Session))
   try {
     await desktop(page).click()
-    await Promise.all([terminal.requested, session.requested])
+    await Promise.all([terminal.requested, session.requested, image.requested])
     await expect(page.locator('#bootloader')).toBeHidden()
     await expectProgress(page, OPENING)
     await expect(loading(page)).toHaveAttribute('data-motion', String(motion))
@@ -125,15 +131,23 @@ async function checkDesktop(page: Page, motion: boolean) {
     await expectLayout(page)
     // Between the phone and desktop limits, only the mark scales with viewport width.
     await page.setViewportSize({ width: 700, height: 220 })
+    await expectCoveredDesktop(page)
     await expectLayout(page)
     await page.keyboard.type('echo waiting')
     await page.keyboard.press('Enter')
     terminal.release()
     await expectProgress(page, 'Booting')
-    expect(wallpapers.size).toBe(0)
+    expect(wallpapers).toEqual([expect.stringContaining(SELECTED_WALL)])
+    image.release()
+    await decode.decoded()
+    await decode.release()
+    await expectProgress(page, 'Booting')
+    expect(wallpapers).toEqual([expect.stringContaining(SELECTED_WALL)])
   } finally {
+    image.release()
     terminal.release()
     session.release()
+    await decode.release()
   }
 }
 
@@ -151,10 +165,53 @@ test.describe('phone', () => {
   })
 })
 
-test('failed terminal loading exposes panic and Retry starts a new Desktop attempt', async ({
+test('a corrupt selected image loads only the theme fallback behind the dark splash', async ({
   page,
 }) => {
   const wallpapers = watchWallpapers(page)
+  await selectWallpaper(page)
+  await page.route(wallpaperGlob(SELECTED_WALL), (route) =>
+    route.fulfill({ contentType: 'image/webp', body: 'invalid WebP' }),
+  )
+  const terminal = await holdAsset(page, TERMINAL_WASM)
+  try {
+    await navigate(page, '/?boot=menu')
+    await desktop(page).click()
+    await waitForAsset(page, terminal)
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const saved = localStorage.getItem('waffle.desktop.preferences')
+          return saved && (JSON.parse(saved) as { wall?: string }).wall
+        }),
+      )
+      .toBe(DEFAULT_WALL)
+    await expectProgress(page, OPENING)
+    expect(wallpapers).toEqual([
+      expect.stringContaining(SELECTED_WALL),
+      expect.stringContaining(DEFAULT_WALL),
+    ])
+  } finally {
+    terminal.release()
+  }
+})
+
+test('failed terminal loading exposes panic and Retry while the wallpaper is pending', async ({
+  page,
+}) => {
+  const wallpapers = watchWallpapers(page)
+  await selectWallpaper(page)
+  const image = await holdAsset(page, wallpaperGlob(SELECTED_WALL))
+  try {
+    await retryTerminal(page, image.requested)
+    expect(new Set(wallpapers).size).toBe(1)
+    expect(wallpapers[0]).toContain(SELECTED_WALL)
+  } finally {
+    image.release()
+  }
+})
+
+async function retryTerminal(page: Page, requested: Promise<string>) {
   const fail = Promise.withResolvers<void>()
   await page.route(TERMINAL_WASM, async (route) => {
     await fail.promise
@@ -163,6 +220,7 @@ test('failed terminal loading exposes panic and Retry starts a new Desktop attem
   try {
     await navigate(page, '/?boot=menu')
     await desktop(page).click()
+    await requested
     await expectProgress(page, OPENING)
   } finally {
     fail.resolve()
@@ -178,8 +236,7 @@ test('failed terminal loading exposes panic and Retry starts a new Desktop attem
     await waitForAsset(page, retry)
     await expect(panic).toBeHidden()
     await expectProgress(page, OPENING)
-    expect(wallpapers.size).toBe(0)
   } finally {
     retry.release()
   }
-})
+}

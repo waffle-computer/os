@@ -5,7 +5,18 @@ import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { requiredAssets } from '../required-assets'
-import { bootStyle, entry as assetEntry, watchWallpapers } from './boot-assets'
+import {
+  bootStyle,
+  DEFAULT_WALL,
+  entry as assetEntry,
+  expectCoveredDesktop,
+  expectDesktopAppearance,
+  holdWallpaperDecode,
+  loading,
+  SELECTED_WALL,
+  selectWallpaper,
+  watchWallpapers,
+} from './boot-assets'
 import { doubleText, expectFramedMenu, expectPlainFrame, repeatResetPress } from './boot-layout'
 import { command, runShellCapture, screen } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
@@ -548,16 +559,29 @@ test('automatic Desktop retires F2 before loading the two Desktop entries togeth
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
 })
 
+/** Stall the presentation only long enough to observe the real wallpaper decode. */
+async function openWithPendingWallpaper(page: Page) {
+  const presentation = await holdAsset(page, '**' + assetEntry(PageLoad.Presentation))
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await presentation.requested
+    return await holdWallpaperDecode(page)
+  } finally {
+    presentation.release()
+  }
+}
+
 test('default boot shows real terminal startup and runs a command in the first Desktop shell', async ({
   page,
 }) => {
   test.setTimeout(HANG_CAP)
   const wallpapers = watchWallpapers(page)
+  await selectWallpaper(page)
   const wasm = await holdAsset(page, TERMINAL_WASM)
+  const decode = await openWithPendingWallpaper(page)
   try {
-    await navigate(page, '/', { waitUntil: 'commit' })
     await waitForAsset(page, wasm)
-    await expect(page.locator('.desktop-boot .boot-track > .boot-indicator')).toBeVisible()
+    await expect(loading(page).locator('.boot-track > .boot-indicator')).toBeVisible()
     await expect(page.getByRole('status')).toHaveText('Opening terminal…')
     await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
@@ -565,20 +589,27 @@ test('default boot shows real terminal startup and runs a command in the first D
     await expect(page.locator('#terminal textarea')).toBeFocused()
     await page.keyboard.type('echo early')
     await page.keyboard.press('Enter')
-    expect(wallpapers.size).toBe(0)
+    await decode.decoded()
+    expect(wallpapers).toEqual([expect.stringContaining(SELECTED_WALL)])
+    wasm.release()
+    // The PTY can take typing before the desktop is ready to paint.
+    await ready(page)
+    await expect.poll(() => screen(page)).toContain('\nearly\n')
+    await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
+    await expectCoveredDesktop(page)
+    await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
   } finally {
     wasm.release()
+    await decode.release()
   }
-  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: HANG_CAP })
-  await expect(page.locator('.desktop-boot')).toHaveCount(0)
+  await expectDesktopAppearance(page)
+  await expect(page.locator('.wos-terminal-window')).toHaveCount(1)
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
   await expect(page.locator('#console')).toBeHidden()
-  await ready(page)
-  await expect(page.locator('main.waffle-desktop')).toBeVisible()
   await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
-  await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
   await command(page, 'pwd', '/home/user')
   expect((await screen(page)).match(/^early$/gm)).toHaveLength(1)
-  expect(wallpapers.size).toBe(1)
+  expect(new Set(wallpapers).size).toBe(1)
 })
 
 test('a blocked workspace offers host recovery without presenting a sample desktop', async ({
@@ -606,7 +637,8 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   await expect(page.locator('.desktop-boot')).toHaveCount(0)
   await expect(failure).toContainText(state.message!)
   expect((await sessionState(page)).phase).toBe(Phase.Failed)
-  expect(wallpapers.size).toBe(0)
+  expect(new Set(wallpapers).size).toBe(1)
+  expect(wallpapers[0]).toContain(DEFAULT_WALL)
 })
 
 async function triggerPanic(page: Page): Promise<void> {
