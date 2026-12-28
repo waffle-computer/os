@@ -3,6 +3,10 @@ import type { TerminalFrame, TerminalPosition } from '@waffle-os/runtime/workspa
 export type TerminalGeometry = Pick<TerminalPosition, 'cols' | 'rows'>
 export const INITIAL_GRID: TerminalGeometry = { cols: 80, rows: 24 }
 
+const MAX_DIMENSION = 0xffff
+export const validDimension = (value: number) =>
+  Number.isInteger(value) && value > 0 && value <= MAX_DIMENSION
+
 /** Acknowledgement means parsing finished. Painting may happen later. */
 export interface ByteOutput {
   write(bytes: Uint8Array): void | Promise<void>
