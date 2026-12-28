@@ -7,7 +7,7 @@ import { NOTICE } from '../../../src/ui/recovery'
 import { WmCommandKind } from '../../../src/wm'
 import type { MockBootedTerminalHandle, MockLocalClient } from '../fixture'
 import { encode } from '../fixtures/terminal-view'
-import { FakeEvent } from '../wm/fake-dom'
+import { FakeElement, FakeEvent } from '../wm/fake-dom'
 import { desktop } from './live-harness'
 
 type Desktop = ReturnType<typeof desktop>
@@ -34,8 +34,9 @@ async function open(h: Desktop, init: MockLocalClient) {
 }
 
 function typeInput(h: Desktop, id: string, text: string) {
-  const field = h.page.status.ownerDocument.activeElement!
-  expect(field).toBe(h.views[0]!.wm.views.mountOf(id)?.querySelector('textarea'))
+  const field: unknown = h.views[0]!.wm.views.mountOf(id)?.querySelector('textarea')
+  if (!(field instanceof FakeElement)) throw new Error('Missing terminal input for ' + id)
+  expect(h.page.status.ownerDocument.activeElement).toBe(field)
   field.value = text
   expect(field.dispatchEvent(new FakeEvent(FieldEvent.Input))).toBe(true)
 }
