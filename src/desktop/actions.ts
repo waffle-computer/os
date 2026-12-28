@@ -74,7 +74,9 @@ function fullScreenId(frame: WmFrame, output: string) {
 
 export class Workspaces {
   readonly frame: Accessor<WmFrame>
+  readonly layers: Accessor<WmFrame['layers']>
   readonly #output: Accessor<OutputView | undefined>
+  readonly #fullScreenId: Accessor<string | undefined>
   readonly taskWindows: Accessor<readonly TaskView[]>
   readonly #wm: WorkspaceHost
   readonly #signal: AbortSignal
@@ -89,15 +91,22 @@ export class Workspaces {
     this.#signal = signal
     const initial = wm.engine.frame.get()
     const [frame, set] = createSignal(initial)
+    const [layers, setLayers] = createSignal(initial.layers)
+    const [fullScreen, setFullScreen] = createSignal(fullScreenId(initial, outputId))
     const first = initial.outputs.get(outputId)
     const [output, setOutput] = createSignal(first)
     let local = taskViews(initial, first, [])
     const [windows, setWindows] = createSignal(local)
     this.frame = frame
+    this.layers = layers
+    this.#fullScreenId = fullScreen
     this.#output = output
     this.taskWindows = windows
     wm.engine.frame.subscribe((next) => {
       set(next)
+      setLayers(next.layers)
+      // A window can enter full screen without changing its output view.
+      setFullScreen(fullScreenId(next, outputId))
       const current = next.outputs.get(outputId)
       setOutput(current)
       local = taskViews(next, current, local)
@@ -189,7 +198,7 @@ export class Workspaces {
     }
   }
   fullScreenTarget() {
-    const id = fullScreenId(this.frame(), this.outputId)
+    const id = this.#fullScreenId()
     return id ? this.capture(id) : undefined
   }
 

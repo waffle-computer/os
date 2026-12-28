@@ -18,7 +18,7 @@ test(
     })
     const output = Bun.stripANSI(child.stderr.toString())
     expect(child.success, output).toBe(true)
-    expect(output).toContain('3 pass')
+    expect(output).toContain('5 pass')
   },
   HANG_CAP * 2,
 )

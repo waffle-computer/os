@@ -1,8 +1,17 @@
-import { expect, spyOn, test } from 'bun:test'
-import { observeTaskbar } from '../../../desktop-preview/taskbar-observer'
+import { expect, mock, spyOn, test } from 'bun:test'
+import { observeControl, observeTaskbar } from '../../../desktop-preview/taskbar-observer'
+import { Panel, type DesktopHost, type Windows } from '../../../src/desktop/contracts'
+import { Settings } from '../../../src/desktop/preferences'
+import { installPageGlobals } from '../fixtures/page-globals'
 import { Workspaces } from '../../../src/desktop/actions'
 import { activateTask, taskHint, taskKey } from '../../../src/desktop/tasks'
-import { DEFAULT_VIEWPORT, ResizeEdge, WindowStateKey, WmCommandKind as Op } from '../../../src/wm'
+import {
+  DEFAULT_VIEWPORT,
+  DismissReason,
+  ResizeEdge,
+  WindowStateKey,
+  WmCommandKind as Op,
+} from '../../../src/wm'
 import { addTerminal, addWayland, createViews } from '../wm/harness'
 
 function taskbar() {
@@ -100,4 +109,97 @@ test('a remap between frame deliveries revokes the old task even with identical 
   spaces.close(retired)
   expect(h.log.closes).toEqual([])
   expect(spaces.currentFrame().focusedId).toBe(id)
+})
+
+test('full screen observes the local front window and its registration independently', () => {
+  using bar = taskbar()
+  const { spaces, h } = bar
+  const id = 'shell'
+  const mount = h.mount(addTerminal(id)).mount as unknown as HTMLElement
+  const output = 'side'
+  spaces.run({ kind: Op.AttachOutput, id: output, viewport: DEFAULT_VIEWPORT })
+  using target = observeControl(() => spaces.fullScreenTarget())
+  expect(target.samples()).toEqual([undefined])
+  const local = spaces.current()
+  spaces.run({ kind: Op.ToggleState, id, state: WindowStateKey.Fullscreen })
+  const first = target.samples().at(-1)!
+  expect(first.id).toBe(id)
+  expect(spaces.current()).toBe(local)
+  const viewport = { ...DEFAULT_VIEWPORT, width: DEFAULT_VIEWPORT.width + 20 }
+  spaces.run({ kind: Op.SetViewport, output, viewport })
+  expect(target.samples()).toHaveLength(2)
+  const frame = spaces.currentFrame()
+  h.views.unregisterMount(id, mount)
+  h.views.registerMount(id, mount)
+  expect(h.views.refreshMount(id, mount)).toBe(true)
+  const replacement = target.samples().at(-1)!
+  expect(spaces.currentFrame()).toBe(frame)
+  expect(first.current()).toBe(false)
+  expect(replacement.current()).toBe(true)
+  spaces.run({ kind: Op.ToggleState, id, state: WindowStateKey.Fullscreen })
+  expect(target.samples().at(-1)).toBeUndefined()
+})
+
+// Only the visual clients need JSX compilation. Exercise the real shell in this isolated process.
+await mock.module('../../../src/desktop/clients', () => ({
+  Clients: class {
+    dispose() {}
+  },
+}))
+await mock.module('../../../src/desktop/settings', () => ({ SettingsPage: {} }))
+const { Desktop } = await import('../../../src/desktop/shell')
+
+test('panel reads skip geometry and follow ownership when the same layer ID reopens', () => {
+  const h = createViews()
+  const { engine, views, doc } = h
+  installPageGlobals({ window: doc.defaultView })
+  const settings = new Settings({ storage: null })
+  try {
+    const wm: Windows = {
+      engine,
+      views,
+      keys: views.keys(doc as unknown as Document)!,
+      isOpen: (id) => engine.layers.some((layer) => layer.id === id),
+      openLayer: (layer) => engine.run([{ kind: Op.OpenLayer, layer }]),
+      closeLayer: (id) => engine.run([{ kind: Op.DismissLayer, id, reason: DismissReason.Owner }]),
+      setLayout() {},
+      removeWindow() {},
+      toggleOverview: () => false,
+    }
+    const root = h.root as unknown as HTMLElement
+    Object.assign(root.style, { getPropertyPriority: () => '' })
+    const layer = doc.createElement('div') as unknown as HTMLElement
+    const desktop = new Desktop(
+      root,
+      root,
+      layer,
+      wm,
+      { settings } as DesktopHost,
+      h.presentation.signal,
+    )
+    const { spaces } = desktop
+    using context = observeControl(() => desktop.context)
+    expect(context.samples()).toHaveLength(1)
+    const output = 'side'
+    spaces.run({ kind: Op.AttachOutput, id: output, viewport: DEFAULT_VIEWPORT })
+    const viewport = { ...DEFAULT_VIEWPORT, width: DEFAULT_VIEWPORT.width + 20 }
+    spaces.run({ kind: Op.SetViewport, output, viewport })
+    expect(context.samples()).toHaveLength(1)
+    const first = { label: 'First', point: { x: 0, y: 0 }, choices: [] }
+    const next = { ...first, label: 'Next' }
+    desktop.show(Panel.Context, first)
+    expect(context.samples().at(-1)).toBe(first)
+    desktop.show(Panel.Context, next)
+    expect(context.samples().at(-1)).toBe(next)
+    const foreign = { ...engine.layers.at(-1)! }
+    spaces.run(
+      { kind: Op.DismissLayer, id: foreign.id, reason: DismissReason.Owner },
+      { kind: Op.OpenLayer, layer: foreign },
+    )
+    expect(context.samples().at(-1)).toBeUndefined()
+  } finally {
+    h.presentation.abort()
+    h.abort.abort()
+    settings.dispose()
+  }
 })

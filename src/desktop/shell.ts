@@ -123,7 +123,6 @@ export class Desktop {
     return this.panelKeys.label(Shortcut.Palette) ?? ''
   }
   get context() {
-    // Track the whole frame even when two consecutive layers have the same panel id.
     return this.panel() === Panel.Context ? this.#context : undefined
   }
   get commands() {
@@ -134,7 +133,8 @@ export class Desktop {
     return desktopPanels.find((id) => this.wm.isOpen(id))
   }
   panel() {
-    const { layers } = this.spaces.frame()
+    // Subscribe even while closed. A replacement can reuse the same panel ID.
+    const layers = this.spaces.layers()
     return this.#owned && layers.includes(this.#owned) ? this.#owned.id : undefined
   }
   overview() {
