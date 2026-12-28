@@ -1,5 +1,5 @@
 import { createEffect, createRoot, createSignal, type Accessor } from 'solid-js'
-import { LayerKind, OVERVIEW_LAYER, type LayerEntry } from '../wm'
+import { LayerKind, OVERVIEW_LAYER, WindowKind, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
@@ -166,7 +166,10 @@ export class Desktop {
     if (overview && !overCards) this.wm.toggleOverview()
     const lock = name === Panel.Lock
     this.#context = context
-    if (context || overCards) this.#returnTo = this.#focusOrigin() ?? original
+    const editing =
+      name === Panel.Commands &&
+      this.doc.activeElement?.matches('input, textarea, [contenteditable]')
+    if (context || overCards || editing) this.#returnTo = this.#focusOrigin() ?? original
     if (lock) this.wm.views.setExclusiveInput(this.#layer)
     this.#layer.hidden = false
     this.#owned = {
@@ -190,13 +193,17 @@ export class Desktop {
     this.#layer.focus({ preventScroll: true })
   }
   #focusOrigin() {
-    const active = this.doc.activeElement
+    // A button adopted by a popup can retain the opener's prototype.
+    const active = this.doc.activeElement as HTMLElement | null
+    if (active?.ownerDocument !== this.doc || typeof active.focus !== 'function') return
     // The outgoing menu can still be mounted under the host until Solid commits its replacement.
-    if (this.#layer.contains(active)) return
-    if (!(active instanceof this.doc.defaultView!.HTMLElement) || !this.#surface.contains(active))
-      return
-    const id = this.wm.engine.focusedId
-    if (id && this.wm.views.mountOf(id) === active) return
+    if (this.#layer.contains(active) || !this.#surface.contains(active)) return
+    const id = active.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
+    if (!id) return active
+    // Guest inputs must go through the host's current focus and grant checks.
+    const mount = this.wm.views.mountOf(id)
+    if (!mount?.contains(active)) return active
+    if (mount === active || this.wm.engine.get(id)?.kind !== WindowKind.App) return
     return active
   }
 
@@ -251,6 +258,9 @@ export class Desktop {
       this.#stopSearch = undefined
       this.#items[1]([])
     }
+    // Hiding the layer alone can leave its button focused until the next render.
+    const active = this.doc.activeElement as HTMLElement | null
+    if (this.#layer.contains(active) && typeof active?.blur === 'function') active.blur()
     this.#layer.hidden = true
     for (const node of this.#suspended) node.inert = false
     this.#suspended.clear()
@@ -258,7 +268,7 @@ export class Desktop {
     this.#registration?.abort()
     this.#registration = undefined
     this.#owned = undefined
-    if (!restoreFocus || !ownsFocus || !this.doc.hasFocus()) return
+    if (!restoreFocus || !ownsFocus || !this.doc.hasFocus() || !this.#ownsFocus()) return
     const id = this.wm.engine.focusedId
     const owner = previous?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
     if (previous && this.#surface.contains(previous) && (!owner || owner === id))
