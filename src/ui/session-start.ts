@@ -102,7 +102,7 @@ export class SessionStart {
       await this.#handleFailure(cause, signal, settleExpired)
       return
     }
-    // The console's gate can wait for this answer, so it comes first.
+    // A failed stage may be waiting for this answer before it releases the gate.
     settleExpired(false)
     if (signal.aborted) return
     const gate = this.beforeDeliver?.()
@@ -139,7 +139,7 @@ export class SessionStart {
     if ((await late) && !signal.aborted) this.#offer(signal, describe(error))
   }
 
-  /** The console's own files prove the update, so the session is not needed from here. */
+  /** The terminal's files prove the update, so the session is no longer needed. */
   offerReload(error: unknown): void {
     this.#offer(this.#replace(), describe(error))
   }

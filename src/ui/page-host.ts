@@ -13,10 +13,7 @@ import { ShellBinding, conceal } from './shell/binding'
 import { PowerMode, type PowerModeValue, type Stage, type StageContext } from './stage'
 import { StatusLine } from './status'
 
-/**
- * How long a failed console waits for proof of an update, from its failure. It leaves room for the
- * check of the missing file, and a stalled download cannot hide the failure for longer.
- */
+/** How long a stalled session import can delay reporting a terminal failure. */
 export const UPDATE_PROOF_LIMIT_MS = 5_000
 
 const POWER_CONFIRM: Readonly<Record<PowerModeValue, ConfirmRequestOptions>> = {
@@ -277,8 +274,8 @@ class PageHost<P extends ShellParts> implements ShellHost<P> {
   }
 
   /**
-   * After an update the files of the console, the session or both are gone. Either one proves it, and
-   * the console can fail while the session is still loading.
+   * A missing terminal or session file can prove an update. The terminal may fail while
+   * the session is still loading.
    */
   async #stageFailed(cause: unknown): Promise<void> {
     const load = cause instanceof FailedLoad ? cause : new FailedLoad(cause, Promise.resolve(false))

@@ -3,8 +3,8 @@ import { reloadPage } from '../session/reload'
 export const UPDATED = 'Waffle was updated'
 export const RELOAD = 'Reload'
 export const RETRY = 'Retry'
-/** Shown while a failed console waits to learn whether an update removed the page's files. */
-export const CHECKING_UPDATE = 'The console could not open. Checking for an update…'
+/** Both stages need a terminal before the session can boot. */
+export const CHECKING_UPDATE = 'The terminal could not open. Checking for an update…'
 
 interface Offer {
   readonly title: string

@@ -456,6 +456,7 @@ test('a console that fails before an expired import still leads to Reload', asyn
       await Bun.sleep(0)
       expect(ctx.host.signal.aborted).toBe(false)
       expect(ctx.page.banner()).toBe(RecoveryBanner.Waiting)
+      expect(ctx.page.status.textContent).toContain('The terminal could not open.')
 
       const stale = new Error('Stale bundle chunk')
       ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(true)))
@@ -863,9 +864,13 @@ test('Desktop shows its bar and the system messages before any terminal file is 
 
 test('a Desktop without its terminal files fails before the session starts', async () => {
   await withUnhandledGuard(async () => {
-    const ctx = startDesktop((session) => Promise.resolve(session))
+    const pending = Promise.withResolvers<Session>()
+    const ctx = startDesktop(() => pending.promise)
     try {
       ctx.terminal.reject(new Error('Ghostty init failed'))
+      await Bun.sleep(0)
+      expect(ctx.page.status.textContent).toContain('The terminal could not open.')
+      pending.resolve(ctx.session)
       await expect(ctx.starting).rejects.toThrow('Ghostty init failed')
       expect(ctx.session.onChange).toBeUndefined()
       expect(ctx.events).toEqual([])
@@ -876,6 +881,7 @@ test('a Desktop without its terminal files fails before the session starts', asy
       ctx.host.takeFailedStart()!.stop()
       expect(ctx.signals.map((signal) => signal?.aborted)).toEqual([true])
     } finally {
+      pending.resolve(ctx.session)
       await ctx.cleanup()
     }
   })
