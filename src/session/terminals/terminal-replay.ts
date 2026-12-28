@@ -1,6 +1,6 @@
 import type { RemoteTerminal, TerminalFrame, TerminalPosition } from '@waffle-os/runtime/workspaces'
-import { ShellReadiness, type ShellSignal } from './shell-startup'
-import { validDimension, type MirrorDisplay } from './terminal-display'
+import { ShellReadiness, type ShellSignal } from '../shell-startup'
+import { validDimension, type MirrorDisplay } from '../terminal-display'
 
 function validPosition({ at, generation, cols, rows, bytes }: TerminalFrame): boolean {
   return (

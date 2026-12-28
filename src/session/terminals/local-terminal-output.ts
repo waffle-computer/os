@@ -4,7 +4,7 @@ import type {
   TerminalCheckpointProvider,
   TerminalPosition,
 } from '@waffle-os/runtime/workspaces'
-import type { ShellStartup } from './shell-startup'
+import type { ShellStartup } from '../shell-startup'
 import {
   CAPTURE_DEFERRED,
   INITIAL_GRID,
@@ -12,7 +12,7 @@ import {
   type ByteOutput,
   type LocalDisplay,
   type TerminalGeometry,
-} from './terminal-display'
+} from '../terminal-display'
 
 type Local = SharedTerminal['local']
 type Request = Parameters<TerminalCheckpointProvider['capture']>[0]

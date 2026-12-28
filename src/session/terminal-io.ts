@@ -3,8 +3,8 @@ import type {
   SharedTerminal,
   TerminalCheckpointProvider,
 } from '@waffle-os/runtime/workspaces'
-import { LocalTerminalOutput } from './local-terminal-output'
-import { TerminalReplay } from './terminal-replay'
+import { LocalTerminalOutput } from './terminals/local-terminal-output'
+import { TerminalReplay } from './terminals/terminal-replay'
 import {
   INITIAL_GRID,
   validDimension,
