@@ -32,6 +32,17 @@ function photo() {
   return new File([file], 'photo.webp', { type: 'image/webp' })
 }
 
+async function expectReopenedWallpaper(options: ReturnType<typeof fixture>, expected: Blob) {
+  const reopened = new Settings(options)
+  try {
+    await reopened.ready
+    const image = resolveObjectURL(reopened.snapshot().wall.url)
+    expect(await image?.bytes()).toEqual(await expected.bytes())
+  } finally {
+    reopened.dispose()
+  }
+}
+
 test('a local image survives reload, can be reselected and releases its URL on replacement and disposal', async () => {
   const options = fixture()
   const settings = new Settings(options)
@@ -272,12 +283,7 @@ test.each([true, false])(
     expect(Array.from(options.entries.values())).toEqual([winner])
     first.dispose()
     replacement.dispose()
-    const reopened = new Settings(options)
-    await reopened.ready
-    expect(await resolveObjectURL(reopened.snapshot().wall.url)?.bytes()).toEqual(
-      await winner.bytes(),
-    )
-    reopened.dispose()
+    await expectReopenedWallpaper(options, winner)
   },
 )
 
@@ -329,12 +335,7 @@ test('cleanup denial cannot roll back a published version or block the next uplo
   await settings.addWallpaper(winner)
   expect(options.current()).toBe(winner)
   settings.dispose()
-  const reopened = new Settings(options)
-  await reopened.ready
-  expect(await resolveObjectURL(reopened.snapshot().wall.url)?.bytes()).toEqual(
-    await winner.bytes(),
-  )
-  reopened.dispose()
+  await expectReopenedWallpaper(options, winner)
 })
 
 test('a late custom restore or fallback cannot republish the previous tab’s appearance', async () => {
