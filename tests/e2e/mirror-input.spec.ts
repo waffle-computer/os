@@ -4,9 +4,16 @@ import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
-import { command, paste, rendered, shellPid } from './console'
+import { command, paste, rendered, shellPid, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
-import { openSystemMenu, systemButton, systemItem, task } from './desktop-controls'
+import {
+  closeButton,
+  desktopNotice,
+  openSystemMenu,
+  systemButton,
+  systemItem,
+  task,
+} from './desktop-controls'
 import { softType } from './early'
 import { raw } from './raw'
 import { setVisibility, Visibility } from './visibility'
@@ -228,6 +235,52 @@ for (const output of Object.values(Output)) {
     })
   }
 }
+
+test('Settings keeps the mirror ready and returns typing to the same Bash on Main', async ({
+  page,
+}) => {
+  await open(page)
+  const pid = await shellPid(page)
+  const main = await follower(page, shellUrl('/', ShellMode.Desktop))
+  await mirrorReady(main)
+  const terminal = windowFrame(main, FIRST_TERMINAL)
+  const field = terminal.locator('.ghostty-webgpu-input')
+  await expect(field).toBeFocused()
+  await expect.poll(() => screen(main)).toContain(`\nshell=${pid}\n~ $`)
+  const status = main.getByRole('status')
+  const ready = await status.innerText()
+  await using session = await current(main)
+  await using grant = await session.evaluateHandle((s) => s.mirrors!.extras[0]!)
+  const sameGrant = () => session.evaluate((s, offer) => s.mirrors?.extras.includes(offer), grant)
+
+  // Close directly from the title bar. Clicking inside Settings could repair stale taskbar focus.
+  const settings = main.locator('.wos-app-window[data-app-id="Settings"]')
+  await task(main, 'Settings').click()
+  await expect(settings).toHaveClass(/is-focused/)
+  await expect.poll(() => settings.evaluate((el) => el.getAnimations().length)).toBe(0)
+  expect.soft(await status.innerText()).toBe(ready)
+  expect.soft(await desktopNotice(main).isVisible()).toBe(false)
+  expect.soft(await sameGrant()).toBe(true)
+  await expect.soft(settings.locator('.desktop-client')).toBeFocused()
+  await closeButton(settings).click()
+  await expect(settings).toHaveCount(0)
+  await expect(terminal).toHaveClass(/is-focused/)
+  await expect.soft(field).toBeFocused()
+  const marker = 'settings-' + crypto.randomUUID().slice(0, 8)
+  await submit(main, `echo ${marker}-$$`)
+  for (const side of [page, main]) {
+    await expect.poll(() => screen(side)).toContain(`\n${marker}-${pid}\n~ $`)
+  }
+  expect(await sameGrant()).toBe(true)
+
+  await task(main, 'Settings').click()
+  await settings.getByRole('button', { name: 'Shortcuts', exact: true }).click()
+  await expect(settings.getByRole('region', { name: 'Shortcuts' })).toBeVisible()
+  await expect(status).toHaveText(ready)
+  await expect(desktopNotice(main)).toBeHidden()
+  await closeButton(settings).click()
+  await expect(field).toBeFocused()
+})
 
 test('a follower waiting notice leaves an outside field focused on reattachment', async ({
   page,
