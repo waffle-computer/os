@@ -89,13 +89,14 @@ export function resultWindow(
 
   onSettled(() => {
     const element = list()
+    const view = element.ownerDocument.defaultView!
     let height: number
     function scroll() {
       if (!height) return
       setFirst(Math.max(0, Math.floor(element.scrollTop / height)))
     }
-    const resize = new ResizeObserver(() => {
-      const style = element.ownerDocument.defaultView!.getComputedStyle(element)
+    const resize = new view.ResizeObserver(() => {
+      const style = view.getComputedStyle(element)
       height = Number.parseFloat(style.getPropertyValue('--command-row-height'))
       setPage(Math.max(1, Math.ceil(element.clientHeight / height)))
       scroll()
