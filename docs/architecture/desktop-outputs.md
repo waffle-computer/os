@@ -10,7 +10,7 @@ Approved · 27 December 2026
 
 The [stock presenter](../../src/ui/shell/desktop-mode.ts) connects two host features that the Solid presenter omitted. Restore them in two slices.
 
-1. Read the phone picker style from `WmViews`. Offer Stacked, Side by side and Overlapping in Desktop settings and commands while the output shows one app at a time. Keep the current overview open beneath the command bar. Apply the choice to the live picker and notify the [page](../../src/ui/desktop.ts) through its existing preference callback. Remove desktop layout choices from the phone controls. Keep one storage key.
+1. Read the phone picker style from `WmViews`. Offer Stacked, Side by side and Overlapping in Desktop settings and commands while the output shows one app at a time. Keep the current overview open beneath the command bar. Apply the choice to the live picker and notify the [Desktop target](../../src/ui/desktop.ts) through its preference callback. Remove desktop layout choices from the phone controls. Keep one storage key.
 2. Give each live Solid presentation a [DesktopWindows](../../src/ui/shell/desktop-windows.ts) group. Open a window from the Waffle menu during the original click. Derive navigation and moves from the attached outputs and the selected terminal's `DesktopChoices`. Keep the compact top bar. Scope workspace actions and shortcuts to their document. The popup borrows the existing WM, settings and terminal service. Closing it, switching to phone presentation or retiring the view releases its controls. [DesktopOutputs](../../src/ui/shell/outputs.ts) and [TerminalTransfers](../../src/ui/terminal-transfer.ts) already recover the clients and focus.
 
 ### Taskbar recovery

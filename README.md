@@ -21,15 +21,19 @@ Run `btop` to see CPU activity and running processes. Press `q` to return to the
 
 Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.
 
-Waffle OS runs in one tab at a time. When another tab takes over, it restarts Waffle OS from the saved disk. The previous tab can stay open. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
+Waffle OS runs in one tab at a time. When another tab takes over, it restarts Waffle OS from the saved disk. The previous tab can stay open. Use `save` to checkpoint files and `poweroff` to shut down. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
 ## Desktop and Console modes
 
-The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the URL to switch; the browser remembers the last choice.
+Waffle OS starts Desktop automatically unless you choose another mode or have a saved preference. Press F2 or tap **Boot menu** early in startup to choose a mode. Open `?boot=menu` to wait for a choice. The browser remembers your selection when storage is available. Use `?shell=console` or `?shell=desktop` to override the saved choice. Both modes use the same files.
 
-**Desktop mode.** Terminal 1 opens between the top bar and the taskbar. Click the Waffle logo to open a terminal, change themes, lock the screen, reboot or power off. Choose Floating, Scrolling or Tiling in **Settings → Desktop** or the command bar. Double-click a title bar to maximize or restore a window. Closing the last window leaves the machine running. Boot messages show on the desktop until Terminal 1 opens, and again when the system stops. Errors show in the message bar.
+**Console mode.** One Bash login shell fills the page on `/dev/console`. Ghostty draws text with Canvas 2D. Console starts no window manager, Wayland display or GPU renderer. Commands such as `status`, `pkg list` and `save` work in both modes. Use Desktop for graphical programs and extra terminal windows. Typing `exit` in the Console login shell powers off Waffle OS.
 
-**Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
+When another tab runs the workspace, Console can show its shared terminals one at a time. With multiple terminals, use Alt+Shift+H and Alt+Shift+L to switch, or tap **Next terminal** on the touch row. Typing goes to the selected shell once its output catches up. Graphical windows stay on the Desktop that opened them.
+
+### Using Desktop
+
+Terminal 1 opens between the top bar and the taskbar. Click the Waffle logo to open a terminal, change themes, lock the screen, reboot or power off. Choose Floating, Scrolling or Tiling in **Settings → Desktop** or the command bar. Double-click a title bar to maximize or restore a window. Typing `exit` closes that shell. Closing the last window leaves the machine running. Boot messages show on the desktop until Terminal 1 opens, and again when the system stops. Errors show in the message bar.
 
 **On a phone.** A touch screen narrower than 720 px shows one app at a time. Tap the workspace button beside the Waffle logo to switch desktops. Swipe the handle sideways to switch apps, or swipe up to see every app as a card. You can also open the cards from the right end of the taskbar. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
 
@@ -38,28 +42,26 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 - **Scrolling:** a bar shows the gap it will drop into. Move to either side of the screen to scroll the other columns past.
 - **Tiling:** a highlight shows what you are aiming at. Drop near the side of another tile to split that tile, or on its middle to swap the two. Drop at an edge of the desktop to take that half of it.
 
-### Keyboard shortcuts
+### Desktop keyboard shortcuts
 
 Open the command bar with Command+P on Mac or Alt+Shift+K elsewhere. Search for an app, a theme, a layout or a window action. **Settings → Shortcuts** lists the keys for your platform.
 
 On a Mac, Option+Shift also types characters, and which ones depends on the keyboard layout. A key that types an ASCII character this way, such as `]` on a French layout or `{` on an Italian one, types it and runs no shortcut.
 
-| Keys                     | Action                               | Modes              |
-| ------------------------ | ------------------------------------ | ------------------ |
-| Alt+Shift+H, Alt+Shift+L | Previous or next window              | Desktop, Console   |
-| Alt+Shift+Q              | Close the focused window             | Desktop, Console   |
-| Alt+Shift+Enter          | New terminal                         | Desktop            |
-| Alt+Shift+Space          | Next layout                          | Desktop            |
-| Alt+Shift+M              | Maximize or restore                  | Desktop            |
-| Alt+Shift+F              | Full screen                          | Desktop            |
-| Alt+Shift+O              | Show or hide every app               | Desktop on a phone |
-| Alt+Shift+arrows         | Move the focused window that way     | Desktop            |
-| Alt+Shift+-, Alt+Shift+= | Make it narrower or wider            | Desktop            |
-| Alt+Shift+[, Alt+Shift+] | Make it shorter or taller            | Desktop            |
-| Escape                   | Close the menu, app cards or a popup | Desktop, Console   |
-| Escape during a drag     | Put the window back                  | Desktop            |
-
-In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window, in the same order as the cards on a phone.
+| Keys                     | Action                               |
+| ------------------------ | ------------------------------------ |
+| Alt+Shift+H, Alt+Shift+L | Previous or next window              |
+| Alt+Shift+Q              | Close the focused window             |
+| Alt+Shift+Enter          | New terminal                         |
+| Alt+Shift+Space          | Next layout                          |
+| Alt+Shift+M              | Maximize or restore                  |
+| Alt+Shift+F              | Full screen                          |
+| Alt+Shift+O              | Show or hide every app on a phone    |
+| Alt+Shift+arrows         | Move the focused window that way     |
+| Alt+Shift+-, Alt+Shift+= | Make it narrower or wider            |
+| Alt+Shift+[, Alt+Shift+] | Make it shorter or taller            |
+| Escape                   | Close the menu, app cards or a popup |
+| Escape during a drag     | Put the window back                  |
 
 Alt+Shift+arrows move a column in Scrolling, swap two tiles in Tiling and nudge a window in Floating. On a phone they move the app along the cards, or the focused card while the cards are open. Columns have a width to change and no height. A phone app has neither.
 

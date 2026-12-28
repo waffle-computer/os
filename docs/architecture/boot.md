@@ -1,4 +1,4 @@
-# Starting the desktop
+# Starting Waffle OS
 
 ## Prior art
 
@@ -6,11 +6,16 @@
 
 ## Handoff
 
-The production page currently hides POST for 120 ms. Its default target is already Desktop, but the page builds the stock controls and the Solid fixture starts a separate machine. Remove the reveal timers. Paint the inline firmware frame immediately. Load the selected UI while firmware offers the same target list as F2. The first interaction stops automatic startup. An explicit boot menu waits for a choice and starts no system downloads. A normal start has no countdown.
+The [production page](../../src/main.ts) starts automatically. A valid `?shell=desktop` or `?shell=console` takes precedence over the saved choice. The default is Desktop. The inline firmware screen appears immediately. Press F2 or tap **Boot menu** while the shared page loads. Interacting with the selector also stops automatic startup. Opening `?boot=menu` directly waits for a choice without requesting system files.
 
-The page loads the shared host and, for Desktop only, the Solid presentation. Give the presentation its own list of required files for update recovery. Retire firmware input before starting the host. The host lends the presentation its stage, window manager, terminal appearance and scoped commands. Its binding still presents the output once and owns prompts and touch keys. Console and embedders keep their own controls.
+Automatic startup can request [shared files](owners.md#first-files) after first paint. When the shared page arrives, the loader checks that startup still owns the choice and retires the interrupt before requesting target files. A menu choice can start the page and target imports together. The firmware stays visible until handoff.
 
-Only the session opens the disk and starts init. The page shows progress from the current operation and the session's status. A ready kernel admits the first terminal. Its shell reports readiness independently. Following, waits, shutdown and failures keep their native status and recovery controls.
+- [Console](console.md) starts with `startPage(consoleTarget)`.
+- [Desktop](desktop.md) loads the Desktop target and Solid presentation in parallel, then calls `startPage(desktopTarget(desktopPresentation))`. Each import has its own list of required files for update recovery.
+
+[The page](../../src/ui/page.ts) owns the document title, navigation and shell roots. [The host](../../src/ui/page-host.ts) opens the selected stage and imports the session in parallel. It waits for the stage before connecting the session. Only the leading session opens the disk and boots init. Followers display [shared terminals](owners.md#shared-terminals). The first local shell reports [readiness](owners.md#shell-readiness) separately from the kernel.
+
+The [standalone desktop](../preview.md#desktop-without-booting) exercises the presentation with sample clients. It skips this boot path.
 
 ## Threat model and non-goals
 
