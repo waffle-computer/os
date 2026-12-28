@@ -25,9 +25,8 @@ import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
   deliverPowerAction,
-  haltReasonForOutcome,
   INIT_EXECUTABLE,
-  messageForOutcome,
+  observeGuestExit,
   offlineFollowerOutcome,
   POWER_FORCE_BUFFER_MS,
   POWER_SHUTDOWN_TIMEOUT_MS,
@@ -970,9 +969,12 @@ export class Session {
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)
 
-      void boot.result.then(
-        (outcome) => this.onBootResult(runtime, boot, outcome),
-        (error) => this.onBootCrash(runtime, boot, error),
+      observeGuestExit(
+        boot,
+        attempt,
+        () =>
+          this.runtime === runtime && this.booted === boot && !this.ownerTeardown && !this.closing,
+        (reason, detail) => void this.finishGuestExit(reason, detail),
       )
 
       const bootId = this.nextBootId++
@@ -1236,22 +1238,6 @@ export class Session {
     const saved = await this.save()
     if (saved.ok || !attempt.endedByPark) return { flushed: true, saved }
     return SKIPPED_SAVE
-  }
-
-  private onBootResult(runtime: Runtime, boot: BootedSystem, outcome: BootOutcome): void {
-    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
-      return
-    }
-    const reason = haltReasonForOutcome(outcome, this.attempt.requestedPower)
-    const message = messageForOutcome(outcome) ?? this.attempt.powerReason
-    void this.finishGuestExit(reason, message)
-  }
-
-  private onBootCrash(runtime: Runtime, boot: BootedSystem, error: unknown): void {
-    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
-      return
-    }
-    void this.finishGuestExit(HaltReason.InitExited, `Kernel panic: ${describe(error)}`)
   }
 
   private finishGuestExit(haltReason: HaltReason, message?: string): Promise<void> {

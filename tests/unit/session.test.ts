@@ -64,6 +64,25 @@ for (const [name, end] of CLOSES) {
   })
 }
 
+test('a guest crash reports the kernel error, saves the disk and allows a fresh boot', async () => {
+  const harness = fixture()
+  const { session, boots, events } = harness
+  await session.open()
+  const closed = closedState(harness)
+  boots[0]!.rejectOutcome(new Error('guest worker stopped'))
+  await closed
+  expect(session.state).toMatchObject({
+    haltReason: HaltReason.InitExited,
+    message: 'Kernel panic: guest worker stopped',
+    synced: true,
+  })
+  expect(events.slice(-2)).toEqual(['flush', 'dispose'])
+  await session.open()
+  expect(session.state).toMatchObject({ phase: Phase.Ready, bootId: 2 })
+  expect(session.state.message).toBeUndefined()
+  await session.close()
+})
+
 test('checkpoint returns concrete success/error result during live session and clears saveError on retry', async () => {
   const { session, fs } = fixture()
   const origFlush = fs.sync
