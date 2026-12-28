@@ -94,34 +94,89 @@ test('a failed live reset prompt declines the request and offers one retry on th
   expect(report).toHaveBeenCalledTimes(1)
 })
 
-test('a failed recovery paint is replayed on replacement while initial paint failures still throw', async () => {
-  await using page = promptPage()
-  const { session, report, roots } = page
-  const build: PromptBuilder = (slot, lifetime) => ({
-    ...defaultPrompt(slot, lifetime),
-    update(prompt) {
-      if (prompt) throw new Error('Recovery paint failed')
-    },
+const BOOT_FAILURE = 'Workspace unavailable'
+const paintError = new Error('Recovery paint failed')
+
+function failBoot({ session }: ReturnType<typeof promptPage>) {
+  const state = { phase: Phase.Failed, remedy: Remedy.Retry, message: BOOT_FAILURE }
+  Object.assign(session, { state })
+  session.onChange!(state)
+}
+
+const brokenPrompt: PromptBuilder = (slot, lifetime) => ({
+  ...defaultPrompt(slot, lifetime),
+  update(prompt) {
+    if (prompt) throw paintError
+  },
+})
+
+const brokenBanner: PromptPresentation = (ctx, signal) => {
+  mountPrompts(ctx.bar, ctx, brokenPrompt, signal)
+}
+
+const brokenStatus: PromptPresentation = (ctx, signal) => {
+  defaultPrompts(ctx, signal)
+  ctx.status.subscribe(({ text }) => {
+    if (text === BOOT_FAILURE) throw paintError
+  }, signal)
+}
+
+for (const [part, broken] of [
+  ['banner', brokenBanner],
+  ['status', brokenStatus],
+] as const) {
+  test(`a failed ${part} update preserves Retry and still throws on initial delivery`, async () => {
+    await using page = promptPage()
+    const { session, report, roots } = page
+    page.attach(broken)
+    await page.start()
+    failBoot(page)
+    expect(roots.stage.inert).toBe(true)
+    expect(report).not.toHaveBeenCalled()
+    await Promise.resolve()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(paintError)
+    expect(() => page.attach(broken)).toThrow(paintError)
+    expect(roots.stage.inert).toBe(true)
+    await Promise.resolve()
+    expect(report).toHaveBeenCalledTimes(1)
+    page.panic.querySelector('button')!.click()
+    expect(page.status.textContent).toBe(BOOT_FAILURE)
+    expect(page.banner()).toBe(RecoveryBanner.Error)
+    expect(page.button()?.textContent).toBe('Retry')
+    using open = spyOn(session, 'open')
+    page.button()!.click()
+    expect(open).toHaveBeenCalledTimes(1)
   })
-  const broken: PromptPresentation = (ctx, signal) => {
-    mountPrompts(ctx.bar, ctx, build, signal)
-  }
-  page.attach(broken)
+}
+
+test('a retired status listener cannot fail its replacement or outlive the shell attachment', async () => {
+  await using page = promptPage()
+  const child = new AbortController()
+  const longLived = new AbortController()
+  const seen: string[] = []
+  const presentation = page.attach((ctx, signal) => {
+    defaultPrompts(ctx, signal)
+    ctx.status.subscribe((value) => {
+      if (value.text !== BOOT_FAILURE) return
+      child.abort()
+      ctx.status.subscribe(({ text }) => seen.push(text), longLived.signal)
+      throw new Error('Retired status')
+    }, child.signal)
+  })
   await page.start()
-  Object.assign(session, { state: { phase: Phase.Failed, remedy: Remedy.Retry } })
-  session.onChange!(session.state)
-  await Promise.resolve()
-  expect(report).toHaveBeenCalledTimes(1)
-  expect(roots.stage.inert).toBe(true)
-  expect(() => page.attach(broken)).toThrow('Recovery paint failed')
-  expect(roots.stage.inert).toBe(true)
-  await Promise.resolve()
-  expect(report).toHaveBeenCalledTimes(1)
-  page.panic.querySelector('button')!.click()
+  failBoot(page)
+  expect(seen).toEqual([BOOT_FAILURE])
   expect(page.banner()).toBe(RecoveryBanner.Error)
-  using open = spyOn(session, 'open')
+  expect(page.roots.stage.inert).toBe(false)
+  presentation.dispose()
+  page.attach(defaultPrompts)
   page.button()!.click()
-  expect(open).toHaveBeenCalledTimes(1)
+  expect(page.status.textContent).toBe('Booting')
+  expect(seen).toEqual([BOOT_FAILURE])
+  await Promise.resolve()
+  expect(page.report).not.toHaveBeenCalled()
+  longLived.abort()
 })
 
 test('an obsolete prompt that throws after replacing itself cannot retire its successor', async () => {

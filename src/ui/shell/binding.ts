@@ -62,13 +62,19 @@ export class ShellBinding implements StageBinding {
     signal.throwIfAborted()
     parts.prompts(
       {
-        status,
+        status: {
+          get: () => status.get(),
+          subscribe: (listener, lifetime) => {
+            const owner = this.#promptLifetime(lifetime)
+            status.subscribe(this.#promptUpdate(owner, listener), owner)
+          },
+        },
         statusElement: slots.status,
         bar: {
           attach: (build, lifetime) =>
             bar.attach(
               (owner) => this.#promptView(build(owner), owner),
-              lifetime && lifetime !== signal ? AbortSignal.any([signal, lifetime]) : signal,
+              this.#promptLifetime(lifetime),
             ),
         },
         parent: main,
@@ -93,18 +99,27 @@ export class ShellBinding implements StageBinding {
     this.#enabled = true
   }
 
+  #promptLifetime(lifetime?: AbortSignal): AbortSignal {
+    if (!lifetime || lifetime === this.signal) return this.signal
+    return AbortSignal.any([this.signal, lifetime])
+  }
+
+  // Setup errors belong to attach. A live presenter can replace itself during delivery.
+  #promptUpdate<T>(owner: AbortSignal, update: (value: T) => void) {
+    return (value: T) => {
+      const { enabled } = this
+      try {
+        update(value)
+      } catch (error) {
+        if (!enabled) throw error
+        if (!owner.aborted) this.fail(error)
+      }
+    }
+  }
+
   #promptView(view: PromptView, owner: AbortSignal): PromptView {
     return {
-      update: (prompt) => {
-        const { enabled } = this
-        try {
-          view.update(prompt)
-        } catch (error) {
-          if (!enabled) throw error
-          // A presenter can replace just its prompts during delivery.
-          if (!owner.aborted) this.fail(error)
-        }
-      },
+      update: this.#promptUpdate(owner, (prompt) => view.update(prompt)),
       dispose: () => view.dispose(),
     }
   }
