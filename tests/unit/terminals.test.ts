@@ -1,18 +1,24 @@
-import { afterEach, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, expect, mock, test } from 'bun:test'
 import { RuntimeFileError, RuntimeFileFailure } from '@waffle-os/runtime'
 import type { Session, ShellFailure } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { INPUT_QUEUE_FULL, WasiErrno } from '../../src/session/terminal-io'
 import { routeInput, type TerminalPort } from '../../src/terminal/input'
-import type { PreparedTerminal, View } from '../../src/terminal/terminal'
+import { TerminalStyles } from '../../src/terminal/appearance'
+import { TerminalPicture } from '../../src/terminal/picture'
+import type { openTerminal as openRealTerminal } from '../../src/terminal/terminal'
+import type { StageContext } from '../../src/ui/stage'
+import { consoleFailed } from '../../src/ui/terminal-failure'
+import { installPageGlobals } from './fixtures/page-globals'
 import {
   fakePrepared,
+  openControlledFakeTerminal,
   prepareControlledFakeTerminal,
   setFakeTerminalPreparer,
 } from './fixtures/desktop'
 import { bindTyping } from '../../src/terminal/typing'
-import { EarlyInput } from '../../src/ui/early-input'
+import type { EarlyInput } from '../../src/ui/early-input'
 import { DesktopOutputs } from '../../src/ui/shell/outputs'
 import type { ShellWm, TerminalWindowOptions } from '../../src/ui/shell/wm'
 import { createSecondaryDesktop, stubDesktopWindowApis } from './ui/desktop-test-helpers'
@@ -39,8 +45,8 @@ const view = (inputEnabled = () => true) => ({
   geometry: () => ({ columns: 80, rows: 24 }),
 })
 
-// A real view needs a canvas and a font. Only `terminals.ts` opens one.
-const openView = (_mount: HTMLElement, port: TerminalPort & { prepared?: PreparedTerminal }) =>
+// A real view needs a canvas and a font.
+const openView = (_mount: HTMLElement, port: Parameters<typeof openRealTerminal>[1]) =>
   Promise.resolve(view(port.inputEnabled))
 const openTerminal = mock(openView)
 afterEach(() => {
@@ -48,11 +54,19 @@ afterEach(() => {
 })
 await mock.module('../../src/terminal/terminal', () => ({
   openTerminal,
-  // The module stays replaced for the test files after this one.
   prepareTerminal: prepareControlledFakeTerminal,
 }))
+// Bun keeps module replacements across files, including already imported page fixtures.
+afterAll(async () => {
+  await mock.module('../../src/terminal/terminal', () => ({
+    openTerminal: openControlledFakeTerminal,
+    prepareTerminal: prepareControlledFakeTerminal,
+  }))
+})
 afterEach(() => setFakeTerminalPreparer())
-const { consoleFailed, Terminals, openConsole } = await import('../../src/ui/terminals')
+const { Terminals } = await import('../../src/ui/terminals')
+const { openConsole } = await import('../../src/ui/console-terminal')
+const { consoleTarget } = await import('../../src/ui/console')
 
 /** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
 class FakeIo {
@@ -96,8 +110,6 @@ interface BootOptions {
   readonly isShown?: () => boolean
   readonly doc?: FakeDocument
   readonly outputs?: DesktopOutputs
-  /** Console mode's terminal. */
-  readonly primary?: View
 }
 
 /** The terminals of a live boot, and each change of the shell in view they reported. */
@@ -106,7 +118,6 @@ function boot({
   isShown = () => true,
   doc = new FakeDocument(),
   outputs,
-  primary,
 }: BootOptions = {}) {
   const requests: Request[] = []
   const firstClosed = mock(() => Promise.resolve())
@@ -118,7 +129,6 @@ function boot({
     terminalOpenError: undefined as string | undefined,
     state,
     console,
-    writeInput: (bytes: Uint8Array) => console.send(bytes),
     openExtraTerminal: (
       _geometry: unknown,
       callbacks: Parameters<Session['openExtraTerminal']>[1],
@@ -159,7 +169,6 @@ function boot({
   const titles = new Map<string, string>()
   const engine = { focusedId: null as string | null }
   const mounts = new Map<string, HTMLElement>()
-  let consoleInFront = false
   const refusals: string[] = []
   const downloads: string[] = []
   const reports: string[] = []
@@ -194,7 +203,6 @@ function boot({
   const stage = doc.createElement('div')
   doc.body.append(stage)
   const terminals: TerminalsType = new Terminals({
-    console: primary,
     consoleMount: stage as unknown as HTMLElement,
     binding: () => undefined,
     hasPrompt: () => false,
@@ -202,7 +210,6 @@ function boot({
     inputEnabled,
     session: () => session as unknown as Session,
     wm: wm as unknown as ShellWm,
-    consoleInFront: () => consoleInFront,
     controlChanged: () => {},
     shellChanged: (readiness) => changes.push(readiness),
     refused: (message) => refusals.push(message),
@@ -211,10 +218,6 @@ function boot({
   })
   terminals.awaitFirst()
   terminals.newBoot(BOOT_ID)
-  const showConsole = (shown: boolean) => {
-    consoleInFront = shown
-    terminals.checkShell()
-  }
   return {
     doc,
     wm,
@@ -229,7 +232,6 @@ function boot({
     open,
     titles,
     focus,
-    showConsole,
     refusals,
     downloads,
     reports,
@@ -380,15 +382,13 @@ test('a console shell with too little memory or too many programs says what help
 })
 
 test('Terminal 1 takes the typing and the keyboard from the stage', async () => {
-  const { terminals, requests, stage, doc, showConsole } = boot()
-  showConsole(true)
+  const { terminals, requests, stage, doc } = boot()
   terminals.focusStage()
   const field = doc.activeElement!
   expect(stage.contains(field)).toBe(true)
   const enter = new FakeEvent('keydown', { key: 'Enter', code: 'Enter' })
   field.dispatchEvent(enter)
   terminals.keyTarget(null)!.keys.press('Tab')
-  showConsole(false)
   const opened = terminals.openFirst()
   // The window is on the page, so the next key already belongs to it.
   const next = doc.activeElement!
@@ -465,6 +465,10 @@ test('only the next window takes the terminal made ahead, with its mount', async
   await settled()
   const taken = openTerminal.mock.calls.map(([, port]) => port.prepared?.mount)
   expect(taken).toEqual([mount, undefined])
+  for (const [, port] of openTerminal.mock.calls) {
+    expect(port.rendererMode).toBeUndefined()
+    expect(port.picture).toBe(TerminalPicture)
+  }
   expect(wm.views.mountOf('terminal-1')).toBe(mount)
   expect(mount!.className).toBe('wos-terminal-mount')
   expect(mount!.inert).toBe(false)
@@ -612,30 +616,6 @@ test('the shell in view is the focused terminal, and closing it shows the next o
   expect(terminals.shell).toBe(Ready)
 })
 
-test('in Console mode the console is the shell in view until a window is, or its shell exits', async () => {
-  const primary = view() as unknown as View
-  const { terminals, requests, console, changes, focus, showConsole } = boot({ primary })
-  await type(terminals.first, 'ls')
-  terminals.useConsole()
-  expect(terminals.first).toBeUndefined()
-  await settled()
-  expect(console.sent).toEqual(['ls'])
-  expect(changes).toEqual([])
-  await console.settle(Ready)
-  expect(changes).toEqual([Ready])
-  void terminals.open()
-  expect(changes).toEqual([Ready, Starting])
-  await settled()
-  await requests[0]!.open()
-  focus(null)
-  expect(changes).toEqual([Ready, Starting, Ready])
-  focus('terminal-1')
-  showConsole(true)
-  expect(changes).toEqual([Ready, Starting, Ready, Starting, Ready])
-  terminals.consoleExited()
-  expect(changes).toEqual([Ready, Starting, Ready, Starting, Ready, Ended])
-})
-
 test('a lost init channel explains a pending request and each new one while Ready', async () => {
   const { terminals, requests, session, refusals, open } = boot()
   const waiting = terminals.open()
@@ -752,9 +732,13 @@ test('console padding belongs to a single open, including failed setup and dispo
   let enabled = false
   const options = {
     inputEnabled: () => enabled,
-    session: () => undefined,
-    early: () => undefined,
-    mirror: () => undefined,
+    signal: new AbortController().signal,
+    styles: new TerminalStyles(),
+    attached: () => false,
+    canReply: () => false,
+    writeInput: async () => {},
+    writeReply: async () => {},
+    resize: () => {},
     controlChanged: () => {},
     report: mock((_message: string) => {}),
   }
@@ -764,6 +748,8 @@ test('console padding belongs to a single open, including failed setup and dispo
   expect(mount.listenerCount('mousedown')).toBe(0)
   const console = await start()
   const port = openTerminal.mock.calls.at(-1)![1]
+  expect(port.rendererMode).toBe('canvas2d-fill-text')
+  expect(port.picture).toBeUndefined()
   port.report(new Error('Console input failed'))
   expect(options.report).toHaveBeenCalledWith('Console input failed')
   expect(console.write).not.toHaveBeenCalled()
@@ -920,7 +906,7 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
   openTerminal.mockImplementation(async (mount, callbacks) => {
     const screen = display(mount, callbacks)
     screens.push(screen)
-    if (screens.length > 1) await creating
+    if (!console || screens.length > 1) await creating
     return screen.terminal
   })
   const { engine, doc, views, abort } = createViews()
@@ -928,8 +914,6 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     engine,
     views,
     outputs: new DesktopOutputs(doc.body as unknown as HTMLElement, abort.signal),
-    setConsoleAvailable: (available: boolean) =>
-      engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available }]),
     addTerminal: ({ id, title, focus, mount, output }: TerminalWindowOptions) => {
       views.registerMount(id, mount)
       engine.run([addTerminal(id, { title, focus, output })])
@@ -940,40 +924,49 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     },
   }
   const mount = doc.createElement('div') as unknown as HTMLElement
-  const first = new EarlyInput()
-  let binding = new AbortController()
+  const attach = () => Object.assign(new AbortController(), { keys: { render() {} } })
+  let binding = attach()
   const prompt = { visible: false }
-  let selected = console
-  const primary = await openConsole(mount, {
+  const terminals = console
+    ? undefined
+    : new Terminals({
+        document: mount.ownerDocument,
+        binding: () => binding.signal,
+        hasPrompt: () => prompt.visible,
+        session: () => session,
+        wm: wm as unknown as ShellWm,
+        consoleMount: mount,
+        controlChanged: () => {},
+        shellChanged: () => {},
+        refused: () => {},
+        downloadFailed: () => {},
+        report: () => {},
+      })
+  const context = {
+    roots: { terminal: mount, console: doc.body },
+    styles: new TerminalStyles(),
     session: () => session,
-    mirror: () => terminals.mirrorConsole,
-    early: () => {
-      const early = terminals.first
-      return early && ((bytes) => early.write(bytes))
-    },
-    controlChanged: () => {},
-    report: () => {},
-  })
-  const terminals: TerminalsType = new Terminals({
-    console: primary,
-    document: mount.ownerDocument,
-    binding: () => binding.signal,
-    hasPrompt: () => prompt.visible,
-    session: () => session,
-    first,
-    wm: wm as unknown as ShellWm,
-    consoleMount: mount,
-    consoleInFront: () => selected,
-    controlChanged: () => {},
+    signal: abort.signal,
+    binding: () => binding,
+    enabled: () => !binding.signal.aborted,
+    restoreFocus: () => {},
+    bar: prompt,
     shellChanged: () => {},
-    refused: () => {},
-    downloadFailed: () => {},
+    controlChanged: () => {},
     report: () => {},
-  })
-  await first.write(encode('discard'))
-  session.output = primary.write
+  } as unknown as StageContext
+  const stage = console ? consoleTarget.create(context) : undefined
+  if (stage) {
+    installPageGlobals({ document: { querySelectorAll: () => [] } })
+    await stage.open(abort.signal)
+    session.output = (bytes) => stage.write(bytes)
+  }
+  terminals?.awaitFirst()
+  await terminals?.first?.write(encode('discard'))
   session.onChange = () => {
-    if (session.state.phase === Phase.Following) terminals.follow(session.mirrors)
+    if (session.state.phase !== Phase.Following) return
+    stage?.follow(session.mirrors)
+    terminals?.follow(session.mirrors)
   }
   const grant = remote.terminal('old')
   remote.publish(console ? { console: 'old', extras: [] } : { console: null, extras: ['old'] })
@@ -991,47 +984,59 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     engine,
     doc,
     prompt,
-    selectConsole(value: boolean) {
-      selected = value
-      terminals.checkShell()
+    shell: () => stage?.shell ?? terminals!.shell,
+    keyTarget: () => (stage ? stage.keyTarget() : terminals!.keyTarget(engine.focusedId)),
+    restoreFocus() {
+      stage?.restoreFocus()
+      terminals?.restoreMirrorFocus()
     },
+    leave() {
+      stage?.stopped()
+      terminals?.leaveFollowing()
+      if (session.state.phase === Phase.Booting) stage?.awaitFirst()
+    },
+    stage,
     detach() {
       binding.abort()
-      terminals.setInputEnabled(false)
+      stage?.setInputEnabled(false)
+      terminals?.setInputEnabled(false)
     },
     attach() {
-      binding = new AbortController()
-      terminals.setInputEnabled(true)
-      terminals.restoreMirrorFocus()
+      binding = attach()
+      stage?.setInputEnabled(true)
+      terminals?.setInputEnabled(true)
+      this.restoreFocus()
     },
   }
 }
 
 for (const primary of [true, false]) {
   test(`a ${primary ? 'console' : 'window'} mirror gates edits before encoding and drops stale input`, async () => {
-    const { session, terminals, screens, grant, remote, engine, doc } = await mirrorHost(primary)
+    const h = await mirrorHost(primary)
+    const { session, terminals, screens, grant, remote, engine, doc } = h
     const screen = screens.at(-1)!
     const edit = (type: string) => screen.field.dispatchEvent(new FakeEvent(type))
-    expect(terminals.first).toBeUndefined()
+    if (terminals) expect(terminals.first).toBeUndefined()
     grant.push()
     await screen.shown.promise
-    expect(terminals.shell).toBe(Starting)
+    expect(h.shell()).toBe(Starting)
     expect(screen.mount.inert).toBe(true)
     expect(doc.activeElement).not.toBe(screen.field)
-    expect(terminals.keyTarget(engine.focusedId)).toBeUndefined()
-    if (!primary) expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(false)
+    expect(h.keyTarget()).toBeUndefined()
+    if (terminals)
+      expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(false)
     for (const type of ['keydown', 'paste', 'compositionstart', 'compositionend'])
       expect(edit(type)).toBe(false)
     const user = { bytes: encode('\x03'), origin: 'input' } as const
     screen.route(user)
     screen.release.resolve()
     await settled()
-    expect(terminals.shell).toBe(Ready)
+    expect(h.shell()).toBe(Ready)
     expect(screen.mount.inert).toBe(false)
     expect(doc.activeElement).toBe(screen.field)
-    const original = terminals.keyTarget(engine.focusedId)
+    const original = h.keyTarget()
     expect(original).toBeDefined()
-    if (!primary) expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(true)
+    if (terminals) expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(true)
     screen.route(user)
     screen.route({ bytes: reply, origin: 'reply' })
     edit('compositionstart')
@@ -1052,12 +1057,12 @@ for (const primary of [true, false]) {
     fresh.release.resolve()
     next.push()
     await settled()
-    expect(terminals.shell).toBe(Ready)
-    expect(terminals.keyTarget(engine.focusedId)).not.toBe(original)
-    terminals.restoreMirrorFocus()
+    expect(h.shell()).toBe(Ready)
+    expect(h.keyTarget()).not.toBe(original)
+    h.restoreFocus()
     expect(doc.activeElement).toBe(prompt)
     prompt.blur()
-    terminals.restoreMirrorFocus()
+    h.restoreFocus()
     expect(doc.activeElement).toBe(fresh.field)
     const commit = new FakeEvent('input', { isComposing: true })
     expect(fresh.field.dispatchEvent(commit)).toBe(false)
@@ -1073,8 +1078,8 @@ for (const primary of [true, false]) {
     fresh.route(user)
     await settled()
     expect(next.writes).toEqual([user.bytes])
-    terminals.leaveFollowing()
-    expect(screens[0]!.mount.inert).toBe(false)
+    h.leave()
+    if (primary) expect(screens[0]!.mount.inert).toBe(false)
     await session.close()
   })
 }
@@ -1082,7 +1087,7 @@ for (const primary of [true, false]) {
 test.each(['idle', 'ime', 'held', 'ending', 'retained', 'refocused'])(
   'promoted console retires %s input with its old grant',
   async (state) => {
-    const { session, terminals, screens, grant, presence, doc } = await mirrorHost(true)
+    const { session, leave, screens, grant, presence, doc } = await mirrorHost(true)
     const { field, shown, release } = screens[0]!
     try {
       grant.push()
@@ -1105,7 +1110,7 @@ test.each(['idle', 'ime', 'held', 'ending', 'retained', 'refocused'])(
       const opening = changed(session, () => session.state.phase === Phase.Booting)
       presence.rejoin()
       await opening
-      terminals.leaveFollowing()
+      leave()
       expect(doc.activeElement).toBe(state === 'idle' || state === 'refocused' ? field : null)
       expect(field.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
       if (state === 'held') expect(field.dispatchEvent(new FakeEvent('paste'))).toBe(false)
@@ -1210,8 +1215,8 @@ type MissedFocus = Awaited<ReturnType<typeof missedFocus>>
 
 const interrupts: [string, (h: MissedFocus) => void][] = [
   ['a binding abort', (h) => h.detach()],
-  ['leaving the follower', (h) => h.terminals.leaveFollowing()],
-  ['terminal teardown', (h) => h.terminals.disposeWindows()],
+  ['leaving the follower', (h) => h.leave()],
+  ['terminal teardown', (h) => h.stage!.dispose()],
   [
     'a lost window focus',
     (h) => h.screen.field.ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur')),
@@ -1256,7 +1261,7 @@ test.each(interrupts)('%s cancels pending replay focus', async (_, interrupt) =>
   }
 })
 
-const invalidations: [string, (h: MissedFocus) => void][] = [
+const invalidations: [string, (h: MissedFocus) => void, boolean?][] = [
   [
     'a pending prompt',
     (h) => {
@@ -1280,7 +1285,7 @@ const invalidations: [string, (h: MissedFocus) => void][] = [
   ['a disconnected mount', (h) => h.screen.mount.remove()],
   ['a hidden document', (h) => Object.assign(h.doc, { visibilityState: 'hidden' })],
   ['an inactive document', (h) => Object.assign(h.doc, { focused: false })],
-  ['a different selection', (h) => h.selectConsole(false)],
+  ['a withdrawn grant', (h) => h.remote.grant()],
   [
     'a layer opened and closed',
     (h) => {
@@ -1300,20 +1305,23 @@ const invalidations: [string, (h: MissedFocus) => void][] = [
       ])
       expect(h.engine.layers).toBeEmpty()
     },
+    false,
   ],
 ]
 
-test.each(invalidations)('%s prevents focus at the next paint', async (_, invalidate) => {
-  const h = await missedFocus()
-  try {
-    invalidate(h)
-    h.present()
-    expect(h.attempts()).toBe(1)
-    expect(h.frames.size).toBe(0)
-  } finally {
-    await h.session.close()
-  }
-})
+for (const [name, invalidate, console] of invalidations) {
+  test(`${name} prevents focus at the next paint`, async () => {
+    const h = await missedFocus({ console })
+    try {
+      invalidate(h)
+      h.present()
+      expect(h.attempts()).toBe(1)
+      expect(h.frames.size).toBe(0)
+    } finally {
+      await h.session.close()
+    }
+  })
+}
 
 test('a removed offer cannot consume a late display or the same ID on its successor', async () => {
   const creating = Promise.withResolvers<void>()
@@ -1333,7 +1341,7 @@ test('a removed offer cannot consume a late display or the same ID on its succes
   expect(grant.output.locked).toBe(false)
   expect(next.output.locked).toBe(true)
   expect(doc.activeElement).toBe(outside)
-  terminals.leaveFollowing()
+  terminals!.leaveFollowing()
   await session.close()
   outside.blur()
 })
@@ -1386,7 +1394,7 @@ test.each([true, false])(
     h.detach()
     screen.release.resolve()
     await settled()
-    expect(h.terminals.shell).toBe(Ready)
+    expect(h.shell()).toBe(Ready)
     expect(screen.mount.inert).toBe(false)
     expect(screen.terminal.focus).not.toHaveBeenCalled()
     h.attach()

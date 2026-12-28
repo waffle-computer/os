@@ -1,18 +1,23 @@
-import { Terminal } from 'ghostty-webgpu'
+import { Terminal, type GhosttyWebGpuTerminalOptions } from 'ghostty-webgpu'
 import bridgeFile from 'ghostty-webgpu/bridge.wasm?url'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
 import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles, type FetchFile } from './asset'
 import { TerminalStyles, type ResolvedTerminalAppearance } from './appearance'
 import { connectInput, type TerminalPort } from './input'
-import { TerminalPicture } from './picture'
+import type { TerminalPicture } from './picture'
 
 const BULK = 4096
 const DENY = 'denied'
 const READY = 'ready'
 
+type RendererMode = GhosttyWebGpuTerminalOptions['rendererMode']
+
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
+  readonly rendererMode?: RendererMode
+  /** Windowed clients can release the drawing surface and restore it on demand. */
+  readonly picture?: typeof TerminalPicture
   /** A terminal that is already in the container. Without it, a new one is made. */
   readonly prepared?: PreparedTerminal
   /** Ends the downloads for a new terminal. */
@@ -34,7 +39,8 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     callbacks.resize(cols, rows)
   })
   const input = connectInput(terminal, callbacks)
-  const picture = new TerminalPicture(terminal, () => mount, callbacks.report)
+  const picture =
+    callbacks.picture && new callbacks.picture(terminal, () => mount, callbacks.report)
   return {
     ...input,
     get mount() {
@@ -48,8 +54,8 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
       if ((await terminal.prepareSurface()) !== READY)
         throw new Error('Terminal surface unavailable')
     },
-    release: () => picture.release(),
-    show: () => picture.show(),
+    release: () => picture?.release(),
+    show: () => picture?.show(),
     geometry: () => terminal.geometry(),
     clear: () => {
       input.keys.reset()
@@ -58,12 +64,12 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     async write(bytes: Uint8Array) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)
-      picture.refreshText()
+      picture?.refreshText()
     },
     visibleLines: () => terminal.visibleLines(),
     dispose() {
       unbind()
-      picture.dispose()
+      picture?.dispose()
       input.dispose()
       size.dispose()
       terminal.clear()
@@ -105,18 +111,23 @@ export async function prepareTerminal(
   styles: TerminalStyles,
   signal?: AbortSignal,
   request?: FetchFile,
+  rendererMode?: RendererMode,
 ): Promise<PreparedTerminal> {
+  signal?.throwIfAborted()
   const appearance = styles.snapshot()
   const { font, theme } = appearance
   // Not awaited first, so that the renderer downloads while the emulator does.
   const terminal = await Terminal.create({
+    rendererMode,
     appearance: { font, theme, backgroundOpacity: 0 },
     clipboardWrite: () => DENY,
     runtime: { kind: 'borrowed', runtime: sharedEmulator(signal, request) },
   })
   try {
+    signal?.throwIfAborted()
     terminal.setAccessibleLabel('Waffle OS terminal')
     await terminal.open(mount)
+    signal?.throwIfAborted()
   } catch (error) {
     terminal.dispose()
     throw error
@@ -139,7 +150,14 @@ export async function openTerminal(container: HTMLElement, callbacks: Callbacks)
   const { prepared } = callbacks
   if (prepared) await resized(container)
   const { terminal, appearance } =
-    prepared ?? (await prepareTerminal(container, styles, callbacks.signal, callbacks.request))
+    prepared ??
+    (await prepareTerminal(
+      container,
+      styles,
+      callbacks.signal,
+      callbacks.request,
+      callbacks.rendererMode,
+    ))
   let unbind: (() => void) | undefined
   try {
     unbind = styles.bind(terminal, appearance)
