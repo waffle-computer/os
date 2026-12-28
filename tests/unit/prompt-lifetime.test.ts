@@ -1,16 +1,14 @@
 import { expect, test } from 'bun:test'
 import { VfsError, VfsErrorCode } from '@waffle-os/runtime'
+import { Phase, Remedy, type State } from '../../src/session/state'
 import { failure } from '../../src/session/storage'
-import {
-  bindLiveConfirmations,
-  ConfirmBar,
-  Phase,
-  Recovery,
-  Remedy,
-  StatusLine,
-  type Prompt,
-  type State,
-} from '../../src/ui'
+import { createHostedKeys } from '../../src/shortcuts'
+import { BannerCommand, ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
+import { mountPrompts } from '../../src/ui/prompt-view'
+import { bindLiveConfirmations, Recovery } from '../../src/ui/recovery'
+import { defaultPrompt } from '../../src/ui/shared-defaults'
+import { StatusLine } from '../../src/ui/status'
+import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
 
 function presenter() {
   const layers = new Set<string>()
@@ -142,3 +140,132 @@ for (const initial of failures) {
     expect(effects).toEqual(accepted)
   })
 }
+
+function promptHost(pageKeys: boolean) {
+  const doc = new FakeDocument()
+  const main = doc.createElement('main')
+  const guest = doc.createElement('textarea')
+  const outside = doc.createElement('input')
+  doc.body.append(main, outside)
+  main.append(guest)
+  const { bar } = presenter()
+  const parent = main as unknown as HTMLElement
+  const attach = (signal: AbortSignal) => {
+    const keys = createHostedKeys(doc as unknown as Document, signal, {
+      roots: [parent],
+      pageKeys,
+      dismiss: () => bar.dismissActiveLayer(),
+    })
+    mountPrompts(bar, { keys, parent, pageKeys }, defaultPrompt, signal)
+    return keys
+  }
+  const owner = new AbortController()
+  const keys = attach(owner.signal)
+  return { doc, main, guest, outside, bar, owner, attach, keys }
+}
+
+function press(target: FakeElement, key: string, code = key) {
+  const down = new FakeEvent('keydown', { key, code })
+  const up = new FakeEvent('keyup', { key, code })
+  target.dispatchEvent(down)
+  target.dispatchEvent(up)
+  return [down.defaultPrevented, up.defaultPrevented]
+}
+
+test('a single host owns Escape for a live question, including its release', async () => {
+  const { doc, guest, outside, bar, owner, attach } = promptHost(false)
+  const next = new AbortController()
+  expect(() => attach(next.signal)).toThrow('already attached')
+  expect(doc.body.listenerCount('keydown')).toBe(1)
+  expect(doc.body.listenerCount('keyup')).toBe(1)
+  guest.focus()
+  const answer = bar.request({ id: 'clean', title: 'Clean?', confirmLabel: 'Clean' })
+  expect(press(guest, 'Enter')).toEqual([false, false])
+  expect(press(outside, 'Escape')).toEqual([false, false])
+  expect(press(doc.body, 'Escape')).toEqual([false, false])
+  const escape = { key: 'Escape', code: 'Escape' }
+  expect(guest.dispatchEvent(new FakeEvent('keydown', { ...escape, isComposing: true }))).toBe(true)
+  expect(guest.dispatchEvent(new FakeEvent('keydown', { ...escape, keyCode: 229 }))).toBe(true)
+  expect(bar.visible).toBe(true)
+  expect(press(guest, 'Escape')).toEqual([true, true])
+  expect(await answer).toBe(false)
+  expect(press(guest, 'Escape')).toEqual([false, false])
+  owner.abort()
+  expect(doc.body.listenerCount('keydown')).toBe(0)
+  expect(doc.body.listenerCount('keyup')).toBe(0)
+  attach(next.signal)
+  const pending = bar.request({ id: 'reset', title: 'Delete?', confirmLabel: 'Delete' })
+  next.abort()
+  expect(await pending).toBe(false)
+})
+
+test('recovery keys leave guest typing, outside focus and native button activation alone', () => {
+  const { doc, main, guest, outside, bar, owner } = promptHost(true)
+  const actions: string[] = []
+  bar.showBanner({
+    id: 'recovery',
+    title: 'Retry?',
+    takeFocus: true,
+    actions: [
+      {
+        id: 'retry',
+        label: 'Retry',
+        commands: [BannerCommand.Retry, BannerCommand.Accept],
+        onClick: () => actions.push('retry'),
+      },
+    ],
+  })
+  const prompt = doc.activeElement!
+  const button = main.querySelector('button')!
+  expect(press(prompt, 'Enter')).toEqual([true, true])
+  expect(press(button, 'Enter')).toEqual([false, false])
+  expect(press(button, 'r', 'KeyR')).toEqual([true, true])
+  expect(press(guest, 'Enter')).toEqual([false, false])
+  expect(press(outside, 'r', 'KeyR')).toEqual([false, false])
+  expect(press(doc.body, 'Enter')).toEqual([true, true])
+  bar.dismissBanner('recovery')
+  expect(press(doc.body, 'Enter')).toEqual([false, false])
+  expect(actions).toEqual(['retry', 'retry', 'retry'])
+  owner.abort()
+})
+
+test('holding Escape through the next question does not dismiss it', async () => {
+  const { guest, bar, owner } = promptHost(true)
+  const ask = () => bar.request({ id: 'reset', title: 'Delete?', confirmLabel: 'Delete' })
+  const escape = { key: 'Escape', code: 'Escape' }
+  const first = ask()
+  expect(guest.dispatchEvent(new FakeEvent('keydown', escape))).toBe(false)
+  expect(await first).toBe(false)
+  const second = ask()
+  expect(guest.dispatchEvent(new FakeEvent('keydown', { ...escape, repeat: true }))).toBe(false)
+  expect(guest.dispatchEvent(new FakeEvent('keyup', escape))).toBe(false)
+  expect(bar.visible).toBe(true)
+  owner.abort()
+  expect(await second).toBe(false)
+})
+
+test('a host has only its own scoped bindings and retires them on detach', () => {
+  const { keys, owner, guest, outside, main } = promptHost(false)
+  const parent = main as unknown as HTMLElement
+  const binding = { keys: 'Alt+Shift+[KeyL]', command: 'next' }
+  const runs: string[] = []
+  const scope = keys.scope(parent, {
+    bindings: [binding],
+    commands: {
+      next: () => {
+        runs.push('next')
+      },
+    },
+  })
+  const next = () =>
+    new FakeEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true })
+  expect(keys.label('wm.new-terminal')).toBeNull()
+  expect(keys.label(binding.command)).not.toBeNull()
+  expect(guest.dispatchEvent(next())).toBe(false)
+  expect(outside.dispatchEvent(next())).toBe(true)
+  owner.abort()
+  expect(guest.dispatchEvent(next())).toBe(true)
+  expect(keys.label(binding.command)).toBeNull()
+  expect(() => scope.attach(parent)).toThrow()
+  expect(runs).toEqual(['next'])
+})

@@ -1,6 +1,6 @@
 import type { KeymapEntry } from '@shaulavo/hotkeys'
 import type { StatusLine } from './status'
-import type { HostedKeys } from '../wm'
+import type { HostedKeys } from '../shortcuts'
 import {
   BannerCommand,
   type BannerCommandValue,
