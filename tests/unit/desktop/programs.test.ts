@@ -23,24 +23,29 @@ function withClipboard() {
   return { h, writeText }
 }
 
+function initialPrograms(h: ReturnType<typeof desktop>) {
+  const programs = h.views[0]!.services.programs!
+  const tools = programs()
+  expect(tools).toHaveLength(1)
+  const dash = tools[0]!
+  expect(dash).toMatchObject({ name: 'dash', aliases: ['/bin/sh'], path: '/usr/bin/dash' })
+  return { programs, dash }
+}
+
 test('the leader can look up an installed path without clipboard access until the view retires', async () => {
   const h = withInventory()
   try {
     using inventory = spyOn(h.app.session, 'listPrograms')
     await h.start()
-    const { programs } = h.views[0]!.services
     expect(inventory).not.toHaveBeenCalled()
-    const tools = programs!()
-    expect(tools).toHaveLength(1)
-    const dash = tools[0]!
-    expect(dash).toMatchObject({ name: 'dash', aliases: ['/bin/sh'], path: '/usr/bin/dash' })
+    const { programs, dash } = initialPrograms(h)
     expect(dash.copyPath).toBeUndefined()
     expect(dash.showPath()).toBe(dash.path)
     const entry = h.app.session.listPrograms().find((tool) => tool.name === dash.name)!
     inventory.mockReturnValueOnce([{ ...entry, path: '/other/dash' }])
     expect(dash.showPath()).toBeUndefined()
     h.lock()
-    expect(programs!()).toEqual([])
+    expect(programs()).toEqual([])
     expect(dash.showPath()).toBeUndefined()
     h.lock(false)
     expect(dash.showPath()).toBe(dash.path)
@@ -68,7 +73,7 @@ test('a new boot invalidates saved actions even if the same program is installed
     await h.start()
     const { session } = h.app
     const { bootId } = session.state
-    const dash = h.views[0]!.services.programs!()[0]!
+    const { dash } = initialPrograms(h)
     await session.close()
     using compositor = spyOn(session, 'openWayland').mockRejectedValue(
       new Error('No browser Worker'),
@@ -92,16 +97,13 @@ test('only the live leader can copy an installed executable from the guest inven
   try {
     using inventory = spyOn(h.app.session, 'listPrograms')
     await h.start()
-    const { programs } = h.views[0]!.services
     expect(inventory).not.toHaveBeenCalled()
-    const tools = programs!()
-    expect(tools).toHaveLength(1)
-    expect(tools[0]).toMatchObject({ name: 'dash', aliases: ['/bin/sh'], path: '/usr/bin/dash' })
+    const { programs, dash } = initialPrograms(h)
     await expect(h.app.session.installProgram('cat')).rejects.toThrow()
     await h.app.session.installProgram('grep')
-    expect(programs!().map((entry) => entry.name)).toEqual(['dash', 'grep'])
+    expect(programs().map((entry) => entry.name)).toEqual(['dash', 'grep'])
     expect(writeText).not.toHaveBeenCalled()
-    const copyPath = tools[0]!.copyPath!
+    const copyPath = dash.copyPath!
     inventory.mockReturnValueOnce([])
     expect(await copyPath()).toBe(false)
     expect(writeText).not.toHaveBeenCalled()
@@ -121,7 +123,7 @@ test('only the live leader can copy an installed executable from the guest inven
     pending.resolve()
     expect(await copying).toBe(false)
     expect(h.views[1]!.services.programs).toBeUndefined()
-    expect(programs!()).toEqual([])
+    expect(programs()).toEqual([])
     expect(await copyPath()).toBe(false)
     expect(writeText).toHaveBeenCalledTimes(3)
   } finally {
