@@ -557,9 +557,7 @@ test('default boot shows real terminal startup and runs a command in the first D
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
     await waitForAsset(page, wasm)
-    const progress = page.locator('.desktop-boot .boot-message')
-    await expect(progress).toBeVisible()
-    await expect(progress).toHaveText('Opening terminal…')
+    await expect(page.locator('.desktop-boot .boot-track > .boot-indicator')).toBeVisible()
     await expect(page.getByRole('status')).toHaveText('Opening terminal…')
     await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
@@ -567,6 +565,7 @@ test('default boot shows real terminal startup and runs a command in the first D
     await expect(page.locator('#terminal textarea')).toBeFocused()
     await page.keyboard.type('echo early')
     await page.keyboard.press('Enter')
+    expect(wallpapers.size).toBe(0)
   } finally {
     wasm.release()
   }
@@ -586,6 +585,7 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   page,
 }) => {
   test.setTimeout(HANG_CAP)
+  const wallpapers = watchWallpapers(page)
   await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }))
   await navigate(page, '/')
   const failure = confirmBar(page, RecoveryBanner.Error)
@@ -606,6 +606,7 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   await expect(page.locator('.desktop-boot')).toHaveCount(0)
   await expect(failure).toContainText(state.message!)
   expect((await sessionState(page)).phase).toBe(Phase.Failed)
+  expect(wallpapers.size).toBe(0)
 })
 
 async function triggerPanic(page: Page): Promise<void> {
