@@ -5,7 +5,7 @@ import {
   macEdit,
   type TypedInput,
 } from '../terminal/key-input'
-import { stroke, type TerminalInputEvent } from '../terminal/keys'
+import { isComposing, stroke, type TerminalInputEvent } from '../terminal/keys'
 import type { View } from '../terminal/terminal'
 import { bindTyping, FieldEvent } from '../terminal/typing'
 import type { KeyTarget } from './accessory'
@@ -16,6 +16,7 @@ const InputKind = { Key: 'key', Text: 'text', Paste: 'paste', Composition: 'comp
 const PLAIN_TEXT = 'text/plain'
 const NEWLINE = '\n'
 const ENTER = 'Enter'
+const INSERT_TEXT = 'insertText'
 const LINE_BREAKS: ReadonlySet<string> = new Set(['insertLineBreak', 'insertParagraph'])
 const PASTES: ReadonlySet<string> = new Set(['insertFromPaste', 'insertFromDrop'])
 /** A soft keyboard's deletions. On an empty field they change nothing, so no `input` follows. */
@@ -58,41 +59,87 @@ function holdEdit(event: Event): void {
   event.stopImmediatePropagation()
 }
 
-/** Ghostty never saw this composition start. Keep its final edit until the IME decides. */
-function finishBorrowedComposition(field: HTMLTextAreaElement, view: FieldSuccessor) {
-  const pending = new AbortController()
-  const options = { signal: pending.signal, capture: true }
-  let settled: ReturnType<typeof setTimeout> | undefined
-  const release = () => {
-    clearTimeout(settled)
-    pending.abort()
+/** Own one borrowed edit across a parser reset, even when its final input follows its end. */
+function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) {
+  const listeners = new AbortController()
+  const options = { signal: listeners.signal, capture: true }
+  let view: FieldSuccessor | undefined
+  let active = false
+  let ended: { text: string; timer: ReturnType<typeof setTimeout> } | undefined
+
+  function settle() {
+    active = false
+    clearTimeout(ended?.timer)
+    ended = undefined
+    if (view) listeners.abort()
   }
-  field.addEventListener(FieldEvent.Blur, release, options)
-  field.addEventListener(FieldEvent.CompositionStart, release, options)
-  field.addEventListener(
-    FieldEvent.Input,
-    (event) => {
-      const input = event as InputEvent
-      // A reset can end composition without an end event. Let the next ordinary edit through.
-      if (!input.isComposing && !input.inputType?.includes('Composition')) return release()
-      holdEdit(event)
-      if (settled !== undefined) field.value = ''
+
+  function start() {
+    settle()
+    if (!view) active = true
+  }
+
+  function end(event: CompositionEvent) {
+    if (!active) return
+    holdEdit(event)
+    active = false
+    // The textarea can still contain the draft. An empty result means cancellation.
+    const text = event.data
+    field.value = ''
+    ended = { text, timer: setTimeout(settle) }
+    if (text) (view ?? early).type({ type: InputKind.Composition, text })
+  }
+
+  function input(event: InputEvent) {
+    const composition = event.isComposing || event.inputType?.includes('Composition')
+    if (active) {
+      // Reset can end the native composition silently. Ghostty takes the ordinary edit.
+      if (view && !composition) return settle()
+      return holdEdit(event)
+    }
+    if (!ended) return
+    // Only the first matching follow-up in this edit can repeat the commit.
+    const duplicate = (composition || event.inputType === INSERT_TEXT) && field.value === ended.text
+    settle()
+    if (!duplicate) return
+    holdEdit(event)
+    field.value = ''
+  }
+
+  function newEdit() {
+    if (ended || view) settle()
+  }
+
+  function key(event: KeyboardEvent) {
+    if (!isComposing(event)) newEdit()
+  }
+
+  function beforeInput(event: InputEvent) {
+    if (!event.isComposing && event.inputType === INSERT_TEXT) newEdit()
+  }
+
+  field.addEventListener(FieldEvent.Blur, settle, options)
+  field.addEventListener(FieldEvent.CompositionStart, start, options)
+  field.addEventListener(FieldEvent.CompositionEnd, end, options)
+  field.addEventListener(FieldEvent.BeforeInput, beforeInput, options)
+  field.addEventListener(FieldEvent.Input, (event) => input(event as InputEvent), options)
+  field.addEventListener(FieldEvent.KeyDown, key, options)
+  field.addEventListener(FieldEvent.Paste, newEdit, options)
+
+  return {
+    get active() {
+      return active
     },
-    options,
-  )
-  field.addEventListener(
-    FieldEvent.CompositionEnd,
-    (event) => {
-      holdEdit(event)
-      if (settled !== undefined) return
-      // The same commit can produce a trailing composition input in this task.
-      settled = setTimeout(release)
-      field.value = ''
-      if (event.data) view.type({ type: InputKind.Composition, text: event.data })
+    settle,
+    dispose() {
+      settle()
+      listeners.abort()
     },
-    options,
-  )
-  return release
+    handTo(successor: FieldSuccessor) {
+      view = successor
+      if (!active && !ended) listeners.abort()
+    },
+  }
 }
 
 /**
@@ -108,7 +155,7 @@ export class EarlyField {
   readonly #enabled: () => boolean
   readonly #typing: ReturnType<typeof bindTyping | typeof borrowField>
   readonly #borrowedKeys?: View['keys']
-  #releaseComposition?: () => void
+  readonly #composition?: ReturnType<typeof borrowedComposition>
   #removed = false
   #composing = false
 
@@ -138,6 +185,7 @@ export class EarlyField {
     this.#typing = borrowed
       ? borrowField()
       : bindTyping(field, () => this.#enabled() && (acceptsEdit?.() ?? true))
+    if (borrowed) this.#composition = borrowedComposition(field, this)
     const options = { signal: this.#typing.signal, capture: borrowed }
     field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event), options)
     field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event), options)
@@ -146,8 +194,10 @@ export class EarlyField {
       (event) => this.#inserted(event as InputEvent),
       options,
     )
-    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true), options)
-    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false), options)
+    if (!borrowed) {
+      field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true), options)
+      field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false), options)
+    }
     field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event), options)
     if (borrowed) {
       // A soft keyboard can retain text that the previous terminal already received.
@@ -180,13 +230,13 @@ export class EarlyField {
 
   /** Release listeners in a disappearing window without blurring or removing its active field. */
   retireDocument(): void {
-    this.#releaseComposition?.()
+    this.#composition?.dispose()
     this.#typing.dispose()
   }
 
   /** Drop the unfinished edit, keeping everything already accepted for handoff. */
   retireInput(): void {
-    this.#releaseComposition?.()
+    this.#composition?.settle()
     if (this.#typing.signal.aborted) return
     this.#composing = false
     this.#field.value = ''
@@ -203,13 +253,14 @@ export class EarlyField {
     }
     beforeEncoding?.()
     for (const input of this.#typed.take()) view.type(input)
-    const pending = this.#borrowedKeys && this.#composing && this.#enabled()
-    this.remove()
-    if (pending) this.#releaseComposition = finishBorrowedComposition(this.#field, view)
+    if (!this.#composition || !this.#enabled()) return this.remove()
+    this.#removed = true
+    this.#typing.dispose()
+    this.#composition.handTo(view)
   }
 
   remove(): void {
-    this.#releaseComposition?.()
+    this.#composition?.dispose()
     this.#removed = true
     if (this.#typing.signal.aborted) return
     this.#typing.dispose()
@@ -249,7 +300,8 @@ export class EarlyField {
 
   #delete(event: InputEvent): void {
     const key = DELETIONS[event.inputType]
-    if (key === undefined || this.#composing || this.#field.value) return
+    if (key === undefined || this.#composing || this.#composition?.active || this.#field.value)
+      return
     event.preventDefault()
     this.#press(key)
   }

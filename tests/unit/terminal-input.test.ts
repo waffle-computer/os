@@ -388,7 +388,7 @@ test('borrowed Ctrl skips paste and IME, applies to touch and physical strokes, 
     )
     textarea.dispatchEvent(new FakeEvent('compositionstart'))
     textarea.value = 'c'
-    textarea.dispatchEvent(new FakeEvent('compositionend'))
+    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: 'c' }))
     expect(view.keys.controlArmed).toBe(true)
     field.keys.press('KeyD', false, 'd')
     expect(view.keys.controlArmed).toBe(false)
@@ -510,7 +510,7 @@ test.each(['Ctrl-C', 'Ctrl then c'])(
       )
       input.dispatchEvent(new FakeEvent('compositionstart'))
       input.value = '新'
-      input.dispatchEvent(new FakeEvent('compositionend'))
+      input.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: '新' }))
       input.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', code: 'Enter' }))
       expect(typed).not.toHaveBeenCalled()
       // A fresh latch belongs to this local boot even when the parser resets between taps.
@@ -561,11 +561,24 @@ test('handing the same textarea back keeps in-progress IME text out of Console',
   }
 })
 
-test.each([
-  { outcome: 'commit', result: '你', trailing: false },
-  { outcome: 'commit with a trailing input', result: '你', trailing: true },
-  { outcome: 'cancel', result: '', trailing: false },
-])('a borrowed IME can $outcome after the Console parser resets', async ({ result, trailing }) => {
+const Reset = {
+  Before: 'before reset',
+  Between: 'across reset',
+  During: 'during reset',
+  After: 'after reset',
+} as const
+const CompositionInput = 'insertCompositionText'
+const TextInput = 'insertText'
+const commitOrders = [
+  { outcome: 'final composing input', update: true, result: '你', tail: '' },
+  { outcome: 'trailing composition input', update: true, result: '你', tail: CompositionInput },
+  { outcome: 'trailing plain input', update: true, result: '你', tail: TextInput },
+  { outcome: 'end replaces preedit', update: false, result: '你', tail: TextInput },
+  { outcome: 'cancel with stale preedit', update: false, result: '', tail: '' },
+  { outcome: 'cancel with empty update', update: true, result: '', tail: CompositionInput },
+]
+
+async function borrowedIme(armCtrl = false) {
   const { view, session, terminal, calls, doc, borrow } = await consoleInput()
   const { textarea } = terminal
   const controller = createDomInputController({
@@ -576,56 +589,117 @@ test.each([
       throw error
     },
   })
-  function compositionInput(data: string, isComposing: boolean) {
+
+  function edit(data: string, inputType = CompositionInput, isComposing = true) {
     textarea.value = data
     textarea.dispatchEvent(
-      Object.assign(new FakeEvent('input', { isComposing }), {
-        inputType: 'insertCompositionText',
-        data,
-      }),
+      Object.assign(new FakeEvent('input', { isComposing }), { inputType, data }),
     )
   }
+
+  function end(result: string, update = true) {
+    if (update) edit(result)
+    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: result }))
+  }
+
   session.write('\x1b[>31u\x1b[?2004h')
   view.focus()
   const field = borrow()
-  try {
-    textarea.dispatchEvent(
-      Object.assign(new FakeEvent('paste'), { clipboardData: { getData: () => 'ready' } }),
-    )
-    field.keys.press('Enter')
-    field.keys.toggleControl()
-    textarea.dispatchEvent(new FakeEvent('compositionstart'))
-    compositionInput('ni', true)
-    expect(calls).toBeEmpty()
-    field.handTo(view, () => {
-      // Terminal.reset() resets its DOM controller before resetting the parser.
-      controller.resetTransientState()
-      session.reset()
+  textarea.dispatchEvent(
+    Object.assign(new FakeEvent('paste'), { clipboardData: { getData: () => 'ready' } }),
+  )
+  field.keys.press('Enter')
+  if (armCtrl) field.keys.toggleControl()
+  textarea.dispatchEvent(new FakeEvent('compositionstart'))
+  edit('ni')
+  return {
+    calls,
+    textarea,
+    view,
+    edit,
+    end,
+    reset(during?: () => void) {
+      expect(calls).toBeEmpty()
+      field.handTo(view, () => {
+        // Terminal.reset() resets its DOM controller before resetting the parser.
+        controller.resetTransientState()
+        session.reset()
+        during?.()
+      })
+      expect(doc.activeElement).toBe(textarea)
+    },
+    [Symbol.dispose]() {
+      field.remove()
+      controller.dispose()
+      view.dispose()
+      session.dispose()
+    },
+  }
+}
+
+const accepted = ['input ready', 'input \r']
+
+for (const when of Object.values(Reset)) {
+  test.each(commitOrders)(`borrowed IME ${when}: $outcome`, async ({ update, result, tail }) => {
+    using ime = await borrowedIme(true)
+    const { calls, textarea, view, edit, end } = ime
+    if (when === Reset.Before || when === Reset.Between) end(result, update)
+    if (when === Reset.Before && tail) edit(result, tail, false)
+    ime.reset(() => {
+      if (when === Reset.During) end(result, update)
     })
-    expect(doc.activeElement).toBe(textarea)
-    expect(textarea.value).toBe('')
-    const accepted = ['input ready', 'input \r']
-    expect(calls).toEqual(accepted)
-    compositionInput(result, true)
-    expect(calls).toEqual(accepted)
-    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: result }))
-    if (trailing) compositionInput(result, false)
+    if (when === Reset.After) {
+      expect(calls).toEqual(accepted)
+      end(result, update)
+    }
+    if (when !== Reset.Before && tail) edit(result, tail, false)
+    const sent = result ? accepted.concat('input 你') : accepted
+    expect(calls).toEqual(sent)
     expect(view.keys.controlArmed).toBe(true)
     view.keys.toggleControl()
+
+    // A new soft keystroke can immediately repeat the committed character.
+    textarea.dispatchEvent(new FakeEvent('keydown', { key: 'Unidentified', code: '' }))
+    edit('你', TextInput, false)
+    textarea.dispatchEvent(new FakeEvent('keyup', { key: 'Unidentified', code: '' }))
     textarea.dispatchEvent(new FakeEvent('keydown', { key: 'x', code: 'KeyX' }))
     textarea.dispatchEvent(new FakeEvent('keyup', { key: 'x', code: 'KeyX' }))
-    const sent = accepted.concat(result ? ['input 你', 'input x'] : ['input x'])
-    expect(calls).toEqual(sent)
+    expect(calls).toEqual(sent.concat('input 你', 'input x'))
 
     // The next composition belongs entirely to Ghostty, even in the same task.
     textarea.dispatchEvent(new FakeEvent('compositionstart'))
-    compositionInput('新', true)
-    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: '新' }))
-    expect(calls).toEqual(sent.concat('input 新'))
-  } finally {
-    field.remove()
-    controller.dispose()
-    view.dispose()
-    session.dispose()
-  }
-})
+    end('新')
+    expect(calls).toEqual(sent.concat('input 你', 'input x', 'input 新'))
+  })
+}
+
+test.each(['你', ''])(
+  'reset ends the edit silently before the browser inserts "%s"',
+  async (text) => {
+    using ime = await borrowedIme()
+    ime.reset()
+    expect(ime.textarea.value).toBe('')
+    if (text) ime.edit(text, TextInput, false)
+    ime.textarea.dispatchEvent(new FakeEvent('keydown', { key: 'x', code: 'KeyX' }))
+    expect(ime.calls).toEqual(accepted.concat(text ? ['input 你', 'input x'] : ['input x']))
+  },
+)
+
+test.each([
+  { text: '你', beforeInput: true },
+  { text: 'x', beforeInput: false },
+])(
+  'a fresh soft edit can insert "$text" immediately after a commit',
+  async ({ text, beforeInput }) => {
+    using ime = await borrowedIme()
+    ime.reset()
+    ime.end('你')
+    if (beforeInput) {
+      ime.textarea.dispatchEvent(
+        Object.assign(new FakeEvent('beforeinput'), { inputType: TextInput, data: text }),
+      )
+    }
+    ime.edit(text, TextInput, false)
+    expect(ime.calls).toEqual(accepted.concat('input 你', 'input ' + text))
+  },
+)
