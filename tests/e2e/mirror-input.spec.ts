@@ -253,32 +253,64 @@ test('Settings keeps the mirror ready and returns typing to the same Bash on Mai
   await using grant = await session.evaluateHandle((s) => s.mirrors!.extras[0]!)
   const sameGrant = () => session.evaluate((s, offer) => s.mirrors?.extras.includes(offer), grant)
 
-  // Close directly from the title bar. Clicking inside Settings could repair stale taskbar focus.
   const settings = main.locator('.wos-app-window[data-app-id="Settings"]')
-  await task(main, 'Settings').click()
-  await expect(settings).toHaveClass(/is-focused/)
-  await expect.poll(() => settings.evaluate((el) => el.getAnimations().length)).toBe(0)
-  expect.soft(await status.innerText()).toBe(ready)
-  expect.soft(await desktopNotice(main).isVisible()).toBe(false)
-  expect.soft(await sameGrant()).toBe(true)
-  await expect.soft(settings.locator('.desktop-client')).toBeFocused()
-  await closeButton(settings).click()
-  await expect(settings).toHaveCount(0)
-  await expect(terminal).toHaveClass(/is-focused/)
-  await expect.soft(field).toBeFocused()
-  const marker = 'settings-' + crypto.randomUUID().slice(0, 8)
-  await submit(main, `echo ${marker}-$$`)
-  for (const side of [page, main]) {
-    await expect.poll(() => screen(side)).toContain(`\n${marker}-${pid}\n~ $`)
+  const close = closeButton(settings)
+  async function openSettings() {
+    await task(main, 'Settings').click()
+    await expect(settings).toHaveClass(/is-focused/)
+    await expect.poll(() => settings.evaluate((el) => el.getAnimations().length)).toBe(0)
+    expect.soft(await status.innerText()).toBe(ready)
+    expect.soft(await desktopNotice(main).isVisible()).toBe(false)
+    expect.soft(await sameGrant()).toBe(true)
+    await expect.soft(settings.locator('.desktop-client')).toBeFocused()
   }
-  expect(await sameGrant()).toBe(true)
+
+  async function checkBash() {
+    await expect(settings).toHaveCount(0)
+    await expect(terminal).toHaveClass(/is-focused/)
+    await expect.soft(field).toBeFocused()
+    const marker = 'settings-' + crypto.randomUUID().slice(0, 8)
+    await submit(main, `echo ${marker}-$$`)
+    for (const side of [page, main]) {
+      await expect.poll(() => screen(side)).toContain(`\n${marker}-${pid}\n~ $`)
+    }
+    expect(await sameGrant()).toBe(true)
+  }
+
+  // Close directly from the title bar. Clicking inside Settings could repair stale taskbar focus.
+  await openSettings()
+  await close.click()
+  await checkBash()
 
   await task(main, 'Settings').click()
   await settings.getByRole('button', { name: 'Shortcuts', exact: true }).click()
   await expect(settings.getByRole('region', { name: 'Shortcuts' })).toBeVisible()
   await expect(status).toHaveText(ready)
   await expect(desktopNotice(main)).toBeHidden()
-  await closeButton(settings).click()
+  await close.click()
+  await expect(settings).toHaveCount(0)
+  await expect(field).toBeFocused()
+
+  await main.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(main.locator('.waffle-desktop')).toHaveAttribute('data-motion', 'true')
+  const workspace = main.getByRole('button', { name: 'Desktop 1', exact: true })
+  await expect(workspace).toHaveAttribute('aria-current', 'true')
+  await workspace.click()
+  await openSettings()
+  await close.click()
+  await checkBash()
+
+  await openSettings()
+  const maximize = settings.getByRole('button', { name: 'Maximize', exact: true })
+  const minimize = settings.getByRole('button', { name: 'Minimize', exact: true })
+  for (const control of [maximize, minimize, close]) {
+    await main.keyboard.press('Shift+Tab')
+    await expect(control).toBeFocused()
+  }
+  await main.keyboard.press('Enter')
+  await checkBash()
+  // The retiring frame loses its app-window class before the exit animation ends.
+  await expect(main.locator('.wos-win[data-app-id="Settings"]')).toHaveCount(0)
   await expect(field).toBeFocused()
 })
 
