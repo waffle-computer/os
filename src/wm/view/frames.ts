@@ -25,7 +25,7 @@ import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { ColumnScroll } from './column-scroll'
 import { isHiddenByCover, updateCoverage } from './coverage'
-import { revealFocus } from './focus-reveal'
+import { FocusReveal, sameFocusPlacement } from './focus-reveal'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
@@ -187,6 +187,7 @@ export class FrameView {
   #presentation: { parts: WmParts; keys: HostedKeys } | null = null
   #hint: WmPartView<DragHint | null> | null = null
   readonly #motion: WindowMotion
+  readonly #reveal = new FocusReveal()
   readonly #frames = new Map<string, FrameNodes>()
   readonly #shown: FrameShownObserver
   /** The frame that is drawn, and this output in it. */
@@ -293,8 +294,11 @@ export class FrameView {
   }
 
   canPlace(before: WmFrame): boolean {
+    return this.#frame === before && this.#canPlace
+  }
+
+  get #canPlace(): boolean {
     return (
-      this.#frame === before &&
       !this.#lifetime.aborted &&
       Boolean(this.#presentation) &&
       !this.#placing &&
@@ -683,11 +687,13 @@ export class FrameView {
     phone?.render(frame, output)
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
+    this.#reveal.update()
     this.#updateCoverage()
     if (pass.reportLayout || scrolled !== 0 || landing) this.#actions.layoutApplied()
   }
 
   #settled(): void {
+    this.#reveal.update()
     this.#updateCoverage()
     this.#actions.layoutApplied()
   }
@@ -932,17 +938,22 @@ export class FrameView {
       this.#actions.focus(id, this.#tookOver(event.relatedTarget, id))
 
     const nodes = this.#frames.get(id)
-    const frame = this.#actions.currentFrame()
-    if (!nodes?.view || !isElement(target) || target === nodes.mount) return
-    if (!this.canPlace(frame) || this.#motion.moving(nodes.frame)) return
-    revealFocus(this.#layer, target, nodes.view, this.#output!, signal, (command) => {
-      if (
-        this.#actions.currentFrame() !== frame ||
-        !this.canPlace(frame) ||
-        this.hit(target) !== hit
-      )
-        return
-      this.#actions.run([command])
+    const output = this.#output
+    if (!nodes?.view || !output || !isElement(target) || target === nodes.mount || !this.#canPlace)
+      return
+    const view = nodes.view
+    this.#reveal.request({
+      layer: this.#layer,
+      target,
+      view,
+      output,
+      signal,
+      current: () =>
+        this.#canPlace &&
+        this.hit(target) === hit &&
+        sameFocusPlacement(view, output, this.#actions.currentFrame()),
+      moving: () => this.#motion.moving(nodes.frame),
+      place: (command) => this.#actions.run([command]),
     })
   }
 

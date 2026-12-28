@@ -4,6 +4,7 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   WindowKind,
+  WindowStateKey,
   WmCommandKind as Cmd,
 } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
@@ -45,9 +46,9 @@ function floating() {
   h.engine.run([placeAt(APP, 770, 413)])
   h.engine.frame.flush()
   clearLog(h.log)
-  const focus = () => {
-    control.focus()
-    control.dispatchEvent(new FakeEvent('focusin'))
+  const focus = (target = control) => {
+    target.focus()
+    target.dispatchEvent(new FakeEvent('focusin'))
   }
   const report = (bounds = pastRight) => {
     box = { ...bounds, right: bounds.left + bounds.width, bottom: bounds.top + bounds.height }
@@ -55,6 +56,88 @@ function floating() {
   }
   return { h, mount, control, focus, report, pending, position: () => rectOf(h, APP)! }
 }
+
+function restoring() {
+  const fixture = floating()
+  const { h } = fixture
+  const zoom = { kind: Cmd.ToggleState, id: APP, state: WindowStateKey.Maximized }
+  h.engine.run([placeAt(APP, 100, viewport.height)])
+  h.engine.frame.flush()
+  h.doc.defaultView.prefersReducedMotion = false
+  h.engine.run([zoom])
+  h.engine.frame.flush()
+  h.frameOf(APP).animations.at(-1)!.finish()
+  h.engine.run([zoom])
+  h.engine.frame.flush()
+  const slide = h.frameOf(APP).animations.at(-1)!
+  expect(slide.playState).toBe('running')
+  return { fixture, slide }
+}
+
+test('Tab during restore measures the focused control after its slide finishes', () => {
+  const { fixture, slide } = restoring()
+  const { h, focus, report, pending, position } = fixture
+  const restored = position()
+  expect(restored.y + h.engine.frame.get().windows.get(APP)!.titleBarHeightPx).toBe(viewport.height)
+  focus()
+  expect(pending).toHaveLength(0)
+  slide.finish()
+  report({ ...pastBottom, left: 150 })
+  expect(position()).toEqual({ ...restored, y: viewport.height - restored.height })
+})
+
+test.each(['press', 'blur', 'move', 'detach'])(
+  'a %s during restore cancels the reveal',
+  (change) => {
+    const { fixture, slide } = restoring()
+    const { h, control, focus, pending } = fixture
+    focus()
+    if (change === 'blur') control.dispatchEvent(new FakeEvent('blur', { bubbles: false }))
+    if (change === 'press') {
+      control.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', buttons: 1 }))
+      control.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'mouse' }))
+    }
+    if (change === 'move') {
+      h.engine.run([placeAt(APP, 150, 500)])
+      h.engine.frame.flush()
+      expect(slide.playState).toBe('idle')
+    }
+    if (change === 'detach') control.remove()
+    slide.finish()
+    expect(pending).toHaveLength(0)
+    expect(control.listenerCount('blur')).toBe(0)
+  },
+)
+
+test('an unrelated title update cannot cancel a pending keyboard reveal', () => {
+  const { h, focus, report, position } = floating()
+  const dropped = position()
+  focus()
+  h.engine.run([{ kind: Cmd.UpdateWindow, id: 'terminal', title: 'New prompt' }])
+  h.engine.frame.flush()
+  report()
+  expect(position()).toEqual({ ...dropped, x: viewport.width - dropped.width })
+})
+
+test('rapid Tab after a horizontal reveal can expose the next control vertically', () => {
+  const { h, focus, control, mount, report, position } = floating()
+  h.doc.defaultView.prefersReducedMotion = false
+  const next = h.doc.createElement('input')
+  Object.assign(next, { matches: () => true })
+  mount.append(next)
+  const dropped = position()
+  focus()
+  report()
+  expect(position()).toEqual({ ...dropped, x: viewport.width - dropped.width })
+  control.dispatchEvent(new FakeEvent('blur', { bubbles: false }))
+  focus(next)
+  report(pastBottom)
+  expect(position()).toMatchObject({
+    x: viewport.width - dropped.width,
+    y: viewport.height - dropped.height,
+  })
+  expect(h.doc.activeElement).toBe(next)
+})
 
 test('a clipped keyboard control brings just its own floating frame back on the clipped axis', () => {
   const { h, control, focus, report, position } = floating()
