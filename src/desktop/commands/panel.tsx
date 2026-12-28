@@ -30,6 +30,7 @@ export interface CommandPanelProps {
 }
 
 const OUTSIDE_TAB_ORDER = -1
+type Highlight = Record<number, boolean> & { verb: string }
 
 function programVerb(item: Command | undefined) {
   if (item?.group !== CommandGroup.Programs) return
@@ -50,9 +51,10 @@ export function CommandPanel(props: CommandPanelProps) {
     retainChoice(previous, query(), items()),
   )
   const active = createMemo(() => selected()?.index ?? 0)
-  const highlighted = createProjection<Record<number, boolean>>(() => {
+  const highlight = createProjection<Highlight>(() => {
     const index = active()
-    return index < 0 ? {} : { [index]: true }
+    const verb = programVerb(items()[index]) ?? 'Open'
+    return index < 0 ? { verb } : { [index]: true, verb }
   })
   const { visible, count, searching } = resultWindow(() => list, items, query, active)
   createEffect(
@@ -62,7 +64,11 @@ export function CommandPanel(props: CommandPanelProps) {
     },
     { defer: true },
   )
-  createEffect(selected, revealChoice(() => list), { defer: true })
+  createEffect(
+    selected,
+    revealChoice(() => list),
+    { defer: true },
+  )
 
   function select(index: number) {
     const item = items()[index]
@@ -177,7 +183,7 @@ export function CommandPanel(props: CommandPanelProps) {
                     aria-description={hint() ?? item.group}
                     aria-posinset={index() + 1}
                     aria-setsize={count()}
-                    aria-selected={highlighted[index()] ? 'true' : 'false'}
+                    aria-selected={highlight[index()] ? 'true' : 'false'}
                     tabindex={OUTSIDE_TAB_ORDER}
                     onMouseDown={(event) => event.preventDefault()}
                     onPointerMove={(event) => {
@@ -214,7 +220,7 @@ export function CommandPanel(props: CommandPanelProps) {
         <span>Navigate</span>
         <kbd>↑</kbd>
         <kbd>↓</kbd>
-        <span>{programVerb(items()[active()]) ?? 'Open'}</span>
+        <span>{highlight.verb}</span>
         <kbd>↵</kbd>
       </div>
     </section>

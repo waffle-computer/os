@@ -256,12 +256,18 @@ test('removing the highlighted file does not redirect Enter to Close Window', as
   }
 })
 
-test('the open command bar follows layout changes without reviving a lost choice', async ({
-  page,
-}) => {
+async function openCommands(page: Page) {
   await openDesktop(page)
   await page.getByRole('button', { name: 'Command bar', exact: true }).click()
   const query = page.getByRole('combobox', { name: 'Search commands' })
+  await expect(query).toBeFocused()
+  return query
+}
+
+test('the open command bar follows layout changes without reviving a lost choice', async ({
+  page,
+}) => {
+  const query = await openCommands(page)
   const option = (name: string) => page.getByRole('option', { name, exact: true })
   const nextLayout = () => query.press('Alt+Shift+Space')
   await query.fill('layout')
@@ -295,15 +301,41 @@ test('the open command bar follows layout changes without reviving a lost choice
   await expect(left).toHaveAttribute('aria-selected', 'true')
 })
 
-test('command results keep the active option through wrapping, reordering and scrolling', async ({
-  page,
-}) => {
-  await openDesktop(page)
+async function fileResults(page: Page) {
+  const query = await openCommands(page)
   await page.addScriptTag({ type: 'module', url: '/files-consumer.tsx' })
   const home = await page.evaluateHandle(() => (window as FilesPage).filesDriver.observeSearch())
   const list = page.getByRole('listbox', { name: 'Results' })
   const selected = list.getByRole('option', { selected: true })
-  const query = page.getByRole('combobox', { name: 'Search commands' })
+  return {
+    query,
+    list,
+    selected,
+    async search() {
+      await query.fill('Files')
+      await expect
+        .poll(async () => {
+          const size = Number(await selected.getAttribute('aria-setsize'))
+          return size > (await list.getByRole('option').count())
+        })
+        .toBe(true)
+      return Number(await selected.getAttribute('aria-setsize'))
+    },
+    async insert(name: string) {
+      expect(await home.evaluate((client, file) => client.create(file), name)).toBe(true)
+    },
+    async [Symbol.asyncDispose]() {
+      await home.evaluate((client) => client.restore())
+      await home.dispose()
+    },
+  }
+}
+
+test('command results keep the active option through wrapping, reordering and scrolling', async ({
+  page,
+}) => {
+  await using results = await fileResults(page)
+  const { query, list, selected } = results
   const files = list.getByRole('option', { name: 'Files', exact: true })
   const checkActive = async () => {
     await expect(selected).toBeInViewport({ ratio: 1 })
@@ -313,64 +345,77 @@ test('command results keep the active option through wrapping, reordering and sc
     )
     await expect(query).toBeFocused()
   }
-  try {
-    await page.getByRole('button', { name: 'Command bar', exact: true }).click()
-    await query.fill('Files')
-    await expect
-      .poll(async () => {
-        const size = Number(await selected.getAttribute('aria-setsize'))
-        return size > (await list.getByRole('option').count())
-      })
-      .toBe(true)
-    const size = Number(await selected.getAttribute('aria-setsize'))
-    await expect(files).toHaveAttribute('aria-posinset', '1')
-    await query.press('ArrowUp')
-    await expect(selected).toHaveAttribute('aria-posinset', String(size))
-    await checkActive()
-    const lastId = await selected.getAttribute('id')
-    await query.press('ArrowDown')
-    await expect(files).toHaveAttribute('aria-selected', 'true')
-    await checkActive()
+  const size = await results.search()
+  await expect(files).toHaveAttribute('aria-posinset', '1')
+  await query.press('ArrowUp')
+  await expect(selected).toHaveAttribute('aria-posinset', String(size))
+  await checkActive()
+  const lastId = await selected.getAttribute('id')
+  await query.press('ArrowDown')
+  await expect(files).toHaveAttribute('aria-selected', 'true')
+  await checkActive()
 
-    await query.press('ArrowUp')
-    await expect(selected).toHaveAttribute('aria-posinset', String(size))
-    await expect(selected).toHaveAttribute('id', lastId!)
-    await checkActive()
-    const path = await selected.getAttribute('aria-description')
-    expect(await home.evaluate((client) => client.create('Files.md'))).toBe(true)
-    await expect(selected).toHaveAttribute('aria-setsize', String(size + 1))
-    await expect(selected).toHaveAttribute('aria-description', path!)
-    await expect(selected).toHaveAttribute('id', lastId!)
-    await checkActive()
+  await query.press('ArrowUp')
+  await expect(selected).toHaveAttribute('aria-posinset', String(size))
+  await expect(selected).toHaveAttribute('id', lastId!)
+  await checkActive()
+  const path = await selected.getAttribute('aria-description')
+  await results.insert('Files.md')
+  await expect(selected).toHaveAttribute('aria-setsize', String(size + 1))
+  await expect(selected).toHaveAttribute('aria-description', path!)
+  await expect(selected).toHaveAttribute('id', lastId!)
+  await checkActive()
 
-    // Start at the new last result, then scroll away before another higher-ranked insertion.
-    await query.fill('Files ')
-    await query.press('ArrowUp')
-    await expect(selected).toHaveAttribute('aria-posinset', String(size + 1))
-    await checkActive()
-    const pinnedId = await selected.getAttribute('id')
-    const pinnedPath = await selected.getAttribute('aria-description')
-    await list.evaluate((element) => {
-      element.scrollTop = 0
-    })
-    await expect(files).toBeInViewport({ ratio: 1 })
-    await expect(selected).not.toBeInViewport()
-    expect(await home.evaluate((client) => client.create('Files.txt'))).toBe(true)
-    await expect(selected).toHaveAttribute('aria-setsize', String(size + 2))
-    await expect(selected).not.toHaveAttribute('aria-posinset', String(size + 1))
-    await expect(selected).toHaveAttribute('aria-description', pinnedPath!)
-    await expect(selected).toHaveAttribute('id', pinnedId!)
-    await expect(query).toHaveAttribute('aria-activedescendant', pinnedId!)
-    await expect(files).toBeInViewport({ ratio: 1 })
-    expect(await list.evaluate((element) => element.scrollTop)).toBe(0)
-    await files.hover()
-    await expect(files).toHaveAttribute('aria-selected', 'true')
-    await files.click()
-    await expect(page.getByRole('list', { name: 'Folder contents' })).toBeVisible()
-  } finally {
-    await home.evaluate((client) => client.restore())
-    await home.dispose()
-  }
+  // Start at the new last result, then scroll away before another higher-ranked insertion.
+  await query.fill('Files ')
+  await query.press('ArrowUp')
+  await expect(selected).toHaveAttribute('aria-posinset', String(size + 1))
+  await checkActive()
+  const pinnedId = await selected.getAttribute('id')
+  const pinnedPath = await selected.getAttribute('aria-description')
+  await list.evaluate((element) => {
+    element.scrollTop = 0
+  })
+  await expect(files).toBeInViewport({ ratio: 1 })
+  await expect(selected).not.toBeInViewport()
+  await results.insert('Files.txt')
+  await expect(selected).toHaveAttribute('aria-setsize', String(size + 2))
+  await expect(selected).not.toHaveAttribute('aria-posinset', String(size + 1))
+  await expect(selected).toHaveAttribute('aria-description', pinnedPath!)
+  await expect(selected).toHaveAttribute('id', pinnedId!)
+  await expect(query).toHaveAttribute('aria-activedescendant', pinnedId!)
+  await expect(files).toBeInViewport({ ratio: 1 })
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(0)
+  await files.hover()
+  await expect(files).toHaveAttribute('aria-selected', 'true')
+  await files.click()
+  await expect(page.getByRole('list', { name: 'Folder contents' })).toBeVisible()
+})
+
+test('a narrower command bar keeps the manual scroll position when results move', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await using results = await fileResults(page)
+  const { query, list, selected } = results
+  const size = await results.search()
+  for (let i = 0; i < 20; i++) await query.press('ArrowDown')
+  await expect(selected).toHaveAttribute('aria-posinset', '21')
+  await expect(selected).toHaveCSS('height', '41px')
+  await expect(selected).toBeInViewport({ ratio: 1 })
+  const id = await selected.getAttribute('id')
+  await page.setViewportSize({ width: 700, height: 720 })
+  await expect(selected).toHaveCSS('height', '46px')
+  await list.evaluate((element) => {
+    element.scrollTop = 400
+  })
+  await expect(selected).not.toBeInViewport()
+  await results.insert('Files.md')
+  await expect(selected).toHaveAttribute('aria-setsize', String(size + 1))
+  await expect(selected).not.toHaveAttribute('aria-posinset', '21')
+  await expect(selected).toHaveAttribute('id', id!)
+  await expect(query).toHaveAttribute('aria-activedescendant', id!)
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(400)
 })
 
 test('the open command bar adds Files when Home connects without changing the chosen app', async ({
@@ -406,9 +451,7 @@ test('the open command bar adds Files when Home connects without changing the ch
 test('Enter in the command bar focuses the file preview and Escape returns to the folder', async ({
   page,
 }) => {
-  await openDesktop(page)
-  await page.getByRole('button', { name: 'Command bar', exact: true }).click()
-  const query = page.getByRole('combobox', { name: 'Search commands' })
+  const query = await openCommands(page)
   const name = 'README.md'
   await query.fill(name)
   await expect(page.getByRole('option', { name, exact: true, selected: true })).toBeVisible()

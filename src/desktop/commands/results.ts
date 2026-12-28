@@ -18,18 +18,19 @@ export function optionIds(listId: string) {
 
 /** A provider can move a choice, but only navigation should bring it back from offscreen. */
 export function revealChoice(list: () => HTMLElement) {
-  let lastTop = 0
   return (choice: Choice | undefined, previous?: Choice) => {
     if (!choice?.item) return
     const element = list()
     const row = element.querySelector('[aria-selected="true"]')
     if (!row) return
-    const viewport = element.getBoundingClientRect()
-    const box = row.getBoundingClientRect()
-    const start = element.scrollTop
-    const wasVisible = lastTop + box.height > start && lastTop < start + viewport.height
-    lastTop = box.top - viewport.top + start
-    if (previous?.item !== choice.item || wasVisible) row.scrollIntoView({ block: 'nearest' })
+    if (previous?.item === choice.item) {
+      // Use the current row height even if a breakpoint changed since the last key.
+      const viewport = element.getBoundingClientRect()
+      const box = row.getBoundingClientRect()
+      const priorTop = box.top + (previous.index - choice.index) * box.height
+      if (priorTop + box.height <= viewport.top || priorTop >= viewport.bottom) return
+    }
+    row.scrollIntoView({ block: 'nearest' })
   }
 }
 

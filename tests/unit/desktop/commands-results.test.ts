@@ -36,7 +36,7 @@ test('a reordered choice follows the viewport only while it was visible', () => 
   const list = {
     scrollTop: 0,
     querySelector: () => row,
-    getBoundingClientRect: () => ({ top: 0, height: 400 }),
+    getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
   }
   const reveal = revealChoice(() => list as unknown as HTMLElement)
   const chosen = { query: 'files', item: items[20], index: 20 }
@@ -55,6 +55,34 @@ test('a reordered choice follows the viewport only while it was visible', () => 
   position = 1680
   reveal({ ...chosen, item: items[21], index: 42 }, offscreen)
   expect(list.scrollTop).toBe(1680)
+})
+
+test('passive reordering uses the current row height after crossing the narrow breakpoint', () => {
+  let height = 41
+  let index = 20
+  let scrollTop = 0
+  const row = {
+    getBoundingClientRect: () => ({ top: 7 + index * height - scrollTop, height }),
+    scrollIntoView() {
+      scrollTop = 7 + index * height
+    },
+  }
+  const list = {
+    get scrollTop() {
+      return scrollTop
+    },
+    querySelector: () => row,
+    getBoundingClientRect: () => ({ top: 0, bottom: 490, height: 490 }),
+  }
+  const reveal = revealChoice(() => list as unknown as HTMLElement)
+  const chosen = { query: 'files', item: items[index], index }
+  reveal(chosen)
+  expect(scrollTop).toBe(827)
+  height = 46
+  scrollTop = 400
+  index++
+  reveal({ ...chosen, index }, chosen)
+  expect(scrollTop).toBe(400)
 })
 
 test('a window pins the active command on either side in logical order', () => {
