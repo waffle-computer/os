@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { promptConsumer, switchPrompts } from './prompt-consumer'
 import {
   closeSession,

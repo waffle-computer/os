@@ -1,12 +1,13 @@
 import { expect, type Page } from '@playwright/test'
-import type { ShellHost, ShellParts, ShellSlots } from '../../src/ui/host'
+import { ShellMode } from '../../src/shell-mode'
+import type { DesktopParts, ShellHost, ShellSlots } from '../../src/ui/host'
 import { command, rendered } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { queueTerminals, TERMINAL_WASM } from './early'
 import { navigate } from './navigation'
 import { shellConsumer } from './prompt-consumer'
 import { shellOptions } from './shell-options'
-import { current, ready, test } from './workspace'
+import { current, open, ready, shellUrl, test } from './workspace'
 
 const detach = (page: Page) => page.getByRole('button', { name: 'Detach shell' }).click()
 const attach = (page: Page) => page.getByRole('button', { name: 'Stock shell' }).click()
@@ -76,8 +77,8 @@ test('a late terminal refusal leaves the outside editor in control', async ({ pa
 })
 
 test('detached paint preserves the console grid without a guest resize', async ({ page }) => {
-  await shellConsumer(page)
-  await openDesktop(page)
+  await shellConsumer(page, ShellMode.Console)
+  await open(page)
   await rendered(page)
   const session = await current(page)
   const observed = await session.evaluateHandle((s) => {
@@ -98,6 +99,12 @@ test('detached paint preserves the console grid without a guest resize', async (
   expect(during).toEqual(initial)
   expect(await session.evaluate((s) => s.geometry)).toEqual(initial)
   expect(await observed.evaluate((o) => o.sizes)).toEqual([])
+
+  // Verify that the observer is watching the live PTY when the grid really changes.
+  const { width, height } = page.viewportSize()!
+  await page.setViewportSize({ width: Math.floor(width / 2), height })
+  await expect.poll(() => session.evaluate((s) => s.geometry.cols)).toBeLessThan(initial.cols)
+  expect(await observed.evaluate((o) => o.sizes.length)).toBeGreaterThan(0)
 })
 
 test('a late failed terminal load cannot offer a restart after explicit shutdown', async ({
@@ -112,7 +119,7 @@ test('a late failed terminal load cannot offer a restart after explicit shutdown
     await route.abort()
   })
   try {
-    await navigate(page, '/')
+    await navigate(page, shellUrl('/', ShellMode.Desktop))
     await requested.promise
     await page.getByRole('button', { name: 'Shut down' }).click()
   } finally {
@@ -126,7 +133,7 @@ test('a late failed terminal load cannot offer a restart after explicit shutdown
   await expect(page.locator('#keys button, #terminal > *, .wos-wm')).toHaveCount(0)
 })
 
-function overlappingSlots(host: ShellHost, slots: ShellSlots, parts: ShellParts) {
+function overlappingSlots(host: ShellHost<DesktopParts>, slots: ShellSlots, parts: DesktopParts) {
   const button = document.createElement('button')
   button.textContent = 'Check leaves'
   document.body.append(button)
@@ -175,7 +182,7 @@ test('overlapping leaves are rejected before they can remove any live mount', as
 
 test('a failed console load on an active page still offers retry', async ({ page }) => {
   await page.route(TERMINAL_WASM, (route) => route.abort())
-  await navigate(page, '/')
+  await navigate(page, shellUrl('/', ShellMode.Console))
   await expect(page.locator('#panic')).toContainText('Press Enter to retry.')
   await expect(page.locator('.wos-wm, #keys button, #terminal textarea')).toHaveCount(0)
 })

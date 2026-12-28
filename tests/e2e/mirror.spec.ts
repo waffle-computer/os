@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered } from './console'
 import { raw } from './raw'
 import { setVisibility, Visibility } from './visibility'

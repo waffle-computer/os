@@ -4,7 +4,7 @@ import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { command } from './console'
 import { Phase } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { park, parkWhenHidden, setVisibility, Visibility } from './visibility'
 import { closeSession, confirmBar, current, open, ready, test } from './workspace'
 

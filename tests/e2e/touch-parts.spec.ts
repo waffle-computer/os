@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { command, submit } from './console'
 import { openDesktop } from './desktop'
 import { TERMINAL_WASM } from './early'

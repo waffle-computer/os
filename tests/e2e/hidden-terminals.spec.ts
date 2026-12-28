@@ -1,8 +1,9 @@
 import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/shell-mode'
 import { command, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { PHONE } from './phone'
-import { follower, mirrorReady, test } from './workspace'
+import { follower, mirrorReady, shellUrl, test } from './workspace'
 
 const WINDOWS = 4
 const ids = Array.from({ length: WINDOWS }, (_, i) => `terminal-${i + 1}`)
@@ -190,7 +191,7 @@ test.describe('on a phone', () => {
 
   test('a window that opens out of sight starts no GPU until it shows', async ({ page }) => {
     await openWindows(page)
-    const other = await follower(page, '/?shell=desktop')
+    const other = await follower(page, shellUrl('/', ShellMode.Desktop))
     await mirrorReady(other)
     await expect(other.locator('.wos-win[data-window-id]')).toHaveCount(WINDOWS)
     const webgl = await other.evaluate(

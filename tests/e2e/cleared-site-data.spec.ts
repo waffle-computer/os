@@ -16,7 +16,7 @@ import {
   test,
   volumePath,
 } from './workspace'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 
 const CLEARED = "The browser's data for this site was cleared."
 const CANNOT_OPEN =

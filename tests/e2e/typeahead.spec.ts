@@ -2,10 +2,11 @@ import { expect, type Page } from '@playwright/test'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { TerminalIo } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { screen } from './console'
+import { openDesktop } from './desktop'
 import { navigate } from './navigation'
-import { current, type Fixture, loaded, open, shellUrl, test } from './workspace'
+import { current, type Fixture, loaded, shellUrl, test } from './workspace'
 
 const RAN = '/tmp/ran'
 /** Writes one line per run, and prints text the typed line does not contain. */
@@ -112,7 +113,7 @@ async function writeBashrc(page: Page, text: string) {
 test('a command typed as soon as a terminal exists runs once, after the prompt', async ({
   page,
 }) => {
-  await open(page)
+  await openDesktop(page)
   const keys = Array.from(`${COMMAND}\r`)
   const { before, readiness, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
@@ -124,7 +125,7 @@ test('a command typed as soon as a terminal exists runs once, after the prompt',
 test('Ctrl+C before the prompt takes back what came first and nothing after it', async ({
   page,
 }) => {
-  await open(page)
+  await openDesktop(page)
   const keys = [`${TAKEN_BACK}\r`, CTRL_C, `${COMMAND}\r`]
   const { before, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
@@ -133,7 +134,7 @@ test('Ctrl+C before the prompt takes back what came first and nothing after it',
 })
 
 test('a startup file gets the display’s answer while typing is held', async ({ page }) => {
-  await open(page)
+  await openDesktop(page)
   await writeBashrc(page, ASKING_BASHRC)
   const { before, output } = await typeAhead(page, [`${COMMAND}\r`])
   expect(before).toBe(ShellReadiness.Starting)
@@ -171,7 +172,7 @@ test('typing on the console as soon as the session runs lands after its prompt',
 })
 
 test('a shell without a line editor gets early typing once its prompt stands', async ({ page }) => {
-  await open(page)
+  await openDesktop(page)
   await writeBashrc(page, DASH_BASHRC)
   const { before, readiness, output } = await typeAhead(page, [`${COMMAND}\r`])
   expect(before).toBe(ShellReadiness.Starting)

@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { HaltReason, Phase } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { command, runShellCapture, submit } from './console'
 import {
   FIRST_TERMINAL,
@@ -24,6 +24,7 @@ import {
   sessionState,
   shellUrl,
   test,
+  visibleLines,
   waitForReboot,
   WorkspaceProfile,
   type Fixture,
@@ -199,8 +200,7 @@ async function gatePrompt(page: Page) {
 /** Bash looks up its terminal's size after each command. */
 async function expectGuestSize(page: Page) {
   const { stdout } = await runShellCapture(page, 'echo $LINES')
-  const desktop = await loadDesktopModule(page)
-  const rows = await desktop.evaluate((d) => d.visibleLines().length)
+  const rows = (await visibleLines(page)).length
   expect(Number(stdout)).toBe(rows)
 }
 

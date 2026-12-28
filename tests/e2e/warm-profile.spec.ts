@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, type Route } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { watchResources } from './console-resources'
 import { navigate, navigateWith } from './navigation'
 import {
   findPidsMatchingText,
@@ -16,7 +17,15 @@ import {
   unregisterManagedChild,
 } from './warm-coordinator'
 import { HTTP_CACHE_DIRS, RUN_DIR_ENV, SEED_DIR_ENV, seedProfileDir } from './warm-profile'
-import { current, ready, shellUrl, test, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
+import {
+  closeSession,
+  current,
+  ready,
+  shellUrl,
+  test,
+  TOTAL_PROGRAMS,
+  WorkspaceProfile,
+} from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -561,6 +570,7 @@ test.describe('warm profile HTTP cache stripping', () => {
       expect(existsSync(join(seedProfile!, rel))).toBe(false)
     }
 
+    const watched = await watchResources(page)
     const response = await navigate(page, shellUrl('/', ShellMode.Console))
     expect(response?.status()).toBe(HTTP_OK)
     const requestHeaders = await response!.request().allHeaders()
@@ -574,6 +584,8 @@ test.describe('warm profile HTTP cache stripping', () => {
       installed: TOTAL_PROGRAMS,
       failed: 0,
     })
+    await closeSession(page)
+    await watched.expectTextOnly()
   })
 
   test('held document route calling route.fetch() fails closed without retrying on Linux WebKit', async ({

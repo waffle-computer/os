@@ -1,5 +1,6 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
-import { LayoutMode, ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode } from '../../src/wm'
 import { command, rendered, submit } from './console'
 import { FIRST_TERMINAL, rectOf, windowFrame } from './desktop'
 import { task as taskButton } from './desktop-controls'

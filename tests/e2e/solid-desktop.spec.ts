@@ -1,11 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { InterfaceName, XdgToplevelRequest } from '../../src/compositor'
-import { LayoutMode, ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode } from '../../src/wm'
 import { encodeWaylandReq } from '../wayland-helpers'
 import { command, installBinary, runShellCapture, shellPid, submit } from './console'
-import { FIRST_TERMINAL, loadDesktopModule, windowFrame } from './desktop'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { queueTerminals } from './early'
-import { navigate } from './navigation'
 import { centre, glass, handle, PHONE } from './phone'
 import { assembleShmGuest } from './wayland-client'
 import { waylandWindow } from './wayland-window'
@@ -54,15 +54,13 @@ async function expectConcealed(frame: Locator, size: readonly number[]) {
 }
 
 async function boot(page: Page) {
-  await navigate(page, '/')
-  await ready(page)
-  const desktop = await loadDesktopModule(page)
+  const desktop = await openDesktop(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Desktop)
+  await expect(page.locator('#console')).toBeHidden()
   expect(await desktop.evaluate((d) => d.desktopSnapshot())).toMatchObject({
-    shell: ShellMode.Desktop,
     layout: LayoutMode.Floating,
     focusedId: FIRST_TERMINAL,
     windowIds: [FIRST_TERMINAL],
-    consoleInFront: false,
   })
   await expect(page.locator('main.waffle-desktop > #desktop-stage > .wos-wm')).toHaveCount(1)
   await expect(

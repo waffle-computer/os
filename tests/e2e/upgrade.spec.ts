@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { windowFrame } from './desktop'
 import { command, runShellCapture, screen, submit } from './console'
 import {

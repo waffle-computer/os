@@ -1,14 +1,15 @@
 import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/shell-mode'
 import { command, rendered } from './console'
 import { FIRST_TERMINAL, openDesktop, openTerminalWindow, rectOf, windowFrame } from './desktop'
 import { navigate } from './navigation'
 import { withTabZoom, zoomTab } from './tab-zoom'
 import { titleHeights } from './title-height'
-import { ready, test } from './workspace'
+import { ready, shellUrl, test } from './workspace'
 
 test('a rejected title height leaves a clean page for a valid retry', async ({ page }) => {
   await titleHeights(page, 0, 44)
-  await navigate(page, '/')
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await expect(page.locator('#panic')).toContainText('titleBarHeightPx')
   const untouched = await page.locator('main').evaluate((main) => ({
     shell: main.dataset.shell,

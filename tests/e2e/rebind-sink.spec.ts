@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import type { ShellWm } from '../../src/ui'
-import { LayoutMode, ShellMode, WmCommandKind } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode, WmCommandKind } from '../../src/wm'
 import { closeWaylandWindow, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   expectNoWaylandLeaks,

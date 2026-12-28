@@ -3,7 +3,7 @@ import { RELEASE_ORIGIN } from '../../scripts/release-pin'
 import { Mode, type HomeDefault } from '../../src/session/catalog'
 import { Kind } from '../../src/session/disk'
 import { HOME } from '../../src/session/storage'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { runShellCapture, submit } from './console'
 import { navigate } from './navigation'
 import {

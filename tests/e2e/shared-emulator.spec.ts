@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { FIRST_FILES_ID } from '../../src/early/contract'
 import { LayoutMode } from '../../src/wm'
 import { command, submit } from './console'
 import {
@@ -60,15 +61,19 @@ test('the first terminal requests its renderer before the emulator has loaded', 
 }) => {
   const renderer = await holdAsset(page, '**/assets/renderer-*.js')
   const emulator = await holdAsset(page, TERMINAL_WASM)
-  // After the boot menu the page asks for no file ahead, so these requests are the terminal's own.
-  await navigate(page, '/?boot=menu')
-  await page.getByRole('button', { name: /Boot Desktop \(GUI\)/ }).click()
-  await waitForAsset(page, emulator)
-  await waitForAsset(page, renderer)
-  // Neither renderer code nor the emulator may block the field that accepts startup typing.
-  await expect(page.getByLabel('Terminal input', { exact: true })).toBeFocused()
-  renderer.release()
-  emulator.release()
+  try {
+    await navigate(page, '/?boot=menu')
+    // Remove the preload list before selection so these requests must come from the terminal.
+    await page.locator('#' + FIRST_FILES_ID).evaluate((list) => list.remove())
+    await page.getByRole('button', { name: /Boot Desktop \(GUI\)/ }).click()
+    await waitForAsset(page, emulator)
+    await waitForAsset(page, renderer)
+    // Neither renderer code nor the emulator may block the field that accepts startup typing.
+    await expect(page.getByLabel('Terminal input', { exact: true })).toBeFocused()
+  } finally {
+    renderer.release()
+    emulator.release()
+  }
   await ready(page)
 })
 

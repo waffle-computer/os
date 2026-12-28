@@ -3,7 +3,7 @@ import { cat, command, runShellCapture, screen, submit } from './console'
 import { WORKSPACE } from '../../src/session/storage'
 import { Phase, Wait } from '../../src/session/state'
 import { LiveConfirm, NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { navigate } from './navigation'
 import {

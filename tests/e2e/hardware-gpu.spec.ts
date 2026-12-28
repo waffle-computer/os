@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
+import { openDesktop } from './desktop'
 import { HARDWARE_GPU_TAG } from './gpu-mode'
-import { open, test } from './workspace'
+import { test } from './workspace'
 
 /** SwiftShader reports the `google` vendor. */
 const SOFTWARE_VENDORS = ['google']
@@ -77,7 +78,7 @@ test(
   'real WebGPU adapter backs the page and display Workers',
   { tag: HARDWARE_GPU_TAG },
   async ({ page }, testInfo) => {
-    await open(page)
+    await openDesktop(page)
     const reports = await adapterReports(page)
     await testInfo.attach('webgpu-adapter.json', {
       body: JSON.stringify(reports, null, 2),
