@@ -1,34 +1,23 @@
 import { expect, mock, spyOn, test } from 'bun:test'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase, Remedy } from '../../src/session/state'
+import { ShellMode } from '../../src/shell-mode'
 import { FieldEvent } from '../../src/terminal/typing'
 import type { Prompt } from '../../src/ui/confirm-bar'
-import { consoleTarget } from '../../src/ui/console'
-import { createShellHost } from '../../src/ui/page-host'
 import { mountPrompts, type PromptBuilder, type PromptPresentation } from '../../src/ui/prompt-view'
 import { LiveConfirm, offerPresentationRetry, RecoveryBanner } from '../../src/ui/recovery'
-import { SessionStart } from '../../src/ui/session-start'
-import { defaultPrompt } from '../../src/ui/shared-defaults'
-import {
-  createStubSession,
-  desktopPage,
-  openControlledFakeTerminal,
-  prepareControlledFakeTerminal,
-} from './fixtures/desktop'
+import { defaultPrompt, defaultPrompts } from '../../src/ui/shared-defaults'
+import { consolePage } from './fixtures/console-page'
+import { createStubSession } from './fixtures/desktop'
 import { FakeEvent, type FakeElement } from './wm/fake-dom'
 
-await mock.module('../../src/terminal/terminal', () => ({
-  openTerminal: openControlledFakeTerminal,
-  prepareTerminal: prepareControlledFakeTerminal,
-}))
-
 function promptPage() {
-  const page = desktopPage()
-  const { roots, slots } = page
-  const panic = document.createElement('pre')
-  panic.hidden = true
-  document.body.append(panic)
-  const session = createStubSession({ phase: Phase.Ready, bootId: 1 })
+  const session = createStubSession(
+    { phase: Phase.Ready, bootId: 1 },
+    {
+      onClose: () => Object.assign(session, { state: { phase: Phase.Closed } }),
+    },
+  )
   const writeInput = mock(async (_bytes: Uint8Array) => {})
   Object.assign(session, {
     attached: true,
@@ -36,33 +25,20 @@ function promptPage() {
     writeInput,
   })
   const report = mock((error: unknown) => {
-    offerPresentationRetry(panic, error, () => attach(), host.signal, consoleTarget.mode)
+    offerPresentationRetry(panic, error, () => page.attach(), page.signal, ShellMode.Console)
   })
-  const host = createShellHost({ roots, target: consoleTarget, onPresentationError: report })
-  function attach(prompts: PromptPresentation = consoleTarget.defaults.prompts) {
-    return host.attach(slots, { ...consoleTarget.defaults, prompts })
-  }
-  async function start() {
-    const open = SessionStart.prototype.open
-    using load = spyOn(SessionStart.prototype, 'open')
-    load.mockImplementation(function (this: SessionStart) {
-      return open.call(this, async () => session)
-    })
-    await host.start()
-  }
+  const page = consolePage(session, report)
+  const panic = document.createElement('pre')
+  panic.hidden = true
+  document.body.append(panic)
   return {
     ...page,
     session,
     writeInput,
     report,
     panic,
-    attach,
-    start,
+    attach: (prompts: PromptPresentation) => page.attach(undefined, prompts),
     ask: () => session.confirmations!.confirmReset(new AbortController().signal),
-    async [Symbol.asyncDispose]() {
-      Object.assign(session, { state: { phase: Phase.Closed } })
-      await host.shutdown()
-    },
   }
 }
 
@@ -155,7 +131,7 @@ test('an obsolete prompt that throws after replacing itself cannot retire its su
     const update = (prompt: Prompt | null) => {
       if (!prompt) return
       child.abort()
-      consoleTarget.defaults.prompts(context, signal)
+      defaultPrompts(context, signal)
       throw new Error('Retired prompt')
     }
     context.bar.attach(() => ({ update, dispose() {} }), child.signal)
