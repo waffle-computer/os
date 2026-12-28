@@ -63,8 +63,11 @@ export function Places(props: NavigationProps) {
 }
 
 function Trail(props: NavigationProps) {
+  const folder = createMemo(() => props.state.path)
   const paths = createMemo(() =>
-    props.state.path.split('/').map((_, i, all) => all.slice(0, i + 1).join('/')),
+    folder()
+      .split('/')
+      .map((_, i, all) => all.slice(0, i + 1).join('/')),
   )
   return (
     <nav class='wf-trail' aria-label='Current folder'>
