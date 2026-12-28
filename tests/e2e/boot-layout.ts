@@ -115,8 +115,19 @@ export async function doubleText(page: Page) {
   await expect(root).toHaveCSS('font-size', px + 'px')
 }
 
+type Press = (x: number, y: number) => Promise<void>
+
+export function repeatResetPress(page: Page, touch: boolean) {
+  const press: Press = (x, y) => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
+  return checkResetPress(page, press)
+}
+
+export function repeatResetEdge(page: Page, tap: Press) {
+  return checkResetPress(page, tap, { x: 175, inset: 3 })
+}
+
 /** Use the same screen coordinates twice, even if the first press replaces the whole menu. */
-export async function repeatResetPress(page: Page, touch: boolean) {
+async function checkResetPress(page: Page, press: Press, edge?: { x: number; inset: number }) {
   const boot = page.locator('#bootloader')
   const target = boot.getByRole('button', { name: /Reset workspace/ })
   const cancel = boot.getByRole('button', { name: /^Cancel$/i })
@@ -132,10 +143,9 @@ export async function repeatResetPress(page: Page, touch: boolean) {
     return { top: Math.max(row.top, viewport.top), bottom: Math.min(row.bottom, viewport.bottom) }
   })
   expect(bottom).toBeGreaterThan(top)
-  const x = 150
-  const y = (top + bottom) / 2
-  const press = () => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
-  await press()
+  const x = edge?.x ?? 150
+  const y = edge ? Math.floor(bottom) - edge.inset : (top + bottom) / 2
+  await press(x, y)
   await expect(cancel).toBeFocused()
   await expect(confirm).toBeVisible()
   const secondHit = await page.evaluate(
@@ -143,11 +153,12 @@ export async function repeatResetPress(page: Page, touch: boolean) {
     { x, y },
   )
   expect(secondHit).toBeUndefined()
-  await press()
+  await press(x, y)
   await expect(boot).toHaveAttribute('data-boot-view', 'reset')
   await expect(confirm).toBeEnabled()
   await expect(confirm).not.toBeFocused()
   expect(page.url()).toBe(url)
-  expect((await cancel.boundingBox())!.y).toBeGreaterThanOrEqual(bottom)
-  expect((await confirm.boundingBox())!.y).toBeGreaterThanOrEqual(bottom)
+  const clearance = edge ? 45 : 0
+  expect((await cancel.boundingBox())!.y - bottom).toBeGreaterThanOrEqual(clearance)
+  expect((await confirm.boundingBox())!.y - bottom).toBeGreaterThanOrEqual(clearance)
 }
