@@ -944,7 +944,7 @@ export class PointerSensor implements EventListenerObject {
     const padding = this.#isPadding(event, hit)
     const grabbed = this.#fromGrab
     if (grabbed) event.stopPropagation()
-    if (chrome || padding || grabbed) event.preventDefault()
+    if (chrome || isAction(hit.part) || padding || grabbed) event.preventDefault()
   }
 
   /** The menu that another button opens would take the pointer away from the window it holds. */

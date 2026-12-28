@@ -1,10 +1,16 @@
-import { ResizeEdge, type ResizeEdgeValue } from '../contract'
+import {
+  ResizeEdge,
+  WindowStateKey,
+  type ResizeEdgeValue,
+  type WindowStateKeyValue,
+} from '../contract'
 
 /** Bind committed elements. Each return value releases only that registration. */
 export interface FrameBindings {
   title(element: HTMLElement): () => void
   control(element: HTMLElement): () => void
   close(element: HTMLElement): () => void
+  minimize(element: HTMLElement): () => void
   maximize(element: HTMLElement): () => void
   fullscreen(element: HTMLElement): () => void
   edge(element: HTMLElement, edge: Exclude<ResizeEdgeValue, typeof ResizeEdge.None>): () => void
@@ -17,6 +23,7 @@ export const WmPart = {
   Title: 'title',
   Control: 'control',
   Close: 'close',
+  Minimize: 'minimize',
   Maximize: 'maximize',
   Fullscreen: 'fullscreen',
   Body: 'body',
@@ -25,9 +32,16 @@ export const WmPart = {
 
 export type WmPartValue = (typeof WmPart)[keyof typeof WmPart]
 
+/** The state each title-bar toggle flips. */
+export const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
+  [WmPart.Minimize, WindowStateKey.Minimized],
+  [WmPart.Maximize, WindowStateKey.Maximized],
+  [WmPart.Fullscreen, WindowStateKey.Fullscreen],
+])
+
 /** Window actions keep the client's DOM focus. A host control keeps native focus and editing. */
 export function isAction(part: WmPartValue): boolean {
-  return part === WmPart.Close || part === WmPart.Maximize || part === WmPart.Fullscreen
+  return part === WmPart.Close || TOGGLE_PARTS.has(part)
 }
 
 /** The same registration throughout a press, including on nested targets. */
@@ -86,6 +100,7 @@ export class FrameTargets {
       title: (el) => register(el, WmPart.Title, bar),
       control: (el) => this.#control(el, signal, register(el, WmPart.Control, bar)),
       close: (el) => register(el, WmPart.Close, bar),
+      minimize: (el) => register(el, WmPart.Minimize, bar),
       maximize: (el) => register(el, WmPart.Maximize, bar),
       fullscreen: (el) => register(el, WmPart.Fullscreen, bar),
       edge: (el, edge) => register(el, WmPart.Edge, grips, edge),

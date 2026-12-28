@@ -15,9 +15,9 @@ import {
   FrameTargets,
   isAction,
   PART_CLICK,
+  TOGGLE_PARTS,
   WmPart,
   type PartHit,
-  type WmPartValue,
 } from '../sensors/parts'
 import type { OutputDrag } from './output-drag'
 import type { DragPoint, HeldWindow } from '../sensors/pointer'
@@ -95,12 +95,6 @@ const LayerScroll = {
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
 const WINDOW_TOP = '--wos-window-top'
-
-/** The state each title-bar toggle flips. */
-const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
-  [WmPart.Maximize, WindowStateKey.Maximized],
-  [WmPart.Fullscreen, WindowStateKey.Fullscreen],
-])
 
 /** A slide decided while writing a frame, started once the strip has its new scroll. */
 interface PendingSlide {
@@ -905,12 +899,23 @@ export class FrameView {
     if (!hit || !isAction(hit.part)) return
     if (!this.#actions.takeActivation(event, hit)) return
     event.stopPropagation()
+    const { windowId: id } = hit
     const state = TOGGLE_PARTS.get(hit.part)
-    if (state === undefined) {
-      this.#actions.close(hit.windowId)
-      return
+    if (state === undefined) return this.#actions.close(id)
+    if (state !== WindowStateKey.Minimized) return this.#actions.toggle(id, state)
+    // Minimize never raises its target. Only a keyboard user on the disappearing
+    // button needs the already focused client in this document to reclaim focus.
+    const commands: WmCommand[] = [{ kind: WmCommandKind.ToggleState, id, state }]
+    const focused = this.#actions.focusedId()
+    if (
+      focused &&
+      focused !== id &&
+      this.#frames.has(focused) &&
+      hit.element.contains(this.#doc.activeElement)
+    ) {
+      commands.push({ kind: WmCommandKind.Focus, id: focused, keepLayers: true })
     }
-    this.#actions.toggle(hit.windowId, state)
+    this.#actions.run(commands)
   }
 
   /** Double-clicking a title bar maximizes or restores its window. */
