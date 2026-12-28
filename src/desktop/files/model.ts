@@ -316,6 +316,18 @@ export class FilesModel {
     this.update(navigation)
   }
 
+  private retainEntries(path: string, listing: readonly FileEntry[]) {
+    if (path !== this.current.path || !this.all.length || !listing.length) return listing
+    // A path keeps its row, but an open edit must keep its original inode.
+    const previous = new Map<string, FileEntry>()
+    for (const entry of this.all) previous.set(entry.path, entry)
+    return listing.map((entry) => {
+      const old = previous.get(entry.path)
+      if (old?.ino === entry.ino && old.kind === entry.kind && old.name === entry.name) return old
+      return entry
+    })
+  }
+
   private async load(target: string, mode: Load = Load.Open): Promise<void> {
     if (this.disposed || this.current.saving) return
     this.preserveRefresh()
@@ -331,11 +343,12 @@ export class FilesModel {
       const file = !folder && (await this.port.kind(target)) === Kind.File
       if (this.loading !== request) return
       const path = file ? target.slice(0, target.lastIndexOf('/')) : target
-      const entries = await this.port.list(path)
+      const listing = await this.port.list(path)
       listedTarget = true
       if (this.loading !== request) return
-      const home = path === HOME_PATH ? entries : await this.port.list(HOME_PATH)
+      const home = path === HOME_PATH ? listing : await this.port.list(HOME_PATH)
       if (this.loading !== request) return
+      const entries = this.retainEntries(path, listing)
       const preview = file ? await this.preview(entries, target) : undefined
       const places = await this.places(home, path)
       if (this.loading !== request) return

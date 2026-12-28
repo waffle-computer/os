@@ -9,6 +9,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createStore,
   For,
   Match,
   onSettled,
@@ -148,7 +149,8 @@ function Preview(props: { name: string; text: string; canFocus?: () => boolean }
 
 export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }) {
   const model = createMemo(() => props.model)
-  const [state, setState] = createSignal(() => model().state)
+  // Track state fields separately and leave captured entries as immutable snapshots.
+  const [state, setState] = createStore<FilesState>(() => model().state, null, { shallow: true })
   const [edit, setEdit] = createSignal<Edit>()
   const [searching, setSearching] = createSignal(false)
   let previousFocus: HTMLElement | null = null
@@ -165,7 +167,7 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
       if (location?.path !== next.path || location.preview?.entry.path !== next.preview?.entry.path)
         reset(next)
       location = next
-      setState(next)
+      setState(() => next)
     })
   })
 
@@ -194,39 +196,39 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
     if (event.key !== ESCAPE || event.isComposing) return
     if (edit()) return close()
     if (searching()) return toggle()
-    if (state().preview) void model().closePreview()
+    if (state.preview) void model().closePreview()
   }
 
-  const count = () => state().entries.length
+  const count = () => state.entries.length
   return (
     <div class='w-files' onKeyDown={escape}>
       <div class='wf-shell' inert={Boolean(edit())}>
-        <Places model={model()} state={state()} />
+        <Places model={model()} state={state} />
         <div class='wf-directory'>
-          <Toolbar model={model()} state={state()} searching={searching()} toggle={toggle} />
-          <Show when={state().watchWarning}>
+          <Toolbar model={model()} state={state} searching={searching()} toggle={toggle} />
+          <Show when={state.watchWarning}>
             <div class='wf-error' role='status'>
-              {state().watchWarning}
+              {state.watchWarning}
             </div>
           </Show>
-          <Show when={state().error && !edit()}>
+          <Show when={state.error && !edit()}>
             <div class='wf-error' role='alert'>
-              {state().error}
+              {state.error}
               <button aria-label='Dismiss error' onClick={() => model().clearError()}>
                 <X size={15} />
               </button>
             </div>
           </Show>
           <Show
-            when={state().preview}
+            when={state.preview}
             fallback={
-              <ul class='wf-items' data-view={state().view} aria-label='Folder contents'>
+              <ul class='wf-items' data-view={state.view} aria-label='Folder contents'>
                 <For
-                  each={state().entries}
+                  each={state.entries}
                   keyed={(entry) => entry.path}
                   fallback={
                     <li class='wf-empty'>
-                      {state().filter ? 'No matching files' : 'This folder is empty'}
+                      {state.filter ? 'No matching files' : 'This folder is empty'}
                     </li>
                   }
                 >
@@ -246,13 +248,13 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
             )}
           </Show>
           <div class='wf-status'>
-            <bdi>{state().preview?.entry.path ?? state().path}</bdi>
-            <Show when={!state().preview}>
+            <bdi>{state.preview?.entry.path ?? state.path}</bdi>
+            <Show when={!state.preview}>
               <span aria-live='polite'>
                 {count()} {count() === 1 ? 'item' : 'items'}
               </span>
             </Show>
-            <Actions model={model()} entry={state().preview?.entry} begin={begin} />
+            <Actions model={model()} entry={state.preview?.entry} begin={begin} />
           </div>
         </div>
       </div>
@@ -261,8 +263,8 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
           <EditForm
             edit={current}
             model={model()}
-            saving={state().saving}
-            error={state().error}
+            saving={state.saving}
+            error={state.error}
             begin={begin}
             close={close}
           />

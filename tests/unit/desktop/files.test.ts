@@ -566,3 +566,62 @@ test('a failed Forward during a Home refresh still updates the listing and Place
   await refreshed
   expect(model.state).toMatchObject({ path: '~', canForward: false, entries: [], places: ['~'] })
 })
+
+test('one insertion among 129 entries changes only the new row, even across a selective filter', async () => {
+  const { model, root } = await fixture()
+  for (let i = 0; i < 128; i++) await root.mkdir('home/user/dir-' + i)
+  await model.open('~')
+  const original = new Set(model.state.entries)
+  expect(original.size).toBe(129)
+  const retained = () => model.state.entries.filter((entry) => original.has(entry)).length
+  await root.mkdir('home/user/added')
+  await model.open('~')
+  expect(model.state.entries).toHaveLength(130)
+  expect(retained()).toBe(129)
+  const added = model.state.entries.find((entry) => entry.name === 'added')!
+  model.setFilter('added')
+  await root.mkdir('home/user/hidden')
+  const refreshed = until(model, (state) => state.places.includes('~/hidden'))
+  model.reload()
+  await refreshed
+  expect(model.state.entries).toHaveLength(1)
+  expect(model.state.entries[0]).toBe(added)
+  model.setFilter('')
+  expect(model.state.entries).toHaveLength(131)
+  expect(retained()).toBe(129)
+  const unchanged = model.state.entries
+  await model.open('~')
+  expect(model.state.entries.every((entry, i) => entry === unchanged[i])).toBe(true)
+})
+
+test('a replacement at the same path cannot retarget a captured rename or removal', async () => {
+  const { model, port, root } = await fixture()
+  await model.create('notes', Kind.File, 'draft')
+  const captured = model.state.entries.find((entry) => entry.name === 'notes')!
+  const original = captured.ino
+  await port.create('~', 'incoming', Kind.File, 'replacement')
+  await root.rename('home/user/incoming', 'home/user/notes')
+  await model.open('~')
+  const replacement = model.state.entries.find((entry) => entry.path === captured.path)!
+  expect(replacement.ino).not.toBe(original)
+  expect(captured.ino).toBe(original)
+  expect(await model.rename(captured, 'edited')).toBe(false)
+  expect(await model.remove(captured)).toBe(false)
+  expect(await port.read(replacement.path)).toBe('replacement')
+  await model.open(replacement.path)
+  expect(model.state.preview?.entry).toBe(replacement)
+  expect(model.state.preview?.text).toBe('replacement')
+})
+
+test('entry reuse stops at a folder or model change even for the same inode', async () => {
+  const { model, disk } = await fixture()
+  const original = model.state.entries[0]!
+  const other = await FilesModel.create(await desktopFiles(disk, '/home/user'))
+  cleanup.push(() => other.dispose())
+  expect(other.state.entries[0]).toEqual(original)
+  expect(other.state.entries[0]).not.toBe(original)
+  await model.open(original.path)
+  await model.back()
+  expect(model.state.entries[0]).toEqual(original)
+  expect(model.state.entries[0]).not.toBe(original)
+})
