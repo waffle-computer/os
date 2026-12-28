@@ -6,6 +6,7 @@ import type {
   TerminalKeyInput,
 } from 'ghostty-webgpu'
 import { TerminalSession } from 'ghostty-webgpu/core'
+import { createDomInputController } from '../../node_modules/ghostty-webgpu/dist/dom/input.js'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { stroke } from '../../src/terminal/keys'
@@ -561,15 +562,29 @@ test('handing the same textarea back keeps in-progress IME text out of Console',
 })
 
 test.each([
-  { outcome: 'commit', result: '你', expected: ['input 你', 'input x'] },
-  { outcome: 'cancel', result: '', expected: ['input x'] },
-])('a borrowed IME can $outcome after the Console parser resets', async ({ result, expected }) => {
+  { outcome: 'commit', result: '你', trailing: false },
+  { outcome: 'commit with a trailing input', result: '你', trailing: true },
+  { outcome: 'cancel', result: '', trailing: false },
+])('a borrowed IME can $outcome after the Console parser resets', async ({ result, trailing }) => {
   const { view, session, terminal, calls, doc, borrow } = await consoleInput()
   const { textarea } = terminal
-  // The live input listener must receive the browser's final edit and the next keystroke.
-  textarea.addEventListener('input', (event) => {
-    if (!event.isComposing && textarea.value) session.sendInput(textarea.value)
+  const controller = createDomInputController({
+    session,
+    textarea: textarea as unknown as HTMLTextAreaElement,
+    signal: new AbortController().signal,
+    onError(error) {
+      throw error
+    },
   })
+  function compositionInput(data: string, isComposing: boolean) {
+    textarea.value = data
+    textarea.dispatchEvent(
+      Object.assign(new FakeEvent('input', { isComposing }), {
+        inputType: 'insertCompositionText',
+        data,
+      }),
+    )
+  }
   session.write('\x1b[>31u\x1b[?2004h')
   view.focus()
   const field = borrow()
@@ -580,23 +595,36 @@ test.each([
     field.keys.press('Enter')
     field.keys.toggleControl()
     textarea.dispatchEvent(new FakeEvent('compositionstart'))
-    textarea.value = 'ni'
-    textarea.dispatchEvent(new FakeEvent('input', { isComposing: true }))
+    compositionInput('ni', true)
     expect(calls).toBeEmpty()
-    field.handTo(view, () => session.reset())
+    field.handTo(view, () => {
+      // Terminal.reset() resets its DOM controller before resetting the parser.
+      controller.resetTransientState()
+      session.reset()
+    })
     expect(doc.activeElement).toBe(textarea)
+    expect(textarea.value).toBe('')
     const accepted = ['input ready', 'input \r']
     expect(calls).toEqual(accepted)
-    textarea.value = result
+    compositionInput(result, true)
+    expect(calls).toEqual(accepted)
     textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: result }))
-    textarea.dispatchEvent(new FakeEvent('input'))
+    if (trailing) compositionInput(result, false)
     expect(view.keys.controlArmed).toBe(true)
     view.keys.toggleControl()
-    textarea.value = 'x'
-    textarea.dispatchEvent(new FakeEvent('input'))
-    expect(calls).toEqual(accepted.concat(expected))
+    textarea.dispatchEvent(new FakeEvent('keydown', { key: 'x', code: 'KeyX' }))
+    textarea.dispatchEvent(new FakeEvent('keyup', { key: 'x', code: 'KeyX' }))
+    const sent = accepted.concat(result ? ['input 你', 'input x'] : ['input x'])
+    expect(calls).toEqual(sent)
+
+    // The next composition belongs entirely to Ghostty, even in the same task.
+    textarea.dispatchEvent(new FakeEvent('compositionstart'))
+    compositionInput('新', true)
+    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: '新' }))
+    expect(calls).toEqual(sent.concat('input 新'))
   } finally {
     field.remove()
+    controller.dispose()
     view.dispose()
     session.dispose()
   }

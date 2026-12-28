@@ -11,7 +11,7 @@ import { bindTyping, FieldEvent } from '../terminal/typing'
 import type { KeyTarget } from './accessory'
 import { TypingQueue, type EarlyInput } from './early-input'
 
-const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
+const InputKind = { Key: 'key', Text: 'text', Paste: 'paste', Composition: 'composition' } as const
 
 const PLAIN_TEXT = 'text/plain'
 const NEWLINE = '\n'
@@ -58,6 +58,43 @@ function holdEdit(event: Event): void {
   event.stopImmediatePropagation()
 }
 
+/** Ghostty never saw this composition start. Keep its final edit until the IME decides. */
+function finishBorrowedComposition(field: HTMLTextAreaElement, view: FieldSuccessor) {
+  const pending = new AbortController()
+  const options = { signal: pending.signal, capture: true }
+  let settled: ReturnType<typeof setTimeout> | undefined
+  const release = () => {
+    clearTimeout(settled)
+    pending.abort()
+  }
+  field.addEventListener(FieldEvent.Blur, release, options)
+  field.addEventListener(FieldEvent.CompositionStart, release, options)
+  field.addEventListener(
+    FieldEvent.Input,
+    (event) => {
+      const input = event as InputEvent
+      // A reset can end composition without an end event. Let the next ordinary edit through.
+      if (!input.isComposing && !input.inputType?.includes('Composition')) return release()
+      holdEdit(event)
+      if (settled !== undefined) field.value = ''
+    },
+    options,
+  )
+  field.addEventListener(
+    FieldEvent.CompositionEnd,
+    (event) => {
+      holdEdit(event)
+      if (settled !== undefined) return
+      // The same commit can produce a trailing composition input in this task.
+      settled = setTimeout(release)
+      field.value = ''
+      if (event.data) view.type({ type: InputKind.Composition, text: event.data })
+    },
+    options,
+  )
+  return release
+}
+
 /**
  * Takes keys, pastes and text in order until the view can encode them. During a parser reset
  * it borrows the live textarea. Before the view opens it creates its own stand-in.
@@ -71,6 +108,7 @@ export class EarlyField {
   readonly #enabled: () => boolean
   readonly #typing: ReturnType<typeof bindTyping | typeof borrowField>
   readonly #borrowedKeys?: View['keys']
+  #releaseComposition?: () => void
   #removed = false
   #composing = false
 
@@ -142,11 +180,13 @@ export class EarlyField {
 
   /** Release listeners in a disappearing window without blurring or removing its active field. */
   retireDocument(): void {
+    this.#releaseComposition?.()
     this.#typing.dispose()
   }
 
   /** Drop the unfinished edit, keeping everything already accepted for handoff. */
   retireInput(): void {
+    this.#releaseComposition?.()
     if (this.#typing.signal.aborted) return
     this.#composing = false
     this.#field.value = ''
@@ -163,10 +203,13 @@ export class EarlyField {
     }
     beforeEncoding?.()
     for (const input of this.#typed.take()) view.type(input)
+    const pending = this.#borrowedKeys && this.#composing && this.#enabled()
     this.remove()
+    if (pending) this.#releaseComposition = finishBorrowedComposition(this.#field, view)
   }
 
   remove(): void {
+    this.#releaseComposition?.()
     this.#removed = true
     if (this.#typing.signal.aborted) return
     this.#typing.dispose()
