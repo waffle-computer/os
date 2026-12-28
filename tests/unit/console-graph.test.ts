@@ -16,6 +16,7 @@ const TEXT = '/src/ui/console.ts'
 const WINDOW = '/src/wm/engine/engine.ts'
 const SOLID = '/node_modules/solid-js/index.js'
 const RUNTIME = '/node_modules/@waffle-os/runtime/'
+const RENDER = '/node_modules/ghostty-webgpu/dist/render/'
 const GPU = RUNTIME + 'kernel/graphics/calls.ts'
 const PROGRAM = RUNTIME + 'kernel/worker/worker.ts'
 const SUPPORT = RUNTIME + 'browser/worker/support.ts'
@@ -143,17 +144,57 @@ test.each([
   SOLID,
   '/src/compositor/host.ts',
   '/src/session/wayland.ts',
+  '/src/terminal/picture.ts',
   '/src/ui/desktop.css',
   RUNTIME + 'kernel/page/api/windows/open.ts',
+  RUNTIME + 'kernel/graphics/connection.ts',
+  RUNTIME + 'kernel/graphics/sleepers.ts',
+  RUNTIME + 'browser/display/protocol.ts',
   RUNTIME + 'browser/gpu/transport.ts',
-  '/ghostty-webgpu/dist/render/webgpu/renderer.js',
-  '/ghostty-webgpu/dist/render/webgl/renderer.js',
-  '/ghostty-webgpu/dist/render/pixels/kernel.js',
-  '/ghostty-webgpu/dist/render/pixels/stamp-target.js',
+  RENDER + 'webgpu/renderer.js',
+  RENDER + 'webgl/renderer.js',
+  RENDER + 'pixels/kernel.js',
+  RENDER + 'pixels/stamp-target.js',
+  RENDER + 'shaders/webgl.js',
+  RENDER + 'shaders/glyph.wgsl.js',
+  RENDER + 'shared/instances/upload-ranges.js',
+  RENDER + 'shared/atlas/canvas-rasterizer.js',
+  RENDER + 'shared/frame-coordinator.js',
+  RENDER + 'shared/font-identity.js',
 ])('production rejects a shared chunk containing %s, regardless of facade or file name', (id) => {
   const { bundle, build } = fixture()
   bundle[EXTRA] = script(EXTRA, PAGE, { moduleIds: [PAGE, id] })
   expect(build).toThrow(id)
+})
+
+test('Canvas row helpers and the kernel dispatch tables remain usable by Console', () => {
+  const { bundle, build, workers } = fixture()
+  const dispatch = ['imports', 'install', 'messages', 'questions'].map(
+    (file) => RUNTIME + 'kernel/graphics/' + file + '.ts',
+  )
+  workers.record({
+    [WORKER]: script(WORKER, PROGRAM, {
+      isEntry: true,
+      moduleIds: dispatch.concat(PROGRAM, RUNTIME + 'kernel/worker/admission/office.ts'),
+      dynamicImports: [GRAPHICS],
+    }),
+  })
+  const canvas = RENDER + 'canvas/renderer.js'
+  bundle[EXTRA] = script(EXTRA, canvas, {
+    moduleIds: dispatch.concat(
+      RUNTIME + 'kernel/page/api/windows.ts',
+      canvas,
+      RENDER + 'shared/row-renderer.js',
+      RENDER + 'shared/gpu-frame.js',
+      RENDER + 'shared/atlas/types.js',
+      RENDER + 'shared/instances/types.js',
+      RENDER + 'pixels/kernel-source.js',
+    ),
+  })
+  const graph = build()
+  expect(graph.allowed).toContain('/' + WORKER)
+  expect(graph.allowed).toContain('/' + EXTRA)
+  expect(graph.forbidden).toContain('/' + GRAPHICS)
 })
 
 test('a static edge into a dynamic target and flattened Desktop CSS both fail the build', () => {

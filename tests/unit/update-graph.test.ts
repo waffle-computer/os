@@ -49,7 +49,9 @@ const RENDERERS = files
   .filter((file) => /^(?:renderer|fallback)-[\w-]{8}\.js$/.test(file))
   .map((file) => '/assets/' + file)
 const EMULATOR = [asset('ghostty-vt', 'wasm'), asset('bridge', 'wasm')]
-const CANVAS = RENDERERS.filter((file) => allowed.includes(file))
+// Identify Canvas independently of the manifest under test. Only Canvas can switch to pixel stamps.
+const STAMPS = asset('stamp-target')
+const CANVAS = RENDERERS.filter((file) => importsOf(file, 'dynamic-import').includes(STAMPS))
 
 function collectGraph(roots: readonly string[], seen: Set<string>) {
   const pending = Array.from(roots)
@@ -61,8 +63,7 @@ function collectGraph(roots: readonly string[], seen: Set<string>) {
     expected.add(path)
     pending.push(...(STYLESHEETS.get(path) ?? []))
     if (!path.endsWith('.js')) continue
-    const code = readFileSync('dist' + path, 'utf8')
-    pending.push(...staticImports(path, code))
+    pending.push(...importsOf(path))
   }
   return expected
 }
@@ -77,6 +78,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   const indexEntry = asset('index')
   expect(RENDERERS).toHaveLength(5)
   expect(CANVAS).toHaveLength(1)
+  expect(RENDERERS.filter((file) => allowed.includes(file))).toEqual(CANVAS)
   const named = (...stems: readonly string[]) => stems.map((stem) => asset(stem))
   const chains = [
     [[PageLoad.Bootloader, named('bootloader')]],
@@ -108,9 +110,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
 
   const [network] = graph(SystemLoad.Network)
   expect(network).toMatch(/^\/assets\/start-/)
-  expect(staticImports(network!, readFileSync('dist' + network, 'utf8'))).toContain(
-    networkDependency('dist'),
-  )
+  expect(importsOf(network!)).toContain(networkDependency('dist'))
 })
 
 test('the HTML parser can request only the entry and one Latin font', async () => {
@@ -152,7 +152,7 @@ test('firmware and Console stay independent of the Solid desktop', () => {
   const indexCode = readFileSync('dist' + asset('index'), 'utf8')
   expect(indexCode).not.toContain('CorruptDisk')
   expect(indexCode).not.toContain('OPFS storage')
-  expect(staticImports(asset('index'), indexCode)).toEqual([])
+  expect(importsOf(asset('index'))).toEqual([])
   const needed = graph(PageLoad.Presentation)
   expect(needed).toContain(PRESENTATION)
   expect(needed).toContain(asset('host'))
@@ -220,7 +220,7 @@ test('Desktop alone owns window controls, Wayland, system messages and the pixel
     asset('compositor-worker'),
     asset('canvas-compose', 'wasm'),
     asset('canvas-compose-scalar', 'wasm'),
-    asset('stamp-target'),
+    STAMPS,
   ]) {
     expect(forbidden).toContain(file)
   }
@@ -229,9 +229,9 @@ test('Desktop alone owns window controls, Wayland, system messages and the pixel
   expect(allowed).toContain(FONT)
 })
 
-function staticImports(path: string, code: string) {
+function importsOf(path: string, kind = 'import-statement') {
   return scan
-    .scan(code)
-    .imports.filter((item) => item.kind === 'import-statement')
+    .scan(readFileSync('dist' + path, 'utf8'))
+    .imports.filter((item) => item.kind === kind)
     .map((item) => posix.resolve(posix.dirname(path), item.path))
 }

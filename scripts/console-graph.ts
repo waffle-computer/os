@@ -20,11 +20,24 @@ export interface ConsoleGraph {
 const PRESENTATION =
   /\/(?:src\/desktop|node_modules\/(?:@solidjs|solid-js|@kobalte|@lucide\/solid|@fontsource-variable\/geist))\//
 const WINDOWING =
-  /\/src\/(?:(?:wm|compositor)\/|session\/wayland\.|ui\/(?:desktop[.-]|system-log\.|terminals\.|(?:terminal|wayland)-transfer\.|shell\/(?:wm|desktop-[\w-]+|outputs|launcher|default-launcher|top-bar|card-look)\.))/
+  /\/src\/(?:(?:wm|compositor)\/|session\/wayland\.|terminal\/picture\.|ui\/(?:desktop[.-]|system-log\.|terminals\.|(?:terminal|wayland)-transfer\.|shell\/(?:wm|desktop-[\w-]+|outputs|launcher|default-launcher|top-bar|card-look)\.))/
 const DISPLAY_MODULE =
   /\/@waffle-os\/runtime\/(?:browser\/(?:display|gpu)\/|kernel\/(?:page\/api\/windows\/|graphics\/(?:calls|connection|sleepers)\.ts))/
 const RENDERER =
-  /\/ghostty-webgpu\/dist\/render\/(?:(?:webgl|webgpu|dom)\/|shared\/fallback\.js|pixels\/(?!kernel-source\.js))/
+  /^(?:(?:webgl|webgpu|dom|shaders|pixels|shared\/(?:atlas|instances))\/|shared\/(?:fallback|frame-coordinator|font-identity)\.js)/
+
+/**
+ * Canvas needs GlyphWeight and the default theme. Its selector knows the compose URLs.
+ * Keep the atlas, pixel targets and shaders out of shared chunks, even behind a Canvas facade.
+ */
+function desktopRenderer(id: string): boolean {
+  const start = id.indexOf(RENDER_CODE)
+  if (start < 0) return false
+  const path = id.slice(start + RENDER_CODE.length)
+  if (path === 'shared/atlas/types.js' || path === 'shared/instances/types.js') return false
+  if (path === 'pixels/kernel-source.js') return false
+  return RENDERER.test(path)
+}
 
 // Ghostty's selector and the kernel's Windows API are shared. Only their dynamic imports are optional.
 const DEFERRED = [DESKTOP_ENTRY, PRESENTATION_ENTRY, DISPLAY].concat(DESKTOP_RENDERERS, PIXELS)
@@ -82,7 +95,7 @@ export function checkSources(entry: string, lookup: Lookup): void {
 
 function checkModules(chunk: Rolldown.OutputChunk): void {
   const unexpected = chunk.moduleIds.find(
-    (id) => windowModule(id) || DISPLAY_MODULE.test(id) || RENDERER.test(id),
+    (id) => windowModule(id) || DISPLAY_MODULE.test(id) || desktopRenderer(id),
   )
   if (unexpected) throw new Error(`Console chunk ${chunk.fileName} includes ${unexpected}`)
 }
