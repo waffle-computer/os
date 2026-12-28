@@ -61,6 +61,29 @@ Follow the [firmware handoff](boot.md#handoff). The interrupt ends before target
 
 Show Ready only when the terminal in view reports [`ShellReadiness.Ready`](owners.md#shell-readiness). The guest must start its line editor or leave a plain prompt on screen. The system can reach `Phase.Ready` and init can report `tty-started` while Bash is still starting. After 30 seconds of unparked time the terminal releases typing so a promptless program can read it. Keep showing "Starting shell…" until the guest supplies a signal or exits. Only the guest can print a prompt.
 
+#### Desktop loading screen
+
+As with [Plymouth](https://wiki.archlinux.org/title/Plymouth), a fast boot may barely show the splash. Borrow the message below the spinner from [risiOS](https://github.com/risiIndustries/plymouth-theme-risi-spinner/blob/afca11e7e4ff6ba64b13d60fa80a1f39d2e951eb/risi-bgrt.plymouth) and the rotating CSS border from [loading.io](https://github.com/loadingio/css-spinner/blob/b7a5312fb5188f23eac93cae910b7482832c6df5/src/dual-ring/index.styl). One decorative arc needs no animation package or image sequence.
+
+[Firmware](../../src/main.ts) owns the screen through target selection and loading. On the bundled Desktop, [`DesktopStage.present`](../../src/ui/desktop-stage.ts) mounts [`LiveDesktop`](../../src/desktop/live.ts) before the host opens the terminal or connects a session. This attachment can paint inside the main stage while it has no live controls. Keep Solid, styles and images behind the [presentation import](../../src/desktop/host.ts). Console, firmware and the stock Desktop keep their existing displays.
+
+[`Recovery.booting`](../../src/ui/recovery.ts) already marks progress from "Opening terminal…" through local startup. Forward [`Status.booting`](../../src/ui/status.ts) alongside the text as an optional argument to [`ShellUi.status`](../../src/ui/shell/ui.ts). The existing subscription replays the current value on attachment. Show the screen only while this flag is set and the presentation has neither a live boot nor a follower. Never infer progress from a message, a missing session or a shell still starting.
+
+Reuse the darkened wallpaper, Waffle mark, date and stacked clock from the [lock screen](../../src/desktop/panels.tsx). In [panels.css](../../src/desktop/panels.css), put a small indeterminate spinner and the current status where the unlock prompt normally sits. Keep the text legible on bright images and short screens. Stop rotation when the browser requests reduced motion or Desktop motion is off. Keep the [host status](../../src/ui/shared-defaults.ts) as the [single polite announcement](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22). Suppress its duplicate visual only while the screen is present. Leave custom prompt builders in control of their slots.
+
+Use one [Settings](../../src/desktop/preferences/index.ts) instance across loading and live controls. Bind only the loading view until admission. Paint a solid backdrop while the selected still or cached custom image decodes. Fetch a fallback only if the selection fails. Never delay startup for a wallpaper. Delete the [gallery preload](../../src/desktop/preferences/images.ts). The [picker](../../src/desktop/settings/appearance.tsx) already requests thumbnails when opened.
+
+Remove the view as soon as the flag clears, the attempt stops or changes to following, or the attachment aborts. Dispose its clock and appearance binding. Settings owns image cancellation and object URLs. On local `booted`, remove the view before `admit` transfers early typing. Preserve focus and hide the console only after that transfer. Show even a silent terminal immediately. If the kernel stops before login, leave the log, failure and available recovery actions visible. Retry shows progress only when the host starts another attempt.
+
+##### Threat model & non-goals
+
+Render host text literally. Guest output cannot drive progress. While the screen covers the log, `DesktopStage.notice` must let the host show notices in the bar. Leave prompts, waits and panic controls visible and operable. Loading takes no focus, keys, pointer events or WM layer. Only the real lock offers Unlock and takes exclusive input. No authentication, estimated percentages, minimum display time or new readiness state.
+
+##### Delivery and verification
+
+1. Test status replay, waits, cancellation, failed presentation, retry and one admission in [presentation](../../tests/unit/desktop-presentation.test.ts) and [live shell](../../tests/unit/desktop/live.test.ts) tests. Replace [gallery warming assertions](../../tests/unit/desktop/preferences-themes.test.ts) with selected-image, fallback and disposal checks.
+2. Hold the emulator in the [built boot test](../../tests/e2e/bootloader.spec.ts). Check the saved appearance, real status, reduced motion and absence of unlock controls on desktop and phone. Trace requests through F2, Console and Desktop. Require no speculative Desktop resources or unrelated wallpapers. Keep the Console and update graph checks unchanged. Verify [early typing](../../tests/e2e/early-typing.spec.ts) arrives once, recovery works before login and [locking](../../tests/e2e/solid-desktop.spec.ts) still returns to the same shell. Compare cold paint, first prompt and transfer sizes against main.
+
 ### 2. Attach Solid to the page host
 
 The [page](../../src/ui/page.ts) starts Desktop with `startPage(desktopTarget(desktopPresentation))`. The [Desktop target](../../src/ui/desktop.ts) accepts a [Solid presentation](../../src/desktop/host.ts) or uses stock controls. The presentation supplies `titleBarHeightPx` and `parts(wm, main)`. Its `mount(ctx)` returns a [`ShellUi`](../../src/ui/shell/ui.ts) for the same stage and `ShellWm`. The stage presents each output once per attachment. `ShellBinding` binds prompts, status and touch keys to the active presentation.
