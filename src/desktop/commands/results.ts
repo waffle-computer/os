@@ -1,15 +1,49 @@
 import { createMemo, createSignal, onSettled, type Accessor } from 'solid-js'
 import type { Command } from './list'
+import type { Choice } from './navigation'
+
+/** A command can leave the rendered window and return at a different position. */
+export function optionIds(listId: string) {
+  const ids = new WeakMap<Command, string>()
+  let next = 0
+  return (item: Command | undefined) => {
+    if (!item) return
+    const id = ids.get(item)
+    if (id) return id
+    const created = `${listId}-command-${next++}`
+    ids.set(item, created)
+    return created
+  }
+}
+
+/** A provider can move a choice, but only navigation should bring it back from offscreen. */
+export function revealChoice(list: () => HTMLElement) {
+  let lastTop = 0
+  return (choice: Choice | undefined, previous?: Choice) => {
+    if (!choice?.item) return
+    const element = list()
+    const row = element.querySelector('[aria-selected="true"]')
+    if (!row) return
+    const viewport = element.getBoundingClientRect()
+    const box = row.getBoundingClientRect()
+    const start = element.scrollTop
+    const wasVisible = lastTop + box.height > start && lastTop < start + viewport.height
+    lastTop = box.top - viewport.top + start
+    if (previous?.item !== choice.item || wasVisible) row.scrollIntoView({ block: 'nearest' })
+  }
+}
 
 interface Range {
   readonly start: number
   readonly end: number
 }
 
-/** Keep a viewport on either side for wheel and touch scrolling. */
+// Allow for a partially visible row and the next arrow step, in either direction.
+const OVERSCAN = 2
+
 export function resultRange(count: number, first: number, page: number): Range {
   const top = Math.min(first, Math.max(0, count - page))
-  return { start: Math.max(0, top - page), end: Math.min(count, top + 2 * page) }
+  return { start: Math.max(0, top - OVERSCAN), end: Math.min(count, top + page + OVERSCAN) }
 }
 
 /** A manually scrolled list still owns its active descendant, in logical order. */

@@ -327,27 +327,42 @@ test('command results keep the active option through wrapping, reordering and sc
     await query.press('ArrowUp')
     await expect(selected).toHaveAttribute('aria-posinset', String(size))
     await checkActive()
+    const lastId = await selected.getAttribute('id')
     await query.press('ArrowDown')
     await expect(files).toHaveAttribute('aria-selected', 'true')
     await checkActive()
 
     await query.press('ArrowUp')
     await expect(selected).toHaveAttribute('aria-posinset', String(size))
+    await expect(selected).toHaveAttribute('id', lastId!)
     await checkActive()
     const path = await selected.getAttribute('aria-description')
     expect(await home.evaluate((client) => client.create('Files.md'))).toBe(true)
     await expect(selected).toHaveAttribute('aria-setsize', String(size + 1))
     await expect(selected).toHaveAttribute('aria-description', path!)
+    await expect(selected).toHaveAttribute('id', lastId!)
     await checkActive()
+
+    // Start at the new last result, then scroll away before another higher-ranked insertion.
+    await query.fill('Files ')
+    await query.press('ArrowUp')
+    await expect(selected).toHaveAttribute('aria-posinset', String(size + 1))
+    await checkActive()
+    const pinnedId = await selected.getAttribute('id')
+    const pinnedPath = await selected.getAttribute('aria-description')
     await list.evaluate((element) => {
       element.scrollTop = 0
     })
     await expect(files).toBeInViewport({ ratio: 1 })
-    await expect(selected).toHaveAttribute('aria-description', path!)
-    await expect(query).toHaveAttribute(
-      'aria-activedescendant',
-      (await selected.getAttribute('id'))!,
-    )
+    await expect(selected).not.toBeInViewport()
+    expect(await home.evaluate((client) => client.create('Files.txt'))).toBe(true)
+    await expect(selected).toHaveAttribute('aria-setsize', String(size + 2))
+    await expect(selected).not.toHaveAttribute('aria-posinset', String(size + 1))
+    await expect(selected).toHaveAttribute('aria-description', pinnedPath!)
+    await expect(selected).toHaveAttribute('id', pinnedId!)
+    await expect(query).toHaveAttribute('aria-activedescendant', pinnedId!)
+    await expect(files).toBeInViewport({ ratio: 1 })
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(0)
     await files.hover()
     await expect(files).toHaveAttribute('aria-selected', 'true')
     await files.click()
@@ -373,10 +388,12 @@ test('the open command bar adds Files when Home connects without changing the ch
     await expect(files).toHaveCount(0)
     await query.press('ArrowDown')
     await expect(editor).toHaveAttribute('aria-selected', 'true')
+    const editorId = await editor.getAttribute('id')
     await home.evaluate((client) => client.connect())
     await expect(files).toBeVisible()
     await expect(editor).toHaveAttribute('aria-selected', 'true')
-    await expect(query).toHaveAttribute('aria-activedescendant', (await editor.getAttribute('id'))!)
+    await expect(editor).toHaveAttribute('id', editorId!)
+    await expect(query).toHaveAttribute('aria-activedescendant', editorId!)
     await query.fill('notes.md')
     await expect(page.getByRole('option', { name: 'notes.md', exact: true })).toBeVisible()
     await query.press('Escape')
@@ -384,4 +401,23 @@ test('the open command bar adds Files when Home connects without changing the ch
     await home.evaluate((client) => client.restore())
     await home.dispose()
   }
+})
+
+test('Enter in the command bar focuses the file preview and Escape returns to the folder', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.getByRole('button', { name: 'Command bar', exact: true }).click()
+  const query = page.getByRole('combobox', { name: 'Search commands' })
+  const name = 'README.md'
+  await query.fill(name)
+  await expect(page.getByRole('option', { name, exact: true, selected: true })).toBeVisible()
+  await query.press('Enter')
+  const preview = page.getByRole('region', { name, exact: true })
+  await expect(preview).toBeFocused()
+  await expect(preview.locator('pre')).toContainText('Waffle OS')
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  const folder = page.getByRole('list', { name: 'Folder contents' })
+  await expect(folder.getByRole('button', { name, exact: true })).toBeVisible()
 })

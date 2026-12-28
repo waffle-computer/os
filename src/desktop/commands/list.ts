@@ -162,7 +162,7 @@ export function commandHint(item: Command) {
   return typeof item.hint === 'function' ? item.hint() : item.hint
 }
 
-function suggestion(item: Command) {
+export function suggestion(item: Command) {
   return item.group !== CommandGroup.Programs && item.group !== CommandGroup.Files
 }
 

@@ -8,7 +8,9 @@ The [WAI-ARIA listbox example](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/
 
 The shell captures the window and its registration before the launcher takes focus. Keep those actions for the opening. Derive eligibility and layout hints when the layout or available apps change. The Files model owns the Home index. Subscribe only while the query has text and release on clear, model replacement or dismissal.
 
-The panel owns the query and selection. An untouched query can suggest its first match. An explicit choice follows its command across provider updates. Cache its position for navigation and look it up again only when the results change. If it disappears, clear the active descendant and wait for a new choice or query edit. Project the highlight by position so each mounted option reads its own key.
+The panel owns the query and selection. An untouched query can suggest its first match. An explicit choice keeps its command and option ID across provider updates. Cache its position for navigation and look it up again only when the results change. If it disappears, clear the active descendant and wait for a new choice or query edit. Project the highlight by position so each mounted option reads its own key.
+
+Keyboard navigation reveals the chosen row. A provider update keeps a visible choice in view. If the user has scrolled away, leave the viewport alone and keep the active option mounted for assistive technology.
 
 ## Threat model and non-goals
 

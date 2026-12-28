@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import { CommandGroup, CommandIcon, type Command } from '../../../src/desktop/commands/list'
-import { resultRange, resultRows } from '../../../src/desktop/commands/results'
+import {
+  optionIds,
+  resultRange,
+  resultRows,
+  revealChoice,
+} from '../../../src/desktop/commands/results'
 
 const items: Command[] = Array.from({ length: 1000 }, (_, i) => ({
   title: String(i),
@@ -8,6 +13,49 @@ const items: Command[] = Array.from({ length: 1000 }, (_, i) => ({
   icon: CommandIcon.File,
   run() {},
 }))
+
+test('an option keeps its ID independently of its position and its label', () => {
+  const id = optionIds('results')
+  const first = items[0]!
+  const duplicate = { ...first }
+  const original = id(first)
+  expect(id(duplicate)).not.toBe(original)
+  expect(id(first)).toBe(original)
+  expect(id(undefined)).toBeUndefined()
+  expect(optionIds('other')(first)).not.toBe(original)
+})
+
+test('a reordered choice follows the viewport only while it was visible', () => {
+  const row = {
+    getBoundingClientRect: () => ({ top: position - list.scrollTop, height: 40 }),
+    scrollIntoView() {
+      list.scrollTop = position
+    },
+  }
+  let position = 800
+  const list = {
+    scrollTop: 0,
+    querySelector: () => row,
+    getBoundingClientRect: () => ({ top: 0, height: 400 }),
+  }
+  const reveal = revealChoice(() => list as unknown as HTMLElement)
+  const chosen = { query: 'files', item: items[20], index: 20 }
+  reveal(chosen)
+  expect(list.scrollTop).toBe(800)
+  list.scrollTop = 600
+  position = 1600
+  const moved = { ...chosen, index: 40 }
+  reveal(moved, chosen)
+  expect(list.scrollTop).toBe(1600)
+  list.scrollTop = 0
+  position = 1640
+  const offscreen = { ...chosen, index: 41 }
+  reveal(offscreen, moved)
+  expect(list.scrollTop).toBe(0)
+  position = 1680
+  reveal({ ...chosen, item: items[21], index: 42 }, offscreen)
+  expect(list.scrollTop).toBe(1680)
+})
 
 test('a window pins the active command on either side in logical order', () => {
   const range = resultRange(items.length, 100, 10)

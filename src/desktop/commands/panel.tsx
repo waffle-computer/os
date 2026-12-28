@@ -13,9 +13,9 @@ import X from '@lucide/solid/icons/x'
 import type { HostedKeys } from '../../wm'
 import { WaffleMark } from '../mark'
 import { commandIcon } from './icons'
-import { CommandGroup, commandHint, commandSearch, type Command } from './list'
+import { CommandGroup, commandHint, commandSearch, suggestion, type Command } from './list'
 import { bindNavigation, retainChoice, type Choice } from './navigation'
-import { resultWindow } from './results'
+import { optionIds, resultWindow, revealChoice } from './results'
 import './panel.css'
 
 export interface CommandPanelProps {
@@ -42,7 +42,7 @@ export function CommandPanel(props: CommandPanelProps) {
   let input!: HTMLInputElement
   let list!: HTMLDivElement
   const listId = createUniqueId()
-  const optionId = (index: number) => `${listId}-command-${index}`
+  const optionId = optionIds(listId)
   const [query, setQuery] = createSignal('')
   const search = createMemo(() => commandSearch(props.items))
   const items = createMemo(() => search()(query()))
@@ -62,13 +62,7 @@ export function CommandPanel(props: CommandPanelProps) {
     },
     { defer: true },
   )
-  createEffect(
-    active,
-    () => {
-      list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
-    },
-    { defer: true },
-  )
+  createEffect(selected, revealChoice(() => list), { defer: true })
 
   function select(index: number) {
     const item = items()[index]
@@ -123,7 +117,7 @@ export function CommandPanel(props: CommandPanelProps) {
           aria-autocomplete='list'
           aria-expanded='true'
           aria-controls={listId}
-          aria-activedescendant={items()[active()] ? optionId(active()) : undefined}
+          aria-activedescendant={optionId(items()[active()])}
           placeholder='Search apps, files and commands'
           autocomplete='off'
           autocapitalize='off'
@@ -167,14 +161,17 @@ export function CommandPanel(props: CommandPanelProps) {
               const action = verb && verb + ' executable path'
               const size = !item.command && item.group === CommandGroup.Apps ? 25 : 18
               const hint = () => (item.command ? props.keys.label(item.command) : commandHint(item))
+              const grouped = suggestion(item)
               return (
                 <div role='presentation' style={{ '--index': String(index()) }}>
-                  <Show when={!searching() && items()[index() - 1]?.group !== item.group}>
-                    <small aria-hidden='true'>{item.group}</small>
-                  </Show>
+                  {grouped && (
+                    <Show when={!searching() && items()[index() - 1]?.group !== item.group}>
+                      <small aria-hidden='true'>{item.group}</small>
+                    </Show>
+                  )}
                   <button
                     type='button'
-                    id={optionId(index())}
+                    id={optionId(item)}
                     role='option'
                     aria-label={action ? action + ' for ' + item.title : item.title}
                     aria-description={hint() ?? item.group}
