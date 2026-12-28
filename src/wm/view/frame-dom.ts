@@ -1,5 +1,6 @@
 import { WindowKind, type WindowKindValue } from '../contract'
 import type { WindowView } from '../engine/frame'
+import type { Point } from '../engine/geometry'
 import { releaseDecoration, type FrameNodes } from './frame-parts'
 
 const FrameClass = {
@@ -48,6 +49,22 @@ export function buildFrame(doc: Document, view: WindowView, mount: HTMLElement):
   body.append(mount)
   frame.append(bar, body, grips)
   return { frame, bar, body, grips, mount, view: null, decoration: null, retired: false }
+}
+
+/** The mount's logical corner before scrolling, independent of a slide or hidden frame's CSS. */
+export function mountOrigin(
+  layer: HTMLElement,
+  { frame, body, mount }: FrameNodes,
+  rect: Point,
+): Point {
+  const origin = layer.getBoundingClientRect()
+  // Each offset starts inside its parent's border. Terminal bodies reserve a grid stroke.
+  const bodyX = origin.left + rect.x + frame.clientLeft + body.offsetLeft
+  const bodyY = origin.top + rect.y + frame.clientTop + body.offsetTop
+  return {
+    x: bodyX + body.clientLeft + mount.offsetLeft,
+    y: bodyY + body.clientTop + mount.offsetTop,
+  }
 }
 
 function writeAppId(frame: HTMLElement, appId: string): void {

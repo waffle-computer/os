@@ -34,6 +34,7 @@ import {
   concealFrame,
   detach,
   isElement,
+  mountOrigin,
   retire,
   STAND_IN,
   writeFrame,
@@ -404,13 +405,10 @@ export class FrameView {
   placeOf(id: string): WindowPlace | null {
     const nodes = this.#frames.get(id)
     if (!nodes?.view) return null
-    const { frame, body, mount, view } = nodes
-    const origin = this.#layer.getBoundingClientRect()
-    // Each offset starts inside its parent's border. Terminal bodies reserve a grid stroke.
-    const bodyX = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft
-    const bodyY = origin.top + view.rect.y + frame.clientTop + body.offsetTop
-    const x = bodyX + body.clientLeft + mount.offsetLeft
-    const y = bodyY + body.clientTop + mount.offsetTop
+    const origin = mountOrigin(this.#layer, nodes, nodes.view.rect)
+    // Inactive columns already have viewport coordinates, independent of the current strip.
+    if (!nodes.view.visible) return { now: origin, atRest: origin }
+    const { x, y } = origin
     return {
       now: { x: x - this.#layer.scrollLeft, y },
       atRest: { x: x - this.#restingScroll, y },
@@ -706,6 +704,7 @@ export class FrameView {
     if (!nodes?.view || nodes.frame !== drag.element) return
     const view = nodes.view
     drag.letGo()
+    if (!view.visible) return
     const { rect } = view
     const start = { x: from.x - rect.x + scrolled, y: from.y - rect.y }
     this.#motion.land(drag.element, start, from.width / rect.width, () => this.#settled())
@@ -784,7 +783,8 @@ export class FrameView {
     const from =
       this.#presented && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
-    if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
+    if (prev?.visible && !view.visible) this.#motion.stop(nodes.frame)
+    else if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     if (writeFrame(nodes, view, prev)) pass.reportLayout = true
     if (!nodes.decoration) this.#decorate(nodes)
     else if (view !== prev) nodes.decoration.update(view)

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { LayoutConst } from '../../src/wm'
 import { typeLikeAMac } from '../mac-keyboard'
 
 const strip = (page: Page) => page.locator('.wos-wm-scrolling')
@@ -117,6 +118,54 @@ test('hidden columns do not extend a one-window workspace’s native pan range',
   await expect(strip(page)).toHaveCSS('overflow-x', 'auto')
   await expect.poll(() => offset(page)).toBe(left)
   await expect(focused(page)).toHaveAttribute('data-app-id', 'Settings')
+})
+
+/** Two default columns use the full work area, leaving just their gap to pan across. */
+async function expectShortStrip(page: Page) {
+  const layer = strip(page)
+  await expect(layer.locator('.wos-win:visible')).toHaveCount(2)
+  await expect(layer).toHaveCSS('overflow-x', 'auto')
+  const range = await layer.evaluate((el) => {
+    el.scrollTo({ left: el.scrollWidth, behavior: 'instant' })
+    return { maximum: el.scrollWidth - el.clientWidth, reached: el.scrollLeft }
+  })
+  expect(range).toEqual({ maximum: LayoutConst.DesktopGapPx, reached: LayoutConst.DesktopGapPx })
+}
+
+test('a four-column desktop cannot stretch the native range of a two-column desktop', async ({
+  page,
+}) => {
+  await openStrip(page)
+  const tasks = page.getByRole('navigation', { name: 'Taskbar' })
+  const terminal = tasks.getByRole('button', { name: 'Terminal', exact: true })
+  await terminal.click()
+  await expect.poll(() => offset(page)).toBe(0)
+  const longRange = await strip(page).evaluate((el) => el.scrollWidth - el.clientWidth)
+  expect(longRange).toBeGreaterThan(LayoutConst.DesktopGapPx)
+  await page.getByRole('button', { name: 'Desktop 2', exact: true }).click()
+  await terminal.click({ modifiers: ['Shift'] })
+  await expect(strip(page).locator('.wos-win:visible')).toHaveCount(1)
+  await terminal.click({ modifiers: ['Shift'] })
+  await expectShortStrip(page)
+  await page.getByRole('button', { name: 'Desktop 1', exact: true }).click()
+  await expect.poll(() => offset(page)).toBe(0)
+  await expect
+    .poll(() => strip(page).evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBe(longRange)
+})
+
+test('minimized columns cannot stretch a shorter strip that still pans', async ({ page }) => {
+  await openStrip(page)
+  const tasks = page.getByRole('navigation', { name: 'Taskbar' })
+  await tasks.getByRole('button', { name: 'Terminal', exact: true }).click()
+  await expect.poll(() => offset(page)).toBe(0)
+  // Activate without first bringing the offscreen buttons into the viewport.
+  for (const app of ['Settings', 'Editor']) {
+    const column = strip(page).locator(`[data-app-id="${app}"]`)
+    await column.getByRole('button', { name: 'Minimize' }).dispatchEvent('click')
+    await expect(column).toBeHidden()
+  }
+  await expectShortStrip(page)
 })
 
 test('the workspace preview keeps the last visible columns when another desktop takes over', async ({

@@ -1632,6 +1632,26 @@ describe('The motion of a drag', () => {
     expect(c1.classList.contains('is-landing')).toBe(false)
   })
 
+  test('a held column hidden by a workspace switch releases without a landing slide', () => {
+    const h = animated(LayoutMode.Scrolling, ['c1', 'c2', 'c3'])
+    const first = h.frameOf('c1')
+    const { move, up } = take(h, 'c1')
+    move(700, 300)
+    h.clock.tick()
+    expect(h.held).toBe('c1')
+    h.engine.run([
+      { kind: WmCommandKind.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'other' },
+    ])
+    h.engine.frame.flush()
+    expect(h.held).toBeNull()
+    expect(first.hidden).toBe(true)
+    expect(first.classList.contains('is-held')).toBe(false)
+    expect(first.classList.contains('is-landing')).toBe(false)
+    expect(running(first)).toHaveLength(0)
+    up(700, 300)
+    expect(h.log.reports).toEqual([])
+  })
+
   test('one that closes while it is held fades where it is', () => {
     const h = animated(LayoutMode.Scrolling, ['c1', 'c2'])
     const { move } = take(h, 'c1')

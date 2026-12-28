@@ -130,6 +130,14 @@
   visibility: hidden;
 }
 
+/* Park even an oversized grid against the right edge. Its inline position belongs to its own
+ * workspace and must never add scrollable width to the live strip. */
+.wos-wm-scrolling > .wos-win[hidden] {
+  left: auto;
+  right: 0;
+  translate: none !important;
+}
+
 /*
  * Opacity keeps the input focusable. An exit fade must not bring a covered frame back. An app's
  * surfaces can reach out of its frame, so covering that does not hide them.

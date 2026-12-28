@@ -452,6 +452,45 @@ test('each workspace keeps its last viewport while another strip scrolls', () =>
   expect(terminal.hidden).toBe(false)
 })
 
+test('a hidden popup parent keeps its page position while another four-column strip pans', () => {
+  const h = open()
+  run(h, focus('d'))
+  const left = layer(h).scrollLeft
+  const place = h.views.placeOf('d')!
+  expect(place.atRest.x).toBe(DEFAULT_VIEWPORT.width / 2)
+  run(h, { kind: Cmd.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'other' })
+  for (const id of ['e', 'f', 'g', 'h']) h.mount(addTerminal(id))
+  expect(layer(h).scrollLeft).toBe(left)
+  expect(h.views.placeOf('d')).toEqual(place)
+
+  manualSlides(h)
+  run(h, focus('e'))
+  scroll(h, left / 2)
+  const moving = h.views.placeOf('h')!
+  expect(moving.now.x).not.toBe(moving.atRest.x)
+  expect(h.views.placeOf('d')).toEqual(place)
+  run(h, { kind: Cmd.SelectWorkspace, output: MAIN_OUTPUT, workspaceId: DEFAULT_WORKSPACE })
+  expect(h.views.placeOf('d')).toEqual(place)
+})
+
+test('a minimized column stops sliding and keeps its own popup anchor', () => {
+  const h = open()
+  h.doc.defaultView.prefersReducedMotion = false
+  const zoom = { kind: Cmd.ToggleState, id: 'd', state: WindowStateKey.Maximized }
+  run(h, zoom)
+  run(h, zoom, focus('a'))
+  const parent = h.frameOf('d')
+  const slide = parent.animations.at(-1)!
+  expect(slide.playState).toBe('running')
+  const place = h.views.placeOf('d')
+  run(h, { kind: Cmd.ToggleState, id: 'd', state: WindowStateKey.Minimized })
+  expect(parent.hidden).toBe(true)
+  expect(slide.playState).toBe('idle')
+  run(h, focus('c'))
+  expect(layer(h).scrollLeft).toBeGreaterThan(0)
+  expect(h.views.placeOf('d')).toEqual(place)
+})
+
 test('exclusive input and presentation replacement stop a pending gesture and remove listeners', () => {
   const h = open()
   wheel(client(h), { deltaX: 400 })
