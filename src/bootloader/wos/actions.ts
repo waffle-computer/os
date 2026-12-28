@@ -1,10 +1,3 @@
-export const ButtonTheme = {
-  Primary: 'primary',
-  Secondary: 'secondary',
-  Danger: 'danger',
-} as const
-export type ButtonThemeValue = (typeof ButtonTheme)[keyof typeof ButtonTheme]
-
 const WosActionClass = {
   ActionListItem: 'wos-tui-ali',
   ActionListItemIcon: 'wos-tui-ali-icon',
@@ -16,17 +9,9 @@ const WosActionClass = {
   ActionButtonHotkey: 'wos-tui-ab-hotkey',
   ActionButtonContent: 'wos-tui-ab-content',
   Button: 'wos-tui-btn',
-  ButtonPrimary: 'wos-tui-btn-primary',
-  ButtonSecondary: 'wos-tui-btn-secondary',
   ButtonDanger: 'wos-tui-btn-danger',
   ButtonGroup: 'wos-tui-btn-group',
 } as const
-
-const BUTTON_THEME_CLASS: Readonly<Record<ButtonThemeValue, string>> = {
-  [ButtonTheme.Primary]: WosActionClass.ButtonPrimary,
-  [ButtonTheme.Secondary]: WosActionClass.ButtonSecondary,
-  [ButtonTheme.Danger]: WosActionClass.ButtonDanger,
-}
 
 export interface ActionListItemOptions {
   readonly icon: string
@@ -49,7 +34,7 @@ export interface ActionButtonOptions {
 
 export interface ButtonOptions {
   readonly label: string
-  readonly theme?: ButtonThemeValue
+  readonly destructive: boolean
   readonly disabled?: boolean
   readonly onClick?: (event: MouseEvent) => void
 }
@@ -121,12 +106,12 @@ function createActionButtonRoot(
   return button
 }
 
-/** Create a WOS Button with primary, secondary, or danger styling. */
+/** Keep destructive actions distinct from ordinary buttons. */
 export function createButton(doc: Document, options: ButtonOptions): HTMLButtonElement {
   const button = doc.createElement('button')
   button.type = 'button'
-  const themeClass = BUTTON_THEME_CLASS[options.theme ?? ButtonTheme.Primary]
-  button.className = `${WosActionClass.Button} ${themeClass}`
+  button.className = WosActionClass.Button
+  if (options.destructive) button.classList.add(WosActionClass.ButtonDanger)
   button.textContent = options.label
 
   if (options.disabled) {

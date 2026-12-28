@@ -1,5 +1,4 @@
 export {
-  ButtonTheme,
   createActionButton,
   createActionListItem,
   createButton,
@@ -8,7 +7,6 @@ export {
   type ActionListItemElements,
   type ActionListItemOptions,
   type ButtonOptions,
-  type ButtonThemeValue,
 } from './actions'
 export { createSection } from './card'
 export {

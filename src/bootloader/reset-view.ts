@@ -10,7 +10,6 @@ import {
 } from './reset'
 import {
   AlertTone,
-  ButtonTheme,
   createActionButton,
   createAlertBanner,
   createBlockLoader,
@@ -18,7 +17,6 @@ import {
   createButtonGroup,
   createSection,
   type AlertToneValue,
-  type ButtonThemeValue,
 } from './wos'
 
 const CONFIRM_MESSAGE =
@@ -43,10 +41,10 @@ function buildResetButton(
   doc: Document,
   action: ResetActionValue,
   label: string,
-  theme: ButtonThemeValue,
   onClick: () => void,
 ): HTMLButtonElement {
-  const button = createButton(doc, { label, theme, onClick })
+  const destructive = action === ResetAction.Confirm || action === ResetAction.Erase
+  const button = createButton(doc, { label, destructive, onClick })
   button.dataset[BootDataset.Action] = action
   return button
 }
@@ -152,23 +150,15 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       doc,
       ResetAction.BootDesktop,
       'Boot Desktop',
-      ButtonTheme.Primary,
       () => void controller.bootTarget(ShellMode.Desktop),
     )
     const bootConsole = buildResetButton(
       doc,
       ResetAction.BootConsole,
       'Boot Console',
-      ButtonTheme.Secondary,
       () => void controller.bootTarget(ShellMode.Console),
     )
-    const back = buildResetButton(
-      doc,
-      ResetAction.Back,
-      'Back to menu',
-      ButtonTheme.Secondary,
-      leave,
-    )
+    const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
     const children: Node[] = [
       createAlertBanner(doc, message, AlertTone.Ok),
       createButtonGroup(doc, [bootDesktop, bootConsole, back]),
@@ -195,13 +185,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     primary: HTMLButtonElement,
     focusPrimary: boolean,
   ): RenderedStage {
-    const back = buildResetButton(
-      doc,
-      ResetAction.Back,
-      'Back to menu',
-      ButtonTheme.Secondary,
-      leave,
-    )
+    const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
     const children: Node[] = [createAlertBanner(doc, message, tone)]
     if (detail) children.push(buildDetailParagraph(doc, detail))
     children.push(createButtonGroup(doc, [primary, back]))
@@ -218,34 +202,25 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     status.replaceChildren()
 
     if (state.stage === ResetStage.Confirm) {
-      const cancel = buildResetButton(
-        doc,
-        ResetAction.Cancel,
-        'Cancel',
-        ButtonTheme.Secondary,
-        leave,
-      )
+      const cancel = buildResetButton(doc, ResetAction.Cancel, 'Cancel', leave)
       const confirm = buildResetButton(
         doc,
         ResetAction.Confirm,
         'Reset /home/user',
-        ButtonTheme.Danger,
         () => void controller.confirmReset(),
       )
-      const backBarBtn = createActionButton(doc, {
-        hotkey: 'Esc',
-        label: 'Back to menu',
-        onClick: leave,
-      })
-      backBarBtn.dataset[BootDataset.Action] = ResetAction.Back
+      const key = doc.createElement('span')
+      key.setAttribute('aria-hidden', 'true')
+      key.textContent = 'Esc '
+      cancel.prepend(key)
+      cancel.setAttribute('aria-keyshortcuts', BootKey.Escape)
+      const actions = createButtonGroup(doc, [cancel, confirm])
+      actions.classList.add('boot-reset-actions')
       return {
         title: stageTitle(state),
-        children: [
-          createAlertBanner(doc, CONFIRM_MESSAGE, AlertTone.Warn),
-          createButtonGroup(doc, [cancel, confirm]),
-        ],
+        children: [createAlertBanner(doc, CONFIRM_MESSAGE, AlertTone.Warn)],
         defaultFocus: cancel,
-        bottomNodes: [backBarBtn],
+        bottomNodes: [actions],
       }
     }
 
@@ -282,13 +257,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
 
     if (state.stage === ResetStage.Following) {
-      const back = buildResetButton(
-        doc,
-        ResetAction.Back,
-        'Back to menu',
-        ButtonTheme.Secondary,
-        leave,
-      )
+      const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
       return {
         title: stageTitle(state),
         children: [
@@ -301,18 +270,11 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
 
     if (state.stage === ResetStage.EraseConfirm) {
-      const back = buildResetButton(
-        doc,
-        ResetAction.Back,
-        'Back to menu',
-        ButtonTheme.Secondary,
-        leave,
-      )
+      const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
       const erase = buildResetButton(
         doc,
         ResetAction.Erase,
         'Erase damaged workspace',
-        ButtonTheme.Danger,
         () => void controller.confirmErase(),
       )
       const children: Node[] = [createAlertBanner(doc, state.message, AlertTone.Error)]
@@ -334,14 +296,12 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         doc,
         ResetAction.Retry,
         'Retry reset',
-        ButtonTheme.Primary,
         () => void controller.retryReset(),
       )
       const close = buildResetButton(
         doc,
         ResetAction.CloseSession,
         'Close session',
-        ButtonTheme.Secondary,
         () => void controller.closeSession(),
       )
       const children: Node[] = [createAlertBanner(doc, state.message, AlertTone.Error)]
@@ -371,7 +331,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         doc,
         ResetAction.StartFresh,
         'Start fresh',
-        ButtonTheme.Primary,
         () => void controller.startFresh(),
       )
       return renderActionFailureStage(state.message, state.detail, AlertTone.Error, fresh, false)
@@ -382,7 +341,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
         doc,
         ResetAction.Reload,
         'Reload',
-        ButtonTheme.Primary,
         () => void controller.reloadUpdate(),
       )
       return renderActionFailureStage(state.message, state.detail, AlertTone.Error, reload, true)
@@ -392,7 +350,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       doc,
       ResetAction.Retry,
       'Retry reset',
-      ButtonTheme.Primary,
       () => void controller.retryReset(),
     )
     return renderActionFailureStage(

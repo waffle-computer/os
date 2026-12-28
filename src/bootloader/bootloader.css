@@ -9,6 +9,44 @@
   overflow: auto;
 }
 
+/* A second tap on the last visible menu row must miss both confirmation buttons. */
+#bootloader .boot-frame {
+  container-type: inline-size;
+}
+
+#bootloader .boot-bottombar {
+  --action-height: 1lh;
+  --confirm-height: var(--action-height);
+}
+
+@media (any-pointer: coarse), (max-width: 520px) {
+  #bootloader .boot-bottombar {
+    --action-height: max(1lh, var(--theme-touch-target));
+  }
+}
+
+@container (width < 32ch) {
+  #bootloader .boot-bottombar {
+    --confirm-height: calc(2 * var(--action-height));
+  }
+}
+
+#bootloader:is([data-boot-view='root'], [data-boot-view='reset']) .boot-bottombar {
+  min-height: var(--confirm-height);
+  align-content: end;
+}
+
+#bootloader .boot-reset-actions {
+  gap: 0 2ch;
+  max-height: var(--confirm-height);
+  overflow: auto;
+}
+
+#bootloader .boot-reset-actions button {
+  padding: 0;
+  min-height: var(--action-height);
+}
+
 #bootloader .boot-reset-body {
   display: flex;
   flex-direction: column;
