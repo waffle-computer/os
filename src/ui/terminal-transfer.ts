@@ -51,6 +51,7 @@ interface Move {
   readonly drop?: OutputDrop
   readonly recovery: boolean
   focus: boolean
+  proposal?: () => void
 }
 
 /** A mount for a terminal that is made ready out of sight. */
@@ -158,6 +159,34 @@ export class TerminalTransfers implements OutputRetirementParticipant {
     for (const listener of this.#listeners) listener()
   }
 
+  /** A new parser starts in the last registered mount, never a pending destination. */
+  restart(term: TerminalClient): void {
+    const move = term.move
+    term.move = undefined
+    move?.owner.abort()
+    if (!hasExpectedMount(this.wm.views, term.id, term.mount)) return
+    if (term.placeholder === term.mount) {
+      term.mount.replaceChildren()
+      adoptMount(term.mount, term.id)
+      term.placeholder = undefined
+    }
+    if (term.mount === move?.candidate) {
+      term.placeholder = undefined
+      term.mount.classList.remove(COVERED)
+    }
+  }
+
+  /** Keep the source proposal until the final placement has survived preparation. */
+  propose(term: TerminalClient, send: () => void): void {
+    if (this.clients.get(term.id) !== term || term.view?.grant?.aborted) return
+    const move = term.move
+    if (move && term.mount === move.candidate) {
+      move.proposal = send
+      return
+    }
+    if (!term.placeholder && !move) send()
+  }
+
   available(id: string, mount: HTMLElement): boolean {
     const term = this.clients.get(id)
     return (
@@ -215,6 +244,7 @@ export class TerminalTransfers implements OutputRetirementParticipant {
     drop?: OutputDrop,
   ) {
     const view = term.view!
+    const grant = view.grant
     const move: Move = {
       source,
       target,
@@ -238,13 +268,16 @@ export class TerminalTransfers implements OutputRetirementParticipant {
       if (!this.#owns(term, move)) return
       view.covered()
       this.#install(term, move)
-      await prepare(view, target.lifetime)
+      const lifetime = grant ? AbortSignal.any([target.lifetime, grant]) : target.lifetime
+      await prepare(view, lifetime)
       this.#confirm(term, move)
       view.reveal()
+      if (!this.#owns(term, move)) return
       move.candidate.classList.remove(COVERED)
       move.candidate.inert = false
       term.placeholder = undefined
-      this.#focus(term, move)
+      move.proposal?.()
+      if (this.#owns(term, move)) this.#focus(term, move)
     } catch {
       if (!this.#owns(term, move)) return
       if (switched && !this.#retiring.has(term)) this.#park(term)
