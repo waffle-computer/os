@@ -14,7 +14,6 @@ import {
   type KeyboardClient,
   type LayerEntry,
   type LayoutModeValue,
-  type ShellModeValue,
   type ViewportMetrics,
   type WindowKindValue,
   type WindowStateKeyValue,
@@ -102,7 +101,6 @@ export class ShellWm {
   /** The output and its client mounts outlive every presentation. */
   constructor(
     stage: HTMLElement,
-    shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
     signal: AbortSignal,
     titleBarHeightPx?: number,
@@ -128,7 +126,7 @@ export class ShellWm {
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
         arranged: (report) => this.views.arranged(report),
       },
-      { clock, viewport: this.#viewport, shell, titleBarHeightPx },
+      { clock, viewport: this.#viewport, titleBarHeightPx },
     )
     this.views = new WmViews({
       engine: this.engine,
@@ -236,10 +234,6 @@ export class ShellWm {
 
   setNewTerminalAvailable(available: boolean): void {
     this.views.setNewTerminalAvailable(available)
-  }
-
-  setConsoleAvailable(available: boolean): void {
-    this.engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available }])
   }
 
   /** Registers the terminal's mount before adding its window. */

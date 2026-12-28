@@ -1,7 +1,6 @@
 import '@fontsource-variable/geist/index.css'
 import '@fontsource-variable/jetbrains-mono/index.css'
-import { ShellWm } from '../src/ui'
-import { ShellMode } from '../src/wm'
+import { ShellWm } from '../src/ui/shell/wm'
 import { mountDesktop, type DesktopServices } from '../src/desktop'
 import { Settings } from '../src/desktop/preferences'
 import { createPreviewFiles } from './files'
@@ -11,7 +10,6 @@ import './fixtures.css'
 const host: DesktopServices['attach'] = (stage, events, lifetime, titleHeight) =>
   new ShellWm(
     stage,
-    ShellMode.Desktop,
     {
       configure() {},
       focusChanged: events.focus,
