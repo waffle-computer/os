@@ -1,4 +1,5 @@
 import { type KeyTarget, TouchKeys } from '../accessory'
+import type { PromptView } from '../confirm-bar'
 import type { ShellParts, ShellSlots } from '../host'
 import { defaultTouchKeys } from '../shared-defaults'
 import type { Stage, StageBinding, StageContext } from '../stage'
@@ -66,7 +67,7 @@ export class ShellBinding implements StageBinding {
         bar: {
           attach: (build, lifetime) =>
             bar.attach(
-              build,
+              (owner) => this.#promptView(build(owner), owner),
               lifetime && lifetime !== signal ? AbortSignal.any([signal, lifetime]) : signal,
             ),
         },
@@ -90,6 +91,22 @@ export class ShellBinding implements StageBinding {
     )
     signal.throwIfAborted()
     this.#enabled = true
+  }
+
+  #promptView(view: PromptView, owner: AbortSignal): PromptView {
+    return {
+      update: (prompt) => {
+        const { enabled } = this
+        try {
+          view.update(prompt)
+        } catch (error) {
+          if (!enabled) throw error
+          // A presenter can replace just its prompts during delivery.
+          if (!owner.aborted) this.fail(error)
+        }
+      },
+      dispose: () => view.dispose(),
+    }
   }
 
   #mountRow(parts: ShellParts): void {
