@@ -15,7 +15,7 @@ const digest = (path: string) => sha256Hex(readFileSync(path))
 export function terminalFormat(resolve = installed): string {
   const entry = resolve(GHOSTTY_PACKAGE)
   const dist = dirname(entry)
-  const modules = readdirSync(dist, { recursive: true })
+  const modules = readdirSync(dist, { encoding: 'utf8', recursive: true })
     .filter((name) => /\.[cm]?js$/.test(name))
     .map(portable)
   modules.sort()
