@@ -18,6 +18,7 @@ export function isElement(target: EventTarget | null): target is Element {
 }
 
 const TITLE_HEIGHT = '--wos-title-height'
+const WINDOW_LEVEL = '--wos-window-level'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
  * only re-composites the window's shadow.
@@ -64,7 +65,7 @@ export function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
   if (prev?.maximized !== view.maximized)
     frame.classList.toggle(FrameClass.Maximized, view.maximized)
-  if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
+  if (prev?.zIndex !== view.zIndex) frame.style.setProperty(WINDOW_LEVEL, String(view.zIndex))
   if (prev?.interacting !== view.interacting) {
     frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
   }

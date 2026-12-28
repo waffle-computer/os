@@ -20,7 +20,7 @@
   position: absolute;
   left: 0;
   top: 0;
-  z-index: 1001;
+  z-index: var(--wos-overlay-level);
   border-radius: 3px;
   background: #ffc53d;
   box-shadow: 0 0 18px rgb(255 197 61 / 50%);
@@ -34,7 +34,7 @@
 
 /* A full-size floating window can cover the entire target under the pointer. */
 .wos-wm-floating .wos-wm-hint {
-  z-index: 1003;
+  z-index: var(--wos-snap-level);
 }
 
 /*

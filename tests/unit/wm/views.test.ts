@@ -21,6 +21,8 @@ import {
   fakeFooter,
   moveBy,
   rectOf,
+  windowLevel,
+  windowTop,
 } from './harness'
 
 const SIZE = { width: 400, height: 300 }
@@ -150,12 +152,12 @@ describe('FrameView', () => {
     expect(h.layoutApplied).toBe(applied + 1)
 
     // A focus change rewrites classes and z-order only; it is not a layout change.
-    const zIndex = first.style.zIndex
+    const zIndex = windowLevel(first)
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
     h.clock.tick()
     expect(first.classList.contains('is-focused')).toBe(true)
     expect(h.frameOf('wl-2').classList.contains('is-focused')).toBe(false)
-    expect(first.style.zIndex).not.toBe(zIndex)
+    expect(windowLevel(first)).not.toBe(zIndex)
     expect(h.layoutApplied).toBe(applied + 1)
   })
 
@@ -330,7 +332,7 @@ describe('Window chrome', () => {
     h.mount(addTerminal('term-2'))
     h.clock.tick()
     expect(h.engine.focusedId).toBe('term-2')
-    const z = (id: string) => Number(h.frameOf(id).style.zIndex)
+    const z = (id: string) => windowLevel(h.frameOf(id))
     h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
     h.clock.tick()
     expect(h.engine.focusedId).toBe('term-1')
@@ -353,6 +355,29 @@ describe('Window chrome', () => {
 })
 
 describe('Window motion', () => {
+  test('overlays clear a maximized column even while it fades above a shorter stack', () => {
+    const h = createViews({ layout: LayoutMode.Scrolling })
+    // Only the two foreground clients need mounts. The engine assigns every column a rank.
+    h.engine.run(Array.from({ length: 510 }, (_, i) => addTerminal(`column-${i}`)))
+    h.mount(addTerminal('next'))
+    h.mount(addTerminal('front', { requested: { maximized: true } }))
+    const layer = h.root.children[0]!
+    const front = h.frameOf('front')
+    const rank = h.engine.frame.get().windows.get('front')!.zIndex
+    expect(rank).toBeGreaterThan(1003)
+    expect(windowLevel(front)).toBe(rank)
+    expect(windowTop(layer)).toBe(rank)
+
+    h.doc.defaultView.prefersReducedMotion = false
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'front' }])
+    h.clock.tick()
+    expect(front.classList.contains('is-leaving')).toBe(true)
+    expect(windowLevel(h.frameOf('next'))).toBeLessThan(rank)
+    expect(windowTop(layer)).toBeGreaterThanOrEqual(windowLevel(front))
+    front.animations.at(-1)!.finish()
+    expect(front.parentElement).toBeNull()
+  })
+
   test('windows fade in on open and out on close, then detach', () => {
     const h = createViews()
     h.doc.defaultView.prefersReducedMotion = false

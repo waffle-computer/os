@@ -193,6 +193,16 @@ export function rectOf(harness: EngineHarness, id: string) {
   return harness.engine.frame.get().windows.get(id)?.rect
 }
 
+/** The rank the frame uses outside a drag or the phone's card strip. */
+export function windowLevel(frame: FakeElement): number {
+  return Number.parseInt(frame.style.getPropertyValue('--wos-window-level'), 10)
+}
+
+/** The highest rank reserved below this output's overlays. */
+export function windowTop(layer: FakeElement): number {
+  return Number.parseInt(layer.style.getPropertyValue('--wos-window-top'), 10)
+}
+
 /** Puts the corner of a floating window at (`x`, `y`). */
 export function placeAt(id: string, x: number, y: number): PlaceCommand {
   return { kind: WmCommandKind.Place, id, to: { kind: DestinationKind.Position, x, y } }

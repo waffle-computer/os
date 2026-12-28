@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { WindowKind, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { clearLog, createViews } from './harness'
+import { clearLog, createViews, windowLevel } from './harness'
 
 function createHarness() {
   const h = createViews()
@@ -124,8 +124,8 @@ describe('Window frame pointer and touch focus routing', () => {
     wlCanvas.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
     expect(h.engine.focusedId).toBe('wl-1')
     const frame = h.frameOf('wl-1')
-    const zIndexes = ['terminal-1', 'terminal-2'].map((id) => Number(h.frameOf(id).style.zIndex))
-    expect(Number(frame.style.zIndex)).toBeGreaterThan(Math.max(...zIndexes))
+    const zIndexes = ['terminal-1', 'terminal-2'].map((id) => windowLevel(h.frameOf(id)))
+    expect(windowLevel(frame)).toBeGreaterThan(Math.max(...zIndexes))
   })
 
   test('raises every window it focuses on click', () => {
@@ -133,7 +133,7 @@ describe('Window frame pointer and touch focus routing', () => {
     for (const id of ['terminal-1', 'terminal-2', 'terminal-3']) {
       h.mount({ kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.Terminal })
     }
-    const z = (id: string) => Number(h.frameOf(id).style.zIndex)
+    const z = (id: string) => windowLevel(h.frameOf(id))
     const others = (id: string) =>
       ['terminal-1', 'terminal-2', 'terminal-3'].filter((other) => other !== id)
     for (const id of ['terminal-1', 'terminal-3', 'terminal-2', 'terminal-1']) {

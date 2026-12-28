@@ -94,6 +94,7 @@ const LayerScroll = {
 
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
+const WINDOW_TOP = '--wos-window-top'
 
 /** The state each title-bar toggle flips. */
 const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
@@ -115,6 +116,8 @@ interface Landing {
 
 /** One `render`: what its windows share. */
 interface RenderPass {
+  /** Include all card slots and any rank a nested flush inherits from the interrupted pass. */
+  windowTop: number
   /** A nested flush must deliver the report owed by the pass it replaces. */
   reportLayout: boolean
   /** The last output whose strip move completed, even during a reentrant render. */
@@ -177,6 +180,8 @@ export class FrameView {
   readonly #outputId: string
   readonly #doc: Document
   readonly #layer: HTMLElement
+  /** Keep overlays above old ranks while closed windows fade out. */
+  #windowTop = 0
   #phone: PhoneView | null = null
   #phoneAbort: AbortController | null = null
   #phoneConfig: PhoneConfig | null = null
@@ -646,6 +651,7 @@ export class FrameView {
     // Read before anything is written: a write can shrink the strip and clamp its scroll.
     const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
     const pass: RenderPass = {
+      windowTop: Math.max(this.#placing?.windowTop ?? this.#windowTop, output.windowIds.length),
       reportLayout: notify || Boolean(this.#placing?.reportLayout),
       previous: this.#placing ? this.#placing.previous : prev,
       relaid: prev !== null && prev.layout !== output.layout,
@@ -659,8 +665,14 @@ export class FrameView {
     if (prev !== output && this.#applyOutput(output, prev)) pass.reportLayout = true
     for (const id of output.liveWindowIds) {
       const view = frame.windows.get(id)
-      if (view) this.#applyWindow(view, pass)
+      if (!view) continue
+      pass.windowTop = Math.max(pass.windowTop, view.zIndex)
+      this.#applyWindow(view, pass)
       if (this.#placing !== pass) return
+    }
+    if (pass.windowTop > this.#windowTop) {
+      this.#windowTop = pass.windowTop
+      this.#layer.style.setProperty(WINDOW_TOP, String(pass.windowTop))
     }
     this.#removeStale(new Set(output.liveWindowIds), pass)
     if (this.#placing !== pass) return
