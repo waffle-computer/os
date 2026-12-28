@@ -71,6 +71,10 @@
   cursor: wait;
 }
 
+.boot-list:has([data-boot-target='console'][data-selected]) .wos-tui-ali:disabled {
+  cursor: default;
+}
+
 .wos-tui-btn {
   padding: 0.5em 1ch;
   overflow-wrap: anywhere;

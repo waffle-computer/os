@@ -31,7 +31,7 @@ interface BootTargetEntry {
   readonly mode: ShellModeValue
   readonly shortcut: string
   readonly label: string
-  readonly startingText: string
+  readonly startingText?: string
 }
 
 interface DiagnosticsTargetEntry {
@@ -64,7 +64,6 @@ const TARGETS: readonly TargetEntry[] = [
     mode: ShellMode.Console,
     shortcut: BootKey.Two,
     label: 'Boot Console (/dev/console)',
-    startingText: 'Starting /dev/console...',
   },
   {
     target: BootTarget.Diagnostics,
@@ -264,15 +263,18 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     select(focusIndex, !interrupt)
   }
 
+  function finishPost(): void {
+    root.dataset[BootDataset.State] = BootState.Menu
+    status.textContent = ''
+    pauseButton?.remove()
+  }
+
   function pause(): void {
     if (!interrupt || signal.aborted) return
     const stop = interrupt
     interrupt = undefined
     stop()
-    if (signal.aborted) return
-    root.dataset[BootDataset.State] = BootState.Menu
-    status.textContent = ''
-    pauseButton?.remove()
+    if (!signal.aborted) finishPost()
   }
 
   function choose(event: Event): void {
@@ -295,7 +297,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     pauseButton.addEventListener('pointerdown', choose, { signal })
     bottomBar.prepend(pauseButton)
     const entry = rows[selected]!.entry
-    if (isBootTarget(entry)) status.textContent = entry.startingText
+    if (isBootTarget(entry) && entry.startingText) status.textContent = entry.startingText
     list.addEventListener('pointerdown', pause, { signal })
   }
 
@@ -415,16 +417,17 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
   }
 
-  function renderStarting(text: string): void {
+  function renderStarting(text?: string): void {
     stopLoader()
+    delete status.dataset[BootDataset.Error]
+    status.replaceChildren()
+    if (!text) return
     loaderAbort = new AbortController()
     const row = doc.createElement('span')
     row.className = 'boot-status-row'
     const label = doc.createElement('span')
     label.textContent = text
     row.append(createBlockLoader(doc, loaderAbort.signal), label)
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
     status.append(row)
   }
 
@@ -522,6 +525,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   return {
     dispose() {
+      if (signal.aborted) return
+      // An uninterrupted Console boot leaves this frame on screen until the terminal takes over.
+      if (interrupt && defaultMode === ShellMode.Console) {
+        finishPost()
+        setBusy(true)
+      }
       clearReleaseWatch()
       disposeSubViews()
       stopLoader()

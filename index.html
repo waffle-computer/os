@@ -32,7 +32,7 @@
       #bootloader[hidden] {
         display: none;
       }
-      #boot-progress[data-booting] {
+      :where(main[data-shell='desktop']) > #boot-progress[data-booting] {
         position: absolute;
         z-index: 3;
         inset: 50% auto auto 50%;

@@ -239,7 +239,7 @@ function showFirmware(
     note.textContent = 'Loading firmware menu...'
     return
   }
-  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : 'Loading Console…'
+  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : ''
 }
 
 async function bootSelectedTarget(
@@ -388,7 +388,14 @@ async function autoBoot(bootloader: Bootloader | null, panic: HTMLElement | null
     await prepared.loaded
     if (target.signal.aborted) return
     firmware.abort()
-    if (bootloader) showFirmware(bootloader, mode)
+    // Console keeps the frozen selector through its import. If it never mounted, retire F2.
+    if (bootloader && mode === ShellMode.Desktop) showFirmware(bootloader, mode)
+    if (
+      bootloader &&
+      mode === ShellMode.Console &&
+      bootloader.post?.parentElement === bootloader.root
+    )
+      hideBootloader(bootloader)
     start = await loadTarget(mode, prepared)
   } catch (cause) {
     if (target.signal.aborted) return
