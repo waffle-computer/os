@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import type { ShellHost, ShellParts, ShellSlots, ShellWm } from '../../src/ui'
+import type { ShellHost, DesktopParts, ShellSlots, ShellWm } from '../../src/ui'
 import type { DesktopPresentation } from '../../src/ui/shell/ui'
 import { LayoutMode } from '../../src/wm'
 import { command, shellPid } from './console'
@@ -26,7 +26,7 @@ function interruptSettings(original: DesktopPresentation, message: string) {
   function parts(manager: ShellWm, main: HTMLElement) {
     wm = manager
     const controls = original.parts(wm, main)
-    const frame: ShellParts['frame'] = (ctx) => {
+    const frame: DesktopParts['frame'] = (ctx) => {
       if (!armed || ctx.window.appId !== 'Settings') return controls.frame!(ctx)
       armed = false
       throw new Error(message)
@@ -34,7 +34,12 @@ function interruptSettings(original: DesktopPresentation, message: string) {
     return { ...controls, frame }
   }
 
-  function present(host: ShellHost, slots: ShellSlots, controls: ShellParts, signal: AbortSignal) {
+  function present(
+    host: ShellHost<DesktopParts>,
+    slots: ShellSlots,
+    controls: DesktopParts,
+    signal: AbortSignal,
+  ) {
     const first = host.attach(slots, controls)
     const { views } = wm
     const ids = new Set<string>()

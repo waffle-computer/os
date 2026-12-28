@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { closeButton } from './desktop-controls'
 import { current, open, screen } from './workspace'
 

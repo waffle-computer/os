@@ -1,13 +1,9 @@
 import { expect, type Page } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  ShellMode,
-  WindowKind,
-  type LayoutModeValue,
-  type ShellModeValue,
-  type WindowRect,
-} from '../../src/wm'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { ShellMode } from '../../src/shell-mode'
+import { WindowKind, type LayoutModeValue, type WindowRect } from '../../src/wm'
 import { open, screen } from './workspace'
 
 /** Desktop mode opens Terminal 1 in a window on every boot. */
@@ -99,7 +95,6 @@ export function isGpuReplayUrl(url: string): boolean {
 }
 
 export interface DesktopModuleApi {
-  visibleLines(): readonly string[]
   setLayoutMode(mode: LayoutModeValue): void
   openNewTerminal(): Promise<string | null>
   moveWaylandWindow(windowId: string, outputId: string): Promise<boolean>
@@ -108,11 +103,9 @@ export interface DesktopModuleApi {
   ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
   importClipboard(text: string | null): void
   desktopSnapshot(): {
-    shell: ShellModeValue
     layout: string
     focusedId: string | null
     windowIds: readonly string[]
-    consoleInFront: boolean
     overviewOpen: boolean
     cursorCss: string | null
     cursorHotspot: { x: number; y: number } | null
@@ -125,13 +118,16 @@ export interface DesktopModuleApi {
 
 // Read the live desktop module from the production page. No test globals ship.
 export async function loadDesktopModule(page: Page) {
-  return page.evaluateHandle(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) throw new Error('Desktop module did not load')
+  return page.evaluateHandle(async (name) => {
+    const path = document
+      .querySelector<HTMLMetaElement>(`meta[name="${name}"]`)
+      ?.content.split(' ')[0]
+    if (!path) throw new Error('Missing Desktop entry')
+    const url = new URL(path, location.href).href
+    if (!performance.getEntriesByName(url, 'resource').length)
+      throw new Error('Desktop module did not load')
     return (await import(url)) as DesktopModuleApi
-  })
+  }, META_PREFIX + PageLoad.Desktop)
 }
 
 export interface CanvasDigest {

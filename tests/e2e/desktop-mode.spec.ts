@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { LayoutMode, ShellMode, WindowKind } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode, WindowKind } from '../../src/wm'
 import { command, installBinary, shellPid, start, submit } from './console'
 import {
   FIRST_TERMINAL,
@@ -110,11 +111,9 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   await expectShortcut(menu, 'New terminal', /^(Alt\+Shift\+Enter|⌥ ⇧ ↵)$/)
   await expectShortcut(menu, 'Maximize', /^(Alt\+Shift\+M|⌥ ⇧ M)$/)
   await expectShortcut(menu, 'Full screen', /^(Alt\+Shift\+F|⌥ ⇧ F)$/)
-  expect(await snapshot(desktop)).toMatchObject({
-    shell: ShellMode.Desktop,
-    windowIds: [FIRST_TERMINAL],
-    consoleInFront: false,
-  })
+  await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Desktop)
+  await expect(page.locator('#console')).toBeHidden()
+  expect((await snapshot(desktop)).windowIds).toEqual([FIRST_TERMINAL])
   const stage = await box(page.locator('#desktop-stage'))
   const windowed = await box(frame)
   expect(windowed.width).toBeLessThan(stage.width)
@@ -286,7 +285,8 @@ test('closing the last window leaves the desktop up', async ({ page }) => {
   await expect(taskbar(page)).toBeVisible()
   await expect(page.getByRole('status')).toHaveText('Shell ended')
   await expect(notice).toHaveText('Shell ended')
-  expect(await snapshot(desktop)).toMatchObject({ windowIds: [], consoleInFront: false })
+  expect((await snapshot(desktop)).windowIds).toEqual([])
+  await expect(page.locator('#console')).toBeHidden()
 
   await task(page, 'Terminal').click()
   const terminal = page.locator(`.wos-win[data-window-kind="${WindowKind.Terminal}"]`)
@@ -370,7 +370,6 @@ test("reboot from the system menu shows the system's text on the stage, then reo
   expect(await snapshot(desktop)).toMatchObject({
     windowIds: [FIRST_TERMINAL],
     focusedId: FIRST_TERMINAL,
-    consoleInFront: false,
   })
   await command(page, 'echo rebooted', 'rebooted')
 })
@@ -420,55 +419,52 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   await command(page, 'echo original=$$', `original=${shell}`)
 })
 
-test('Console mode presents a GUI app full screen and returns to the console', async ({ page }) => {
-  await start(page)
-  const desktop = await loadDesktopModule(page)
+test('Desktop shows the full-screen app while a Console follower sees only its shell', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
   await installBinary(page, '/home/user/wl-shm', await buildWaylandShmGuestWasm())
   await submit(page, './wl-shm')
   const win = page.locator('.wayland-window')
-  await expect(win).toBeVisible()
-  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
-  const stage = await box(page.locator('#desktop-stage'))
-  await expect
-    .poll(async () => Math.abs((await box(win)).width - stage.width))
-    .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
-  await expect(page.locator('.wos-top-bar')).toHaveCount(0)
-  await expect(topBar(page)).toHaveCount(0)
-  await expect(taskbar(page)).toHaveCount(0)
+  await expect(win).toContainClass('is-focused')
+  await page.keyboard.press('Alt+Shift+F')
+  await expect(win).toContainClass('is-borderless')
+  await expect.poll(() => fillsStage(page, win)).toBe(true)
 
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
   await expect.poll(() => screen(other)).toContain('./wl-shm')
-  await expect(other.locator('.wayland-window')).toHaveCount(0)
-  expect(await snapshot(await loadDesktopModule(other))).toMatchObject({
-    consoleInFront: true,
-    windowIds: [],
-    waylandSurfaces: 0,
-    gpuBindings: 0,
-  })
+  await expect(other.locator('main')).toHaveAttribute('data-shell', ShellMode.Console)
+  await expect(other.locator('#console textarea:visible')).toBeFocused()
+  await expect(other.locator('.wos-wm, .wayland-window')).toHaveCount(0)
+  await expect(topBar(other)).toHaveCount(0)
+  await expect(taskbar(other)).toHaveCount(0)
   await other.close()
   await page.bringToFront()
   await expect(win).toBeVisible()
+  await exitFullscreen(page).click()
 
-  // Alt+Shift+H steps back to the console and Alt+Shift+L to the app, in open order.
   await page.keyboard.press('Alt+Shift+H')
-  await expect(win).toBeHidden()
-  await expect
-    .poll(() => snapshot(desktop))
-    .toMatchObject({ consoleInFront: true, focusedId: null })
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
   await page.keyboard.press('Alt+Shift+L')
-  await expect(win).toBeVisible()
-  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
-
-  // A kiosk window has no title bar, so the close chord asks the client to quit.
+  await expect(win).toContainClass('is-focused')
   await page.keyboard.press('Alt+Shift+Q')
   await expect(win).toHaveCount(0)
-  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: true, windowIds: [] })
+  await expect
+    .poll(() => snapshot(desktop))
+    .toMatchObject({
+      focusedId: FIRST_TERMINAL,
+      windowIds: [FIRST_TERMINAL],
+      waylandSurfaces: 0,
+    })
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'echo back', 'back')
+})
 
-  // As on a real console, ending the console's shell powers the machine off.
-  await submit(page, 'exit')
+test('EOF on the Console login shell powers off into one banner', async ({ page }) => {
+  await start(page)
+  await expect(page.locator('#terminal textarea')).toBeFocused()
+  await page.keyboard.press('Control+d')
   await halted(page)
   await expectSoleBanner(page, 'halted')
 })

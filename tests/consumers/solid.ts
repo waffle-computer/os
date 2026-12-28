@@ -1,17 +1,17 @@
 import { createComponent, createSignal, onSettled } from 'solid-js'
 import { dynamic, Portal, render } from '@solidjs/web'
-import type { ShellHost, ShellParts, ShellSlots, TopBarBuilder } from '../../src/ui'
+import type { ShellHost, DesktopParts, ShellSlots, TopBarBuilder } from '../../src/ui'
 
 const Leaf = dynamic(() => 'div' as const)
 const Title = dynamic(() => 'strong' as const)
 const Button = dynamic(() => 'button' as const)
 
 interface Props {
-  readonly host: ShellHost
-  readonly parts: ShellParts
+  readonly host: ShellHost<DesktopParts>
+  readonly parts: DesktopParts
   readonly initial: ShellSlots
   readonly updated: () => void
-  readonly attached: (view: ReturnType<ShellHost['attach']>) => () => void
+  readonly attached: (view: ReturnType<ShellHost<DesktopParts>['attach']>) => () => void
 }
 
 function Shell({ host, parts, initial, updated, attached }: Props) {
@@ -75,9 +75,9 @@ function Shell({ host, parts, initial, updated, attached }: Props) {
 
 /** The page owns the host and the switch. Each render owns one attachment. */
 export function present(
-  host: ShellHost,
+  host: ShellHost<DesktopParts>,
   initial: ShellSlots,
-  parts: ShellParts,
+  parts: DesktopParts,
   signal: AbortSignal,
   alternate = false,
 ) {
@@ -101,7 +101,7 @@ export function present(
   }
   let mounts = 0
   let disposals = 0
-  function attached(view: ReturnType<ShellHost['attach']>) {
+  function attached(view: ReturnType<ShellHost<DesktopParts>['attach']>) {
     lifetime.textContent = `${++mounts}/${disposals}`
     return () => {
       view.dispose()

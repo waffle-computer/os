@@ -9,14 +9,15 @@ import {
   type Page,
 } from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import type { Provisioner } from '../../src/session/provision'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
-import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import { typeLikeAMac } from '../mac-keyboard'
-import { navigate, trackDocumentRoutes } from './navigation'
+import { watchResources } from './console-resources'
+import { navigate, shellUrl, trackDocumentRoutes } from './navigation'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,
@@ -26,7 +27,7 @@ import {
   type WorkspaceProfileValue,
 } from './warm-profile'
 
-export { WorkspaceProfile, type WorkspaceProfileValue }
+export { shellUrl, WorkspaceProfile, type WorkspaceProfileValue }
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
@@ -34,18 +35,25 @@ const HOST_PROMPT = /Press Enter to/
 export const TOTAL_PROGRAMS = 48
 export const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
+/** Read only the shared entry named by this document, and only after the browser loaded it. */
+export function visibleLines(page: Page) {
+  return page.evaluate(async (name) => {
+    const path = document
+      .querySelector<HTMLMetaElement>(`meta[name="${name}"]`)
+      ?.content.split(' ')[0]
+    if (!path) throw new Error('Missing shared page entry')
+    const url = new URL(path, location.href).href
+    if (!performance.getEntriesByName(url, 'resource').length) return []
+    const app = (await import(url)) as { visibleLines(): readonly string[] }
+    return app.visibleLines()
+  }, META_PREFIX + PageLoad.Page)
+}
+
 export async function screen(page: Page) {
-  return page.evaluate(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) return ''
-    const { visibleLines } = (await import(url)) as { visibleLines(): readonly string[] }
-    return visibleLines()
-      .map((line) => line.trimEnd())
-      .join('\n')
-      .trimEnd()
-  })
+  return (await visibleLines(page))
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trimEnd()
 }
 
 export const BOOT_TIMEOUT_MS = 60_000
@@ -54,15 +62,6 @@ export async function ready(page: Page) {
   await expect(page.getByRole('status')).toContainText('Ready', { timeout: BOOT_TIMEOUT_MS })
   await expect(page.getByRole('status')).toContainText('/home/user · OPFS')
   await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~ \$$/)
-}
-
-/** `url` with the shell mode pinned, unless it already names one. */
-export function shellUrl(url: string, mode: ShellModeValue): string {
-  const absolute = /^https?:/.test(url)
-  const parsed = new URL(url, 'http://localhost')
-  if (!parsed.searchParams.has(SHELL_QUERY_PARAM)) parsed.searchParams.set(SHELL_QUERY_PARAM, mode)
-  if (absolute) return parsed.href
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`
 }
 
 /** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
@@ -327,6 +326,7 @@ async function hasPendingJournal(session: Fixture): Promise<boolean> {
 }
 
 async function seedBoot(page: Page): Promise<void> {
+  const watched = await watchResources(page)
   await open(page, '/', ShellMode.Console)
   const owner = await current(page)
   await expect
@@ -336,6 +336,7 @@ async function seedBoot(page: Page): Promise<void> {
     .poll(() => owner.evaluate(hasPendingJournal), { timeout: SEED_SETTLE_TIMEOUT_MS })
     .toBe(false)
   await owner.evaluate((s) => s.close())
+  await watched.expectTextOnly()
 }
 
 async function runPersistentContext(

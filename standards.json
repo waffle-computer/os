@@ -201,6 +201,54 @@
         }
       },
       {
+        "files": ["src/wm/index.ts", "src/wm/input.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../*",
+                    "../**",
+                    "!../option-key"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/wm/sensors/shortcuts.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../../*",
+                    "../../**",
+                    "!../../shortcuts"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
         "files": ["src/wm/engine/*.ts", "src/wm/core.ts", "src/wm/contract.ts"],
         "rules": {
           "no-restricted-globals": [

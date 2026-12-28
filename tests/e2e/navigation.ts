@@ -1,6 +1,8 @@
 import type { BrowserContext, Page, Request, Response, Route } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import type { ShellModeValue } from '../../src/shell-mode'
+import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 
 export const previewLog = 'test-results/webkit-preview.log'
 export const traceLoads = process.env.CI && process.env.BROWSER === 'webkit'
@@ -587,7 +589,26 @@ export async function navigateWith(
   })
 }
 
+/** `url` with the shell mode pinned, unless it already names one. */
+export function shellUrl(url: string, mode: ShellModeValue): string {
+  const absolute = /^https?:/.test(url)
+  const parsed = new URL(url, 'http://localhost')
+  if (!parsed.searchParams.has(SHELL_QUERY_PARAM)) parsed.searchParams.set(SHELL_QUERY_PARAM, mode)
+  if (absolute) return parsed.href
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`
+}
+
+// An injected consumer has to choose its target before the first module request.
+const nextShell = new WeakMap<Page, ShellModeValue>()
+
+export function pinShell(page: Page, mode: ShellModeValue) {
+  nextShell.set(page, mode)
+}
+
 /** Log from the test process first. A frozen document may never answer evaluate. */
 export function navigate(page: Page, ...args: Parameters<Page['goto']>) {
-  return navigateWith(page, args)
+  const mode = nextShell.get(page)
+  if (!mode) return navigateWith(page, args)
+  nextShell.delete(page)
+  return navigateWith(page, [shellUrl(args[0], mode), args[1]])
 }

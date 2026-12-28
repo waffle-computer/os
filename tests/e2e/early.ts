@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { current, shellUrl, type Fixture } from './workspace'

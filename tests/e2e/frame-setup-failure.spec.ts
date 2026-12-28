@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import type { ShellHost, ShellParts, ShellSlots } from '../../src/ui/host'
+import type { ShellHost, DesktopParts, ShellSlots } from '../../src/ui/host'
 import { command } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, windowFrame } from './desktop'
 import { navigate } from './navigation'
@@ -9,9 +9,9 @@ import { BOOT_TIMEOUT_MS, ready, screen, test } from './workspace'
 function present(
   retire: boolean,
   throwOnUpdate: boolean,
-  host: ShellHost,
+  host: ShellHost<DesktopParts>,
   slots: ShellSlots,
-  parts: ShellParts,
+  parts: DesktopParts,
 ) {
   const retry = document.createElement('button')
   retry.textContent = 'Retry frame'
@@ -22,7 +22,7 @@ function present(
     }
     throw new Error('Frame setup failed')
   }
-  const broken: ShellParts = {
+  const broken: DesktopParts = {
     ...parts,
     frame({ bar, signal }) {
       bar.append('Partial frame')
@@ -40,6 +40,8 @@ function present(
     } catch (error) {
       retry.textContent = String(error)
     }
+    // A late failure gets the page’s retry. An intentionally retired frame needs our own.
+    if (!retire) return
     host.attach(slots, parts)
     first.dispose()
   }
@@ -73,7 +75,15 @@ for (const stage of ['build', 'update', 'retired build', 'retired update']) {
 
     await retry.evaluate((button: HTMLButtonElement) => button.click())
     await expect(page.getByRole('button', { name: 'Error: Frame setup failed' })).toBeAttached()
+    const panic = page.locator('#panic')
+    if (!retire) {
+      const recover = panic.getByRole('button', { name: 'Retry desktop', exact: true })
+      await expect(recover).toBeFocused()
+      expect((await panic.textContent())!.match(/Frame setup failed/g)).toHaveLength(1)
+      await recover.click()
+    }
     await ready(page)
+    await expect(panic).toBeHidden()
     await expect(page.locator('#keys[data-wos-touch]')).toHaveCount(1)
     await expect(page.locator('#keys button')).toHaveCount(0)
     await expect(frame.locator('textarea')).toBeFocused()
@@ -81,12 +91,9 @@ for (const stage of ['build', 'update', 'retired build', 'retired update']) {
     await command(page, 'echo recovered', 'recovered')
     const desktop = await loadDesktopModule(page)
     expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
-    // The windows cover the system's messages, which have each error of the page once.
     const log = page.locator('.wos-system-log')
     await expect(log).toContainText('waffle init: kernel')
-    const failures = async () => (await log.textContent())!.match(/Frame setup failed/g) ?? []
-    await expect.poll(failures).toHaveLength(retire ? 0 : 1)
-    await expect(log).not.toContainText('AbortError')
+    await expect(log).not.toContainText(/AbortError|Frame setup failed/)
     expect(errors).toEqual([])
   })
 }

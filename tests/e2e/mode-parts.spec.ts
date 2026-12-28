@@ -1,18 +1,13 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { command, installBinary, submit } from './console'
-import {
-  FIRST_TERMINAL,
-  loadDesktopModule,
-  openDesktop,
-  openTerminalWindow,
-  windowFrame,
-} from './desktop'
+import { watchResources } from './console-resources'
+import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { openSystemMenu, systemButton, systemItem, task } from './desktop-controls'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
-import { PHONE, keys, snapshot } from './phone'
+import { PHONE, keys } from './phone'
 import { shellConsumer, structuralConsumer } from './prompt-consumer'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -257,7 +252,7 @@ test('late failure during console creation preserves accepted typing for its she
 }) => {
   await shellConsumer(page, ShellMode.Console)
   const held = await holdAsset(page, TERMINAL_WASM)
-  await navigate(page, '/?shell=console')
+  await navigate(page, '/')
   await waitForAsset(page, held)
   try {
     await page.keyboard.type('echo once')
@@ -285,7 +280,7 @@ test.describe('during cold Console boot', () => {
     const boot = await holdAsset(page, BOOT_PACKAGE)
     const note = page.getByLabel('Console note')
     try {
-      await navigate(page, '/?shell=console')
+      await navigate(page, '/')
       await waitForAsset(page, boot)
       await detach(page)
       await button(page, 'Custom shell').click()
@@ -303,27 +298,27 @@ test.describe('during cold Console boot', () => {
   })
 })
 
-test('a Console step takes typing from an editor while automatic fallback preserves it', async ({
+test('an explicit Desktop switch takes typing from an editor while automatic fallback preserves it', async ({
   page,
 }) => {
-  await shellConsumer(page, ShellMode.Console)
-  await open(page)
+  await shellConsumer(page)
+  await openDesktop(page)
   await installBinary(page, '/home/user/gui', await buildWaylandShmGuestWasm())
   await submit(page, './gui &')
   const guest = page.locator('.wayland-window')
-  await expect(guest).toBeVisible()
+  await expect(guest).toContainClass('is-focused')
   await custom(page)
-  const note = page.getByLabel('Console note')
+  const note = page.getByLabel('Window note')
   await note.focus()
   await page.keyboard.type('keep')
   await page.keyboard.press('Alt+Shift+H')
-  await expect(guest).toBeHidden()
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
   await submit(page, 'echo selected')
   await expect(note).toHaveValue('keep')
   await expect.poll(() => screen(page)).toContain('~ $ echo selected\nselected\n~ $')
 
   await page.keyboard.press('Alt+Shift+L')
-  await expect(guest).toBeVisible()
+  await expect(guest).toContainClass('is-focused')
   await note.focus()
   await page.keyboard.press('Alt+Shift+Q')
   await expect(guest).toHaveCount(0)
@@ -334,37 +329,39 @@ test('a Console step takes typing from an editor while automatic fallback preser
   expect(lines).not.toContain(' editing')
 })
 
-test('Console parts follow kiosk focus, retain Bash and show EOF after a swap', async ({
-  page,
-}) => {
-  await shellConsumer(page, ShellMode.Console)
-  await open(page)
-  await installBinary(page, '/home/user/gui', await buildWaylandShmGuestWasm())
-  await command(page, 'owner=$$')
-  const desktop = await loadDesktopModule(page)
-  await submit(page, './gui')
-  await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().consoleInFront)).toBe(false)
-  await detach(page)
-  await button(page, 'Custom shell').click()
-  const type = button(page, 'Type here')
-  await expect(type).toBeDisabled()
-  await page.keyboard.press('Alt+Shift+H')
-  await expect(type).toBeEnabled()
-  await page.keyboard.press('Alt+Shift+L')
-  await expect(type).toBeDisabled()
-  await page.keyboard.press('Alt+Shift+Q')
-  await expect(type).toBeEnabled()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  await type.focus()
-  await page.keyboard.press('Space')
-  await command(page, '[ "$owner" = "$$" ] && echo same', 'same')
-  await submit(page, 'exit')
-  await expect(page.getByLabel('Console state')).toContainText('halted')
-  await expect(page.getByRole('alertdialog')).toBeVisible()
-})
-
 test.describe('phone controls', () => {
   test.use(PHONE)
+
+  test('a text-only consumer replaces controls, answers a prompt and sends EOF by touch', async ({
+    page,
+  }) => {
+    const watched = await watchResources(page)
+    await shellConsumer(page, ShellMode.Console)
+    await open(page)
+    await command(page, 'owner=$$')
+    const field = page.locator('#terminal textarea')
+    const original = await field.elementHandle()
+    await custom(page)
+    await expect(field).toBeFocused()
+    await expect(button(page, 'Switch terminal')).toBeHidden()
+    await page.keyboard.type('reset')
+    await button(page, 'Return').tap()
+    const dialog = page.getByRole('alertdialog')
+    await expect(dialog.getByLabel('Private note')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => screen(page)).toContain('Reset cancelled.')
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await button(page, 'Type here').press('Space')
+    expect(await original.evaluate((node) => node === document.activeElement)).toBe(true)
+    await submit(page, 'echo $owner-$$')
+    await expect.poll(() => screen(page)).toMatch(/\n(\d+)-\1\n~ \$$/)
+    await button(page, 'End').tap()
+    await expect(page.getByLabel('Console state')).toContainText('halted')
+    await expect(dialog).toBeVisible()
+    await watched.expectTextOnly()
+  })
+
   test('custom touches change the look and interrupt the shell, and Escape leaves the overview', async ({
     page,
   }) => {
@@ -525,39 +522,60 @@ test.describe('desktop to phone', () => {
   })
 })
 
-for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
-  test(`explicit selection takes typing from an editor on a ${mode} follower`, async ({ page }) => {
-    const leader = await openDesktop(page)
-    await command(page, 'mark=window')
-    const kiosk = mode === ShellMode.Console
-    if (kiosk) await openTerminalWindow(page, leader)
-    const other = await page.context().newPage()
-    await shellConsumer(other, mode)
-    await navigate(other, '/')
-    await mirrorReady(other)
-    const frame = windowFrame(other, FIRST_TERMINAL)
-    await expect(frame.locator('.wos-terminal-mount')).toHaveJSProperty('inert', false)
-    await detach(other)
-    await button(other, kiosk ? 'Custom shell' : 'Mixed shell').click()
-    const editor = other.getByLabel(kiosk ? 'Console note' : 'Window note')
-    await editor.focus()
-    await other.keyboard.type('kept')
-    await expect(editor).toHaveValue('kept')
-    if (kiosk) {
-      // Two shells and no console: a step reaches the first one from either.
-      if ((await snapshot(other)).focusedId === FIRST_TERMINAL)
-        await other.keyboard.press('Alt+Shift+L')
-      await editor.focus()
-      await other.keyboard.press('Alt+Shift+H')
-    } else await frame.locator('.wos-win-title').click()
-    await expect(frame.locator('textarea')).toBeFocused()
-    await command(other, 'echo selected-$mark', 'selected-window')
-    await expect(editor).toHaveValue('kept')
-    if (!kiosk) return
-    await editor.focus()
-    await other.keyboard.press('Alt+Shift+L')
-    await expect(windowFrame(other, 'terminal-2').locator('textarea')).toBeFocused()
-    await command(other, 'echo second-${mark:-none}', 'second-none')
-    await expect(editor).toHaveValue('kept')
-  })
-}
+test('selecting a Desktop follower window takes typing from its editor', async ({ page }) => {
+  await openDesktop(page)
+  await command(page, 'mark=window')
+  const other = await page.context().newPage()
+  await shellConsumer(other)
+  await navigate(other, '/')
+  await mirrorReady(other)
+  const frame = windowFrame(other, FIRST_TERMINAL)
+  await expect(frame.locator('.wos-terminal-mount')).toHaveJSProperty('inert', false)
+  await detach(other)
+  await button(other, 'Mixed shell').click()
+  const editor = other.getByLabel('Window note')
+  await editor.fill('kept')
+  await frame.locator('.wos-win-title').click()
+  await expect(frame.locator('textarea')).toBeFocused()
+  await command(other, 'echo selected-$mark', 'selected-window')
+  await expect(editor).toHaveValue('kept')
+})
+
+test('Console controls and shortcuts select only granted shells and reclaim typing on request', async ({
+  page,
+}) => {
+  const leader = await openDesktop(page)
+  await command(page, 'term=one; echo $term', 'one')
+  const other = await page.context().newPage()
+  await shellConsumer(other, ShellMode.Console)
+  await navigate(other, '/')
+  await mirrorReady(other)
+  await expect.poll(() => screen(other)).toContain('\none\n~ $')
+  await detach(other)
+  await button(other, 'Custom shell').click()
+  const field = other.locator('#console textarea:visible')
+  const editor = other.getByLabel('Console note')
+  const next = button(other, 'Switch terminal')
+  await expect(next).toBeHidden()
+  await expect(button(other, 'Type here')).toBeDisabled()
+  await editor.fill('kept')
+  await openTerminalWindow(page, leader)
+  await command(page, 'term=two; echo $term', 'two')
+  await expect(next).toBeVisible()
+  await expect(next).toBeEnabled()
+  await expect(editor).toBeFocused()
+  await expect.poll(() => screen(other)).toContain('\none\n~ $')
+  await next.click()
+  await expect(field).toBeFocused()
+  await command(other, 'echo chosen-$term', 'chosen-two')
+  await editor.focus()
+  await other.keyboard.press('Alt+Shift+H')
+  await expect(field).toBeFocused()
+  await command(other, 'echo selected-$term', 'selected-one')
+  await editor.focus()
+  await other.keyboard.press('Alt+Shift+L')
+  await expect(field).toBeFocused()
+  await command(other, 'echo returned-$term', 'returned-two')
+  await expect(editor).toHaveValue('kept')
+  await expect(other.locator('.wos-wm')).toHaveCount(0)
+})

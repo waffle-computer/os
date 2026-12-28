@@ -1,5 +1,5 @@
 import { mountPrompts, type PromptBuilder, type PromptPresentation } from '../../src/ui'
-import { defaultPrompts } from '../../src/ui/defaults'
+import { defaultPrompts } from '../../src/ui/shared-defaults'
 
 const alternate: PromptBuilder = ({ parent, before }) => {
   const doc = parent.ownerDocument

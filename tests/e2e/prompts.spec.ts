@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
-import { Phase } from '../../src/ui'
+import { Phase } from '../../src/session/state'
+import { ShellMode } from '../../src/shell-mode'
 import { command, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { navigate } from './navigation'
@@ -33,7 +34,7 @@ test('a live confirmation declines on detach and a replacement can answer once',
 test('an import failure survives a change of presenter and Retry loads the shell', async ({
   page,
 }) => {
-  await promptConsumer(page)
+  await promptConsumer(page, ShellMode.Console)
   await page.route(SESSION_MODULE, (route) => route.abort())
   await navigate(page, '/')
   const dialog = page.getByRole('alertdialog')
@@ -51,12 +52,14 @@ test('an import failure survives a change of presenter and Retry loads the shell
   await page.keyboard.press('r')
   await ready(page)
   await expect(dialog).toBeHidden()
+  await expect(page.locator('#terminal textarea')).toBeFocused()
+  await command(page, 'echo recovered', 'recovered')
 })
 
 test('a retained Retry cannot restart a second identical failure without a boot ID', async ({
   page,
 }) => {
-  await promptConsumer(page)
+  await promptConsumer(page, ShellMode.Console)
   await page.addInitScript(() =>
     Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: undefined }),
   )

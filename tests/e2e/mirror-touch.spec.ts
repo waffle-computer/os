@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { command, rendered } from './console'
-import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
+import { openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { softEdit, softType } from './early'
 import { appPill, card, glass, PHONE, snapshot, visiblePart } from './phone'
 import { raw } from './raw'
@@ -13,6 +13,14 @@ test.use(SLOW_TAPS)
 
 const next = (page: Page) => page.getByRole('button', { name: 'Next terminal', exact: true })
 
+async function expectGrants(page: Page, count: number) {
+  const session = await current(page)
+  await expect.poll(() => session.evaluate((s) => s.mirrors?.extras.length)).toBe(count)
+  await expect(page.locator('#console > .wos-terminal-mount')).toHaveCount(count)
+  await expect(page.locator('#console textarea:visible')).toBeFocused()
+  await expect(page.locator('.wos-wm')).toHaveCount(0)
+}
+
 async function softCommand(page: Page, text: string) {
   await rendered(page)
   await softType(page, text)
@@ -23,6 +31,7 @@ async function softCommand(page: Page, text: string) {
 async function selected(page: Page, name: string, marker: string) {
   await expect.poll(() => screen(page)).toContain(`\n${name}\n`)
   await mirrorReady(page)
+  await expect(page.locator('#console textarea:visible')).toBeFocused()
   await softCommand(page, `echo ${marker}-$term`)
   await expect.poll(() => screen(page)).toContain(`\n${marker}-${name}\n~ $`)
 }
@@ -41,7 +50,7 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
   await command(page, 'term=three; echo $term', 'three')
 
   const other = await follower(page, shellUrl('/', ShellMode.Console))
-  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(3)
+  await expectGrants(other, 3)
   await mirrorReady(other)
   const names = ['one', 'two', 'three']
   await expect.poll(() => screen(other)).toMatch(/\n(one|two|three)\n~ \$$/)
@@ -56,7 +65,7 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
   }
 
   await softCommand(other, 'exit')
-  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(2)
+  await expectGrants(other, 2)
   await expect.poll(() => screen(other)).toMatch(/\ncycle-(one|two|three)\n~ \$$/)
   const left = await screen(other)
   const active = names.find((name) => left.includes(`cycle-${name}`))!
@@ -67,7 +76,7 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
   await next(other).tap()
   await selected(other, active, 'again')
   await softCommand(other, 'exit')
-  await expect.poll(async () => (await snapshot(other)).windowIds).toHaveLength(1)
+  await expectGrants(other, 1)
   await expect(next(other)).toBeHidden()
   await selected(other, survivor, 'last')
   await expect.poll(async () => (await snapshot(page)).windowIds).toHaveLength(1)
@@ -110,12 +119,13 @@ test('removing a background terminal preserves the selected one’s armed Ctrl k
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 720 })
   const desktop = await openDesktop(page)
+  await command(page, 'echo first-grant', 'first-grant')
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
   await openTerminalWindow(page, desktop)
   await expect(next(other)).toBeVisible()
-  const { focusedId } = await snapshot(other)
-  if (focusedId !== FIRST_TERMINAL) await next(other).tap()
+  await expectGrants(other, 2)
+  await expect.poll(() => screen(other)).toContain('\nfirst-grant\n~ $')
   await mirrorReady(other)
   // Start the guest from the follower so the first Ctrl+D does not also transfer the PTY size.
   await raw(page, other)

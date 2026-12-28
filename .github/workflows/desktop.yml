@@ -18,7 +18,10 @@ on:
       - scripts/preview-server.ts
       - src/clipboard.ts
       - src/desktop/**
+      - src/option-key.ts
       - src/session/**
+      - src/shell-mode.ts
+      - src/shortcuts.ts
       - src/terminal/**
       - src/ui/**
       - src/update/**

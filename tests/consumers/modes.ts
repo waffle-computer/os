@@ -1,4 +1,9 @@
-import type { DesktopDestination, LauncherBuilder, LauncherModel, ModeParts } from '../../src/ui'
+import type {
+  DesktopDestination,
+  LauncherBuilder,
+  LauncherModel,
+  DesktopModeParts,
+} from '../../src/ui'
 import { CardLook, LayoutMode } from '../../src/wm'
 
 function button(slot: HTMLElement, text: string) {
@@ -38,7 +43,7 @@ function moveButtons(
   for (const target of items) moveButton(slot, target, updates)
 }
 
-export const modes: ModeParts = {
+export const modes: DesktopModeParts = {
   topBar({ slot, bind }) {
     slot.setAttribute('role', 'toolbar')
     slot.setAttribute('aria-label', 'Workspace')
@@ -105,20 +110,6 @@ export const modes: ModeParts = {
     const start = button(slot, 'Start a shell')
     bind.newTerminal(start)
     return { update() {}, dispose: () => start.remove() }
-  },
-  consoleMode({ slot, bind }) {
-    editor(slot, 'Console note')
-    const focus = button(slot, 'Type here')
-    const text = slot.ownerDocument.createElement('span')
-    text.setAttribute('aria-label', 'Console state')
-    slot.append(text)
-    bind.focusConsole(focus)
-    return {
-      update(model) {
-        text.textContent = model.focused?.label ?? model.status
-      },
-      dispose: () => slot.replaceChildren(),
-    }
   },
 }
 
