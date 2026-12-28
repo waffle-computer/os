@@ -119,7 +119,8 @@ export function focusFiles(root: HTMLElement) {
   target.focus({ preventScroll: true })
 }
 
-function focusPreview(element: HTMLElement) {
+function Preview(props: { name: string; text: string }) {
+  let element!: HTMLElement
   onSettled(() => {
     if (!element.isConnected) return
     // Removing the file button leaves focus on the body. Respect a newer focus choice.
@@ -127,6 +128,21 @@ function focusPreview(element: HTMLElement) {
     if (activeElement === body || activeElement?.contains(element))
       element.focus({ preventScroll: true })
   })
+  return (
+    <section
+      class='wf-preview'
+      aria-label={props.name}
+      tabindex={-1}
+      ref={(node) => {
+        element = node
+      }}
+    >
+      <strong>
+        <bdi>{props.name}</bdi>
+      </strong>
+      <pre>{props.text}</pre>
+    </section>
+  )
 }
 
 export function FilesApp(props: FilesProps) {
@@ -220,19 +236,7 @@ export function FilesApp(props: FilesProps) {
               </ul>
             }
           >
-            {(preview) => (
-              <section
-                class='wf-preview'
-                aria-label={preview().entry.name}
-                tabindex={-1}
-                ref={focusPreview}
-              >
-                <strong>
-                  <bdi>{preview().entry.name}</bdi>
-                </strong>
-                <pre>{preview().text}</pre>
-              </section>
-            )}
+            {(preview) => <Preview name={preview().entry.name} text={preview().text} />}
           </Show>
           <div class='wf-status'>
             <bdi>{state().preview?.entry.path ?? state().path}</bdi>
