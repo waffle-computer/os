@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { task } from '../e2e/desktop-controls'
+import { withPersistentContext } from '../e2e/workspace'
 
 const PREFERENCES = 'waffle.desktop.preferences'
 const CACHE = 'waffle.desktop.wallpaper'
@@ -12,6 +13,18 @@ type UploadAction = 'Add wallpaper' | 'Replace image'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const myImage = (page: Page) => button(page, 'My image')
+
+// WebKit's in-memory context can drop Cache Storage entries on reload while
+// retaining localStorage. Give each wallpaper test its own empty disk profile.
+const wallpaperTest = test.extend({
+  context: async ({ playwright, browserName, baseURL, launchOptions, reducedMotion }, use) =>
+    withPersistentContext(
+      playwright[browserName],
+      { ...launchOptions, baseURL, reducedMotion },
+      use,
+    ),
+  page: async ({ context }, use) => use(context.pages()[0] ?? (await context.newPage())),
+})
 
 async function openAppearance(page: Page) {
   await task(page, 'Settings').click()
@@ -45,27 +58,33 @@ async function selectedImage(page: Page) {
 
 /** Gate one real write in this document. Release waits for the bytes to land before checking cleanup. */
 function holdWallpaper({ cache, prefix }: { cache: string; prefix: string }) {
-  const open = caches.open
+  // WebKit can return a fresh wrapper for window.caches. Intercept the methods
+  // in this page's realm and track only handles opened for the wallpaper cache.
+  const open = CacheStorage.prototype.open
+  const put = Cache.prototype.put
+  const stores = new WeakSet<Cache>()
   const resume = Promise.withResolvers<void>()
   let id = ''
   let writing: Promise<void> | undefined
-  caches.open = async (name) => {
-    const store = await open.call(caches, name)
-    if (name !== cache) return store
-    const put = store.put.bind(store)
-    store.put = (request, response) => {
-      const target = new URL(new Request(request).url).pathname
-      if (writing || !target.startsWith(prefix)) return put(request, response)
-      id = target.slice(prefix.length)
-      writing = resume.promise.then(() => put(request, response))
-      return writing
-    }
+  CacheStorage.prototype.open = async function (name) {
+    const store = await open.call(this, name)
+    if (name === cache) stores.add(store)
     return store
+  }
+  Cache.prototype.put = function (request, response) {
+    const write = () => put.call(this, request, response)
+    if (writing || !stores.has(this)) return write()
+    const target = new URL(new Request(request).url).pathname
+    if (!target.startsWith(prefix)) return write()
+    id = target.slice(prefix.length)
+    writing = resume.promise.then(write)
+    return writing
   }
   return {
     candidate: () => id,
     release() {
-      caches.open = open
+      CacheStorage.prototype.open = open
+      Cache.prototype.put = put
       resume.resolve()
       return writing
     },
@@ -106,44 +125,45 @@ async function expectOriginal(page: Page, winner: string) {
   expect(Buffer.from(bytes)).toEqual(original)
 }
 
-test('reselecting My image cancels a replacement already writing to the cache', async ({
-  page,
-}) => {
-  await upload(page, 'Add wallpaper', original)
-  const first = await selectedImage(page)
-  await interruptUpload(page, 'Replace image', async () => {
-    await myImage(page).click()
-    return first
-  })
-  await expectOriginal(page, first)
-  await page.reload()
-  await openAppearance(page)
-  await expectOriginal(page, first)
-})
-
-test('an upload finishing late cannot replace a newer choice from another tab', async ({
-  page,
-  context,
-}) => {
-  const other = await context.newPage()
-  try {
-    await other.goto('/')
-    await openAppearance(other)
-    await page.bringToFront()
-    const winner = await interruptUpload(page, 'Add wallpaper', async () => {
-      await other.bringToFront()
-      await upload(other, 'Add wallpaper', original)
-      const id = await selectedImage(other)
-      await page.bringToFront()
-      return id
+wallpaperTest(
+  'reselecting My image cancels a replacement already writing to the cache',
+  async ({ page }) => {
+    await upload(page, 'Add wallpaper', original)
+    const first = await selectedImage(page)
+    await interruptUpload(page, 'Replace image', async () => {
+      await myImage(page).click()
+      return first
     })
+    await expectOriginal(page, first)
     await page.reload()
     await openAppearance(page)
-    await expectOriginal(page, winner)
-  } finally {
-    await other.close()
-  }
-})
+    await expectOriginal(page, first)
+  },
+)
+
+wallpaperTest(
+  'an upload finishing late cannot replace a newer choice from another tab',
+  async ({ page, context }) => {
+    const other = await context.newPage()
+    try {
+      await other.goto('/')
+      await openAppearance(other)
+      await page.bringToFront()
+      const winner = await interruptUpload(page, 'Add wallpaper', async () => {
+        await other.bringToFront()
+        await upload(other, 'Add wallpaper', original)
+        const id = await selectedImage(other)
+        await page.bringToFront()
+        return id
+      })
+      await page.reload()
+      await openAppearance(page)
+      await expectOriginal(page, winner)
+    } finally {
+      await other.close()
+    }
+  },
+)
 
 test('a font edit in a second tab preserves the first tab’s theme and wallpaper on reload', async ({
   page,
