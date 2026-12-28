@@ -39,10 +39,10 @@ function twoPackages() {
   })
 }
 
-async function remount(app: App) {
+async function remount(app: App, expectedPhase: Phase = Phase.Ready) {
   await app.session.close()
   await app.session.open()
-  expect(app.session.state.phase).toBe(Phase.Ready)
+  expect(app.session.state.phase).toBe(expectedPhase)
 }
 
 async function expectSettled(app: App, generation: string) {
@@ -289,20 +289,22 @@ test.each([BOM_TARGET, '/home/user'])(
   async (target) => {
     const app = fixture(fastfetchImage())
     const { session, events } = app
+    const disk = await app.disk
+    const readProfileLink = () => rooted(disk, (root) => root.readlink(PROFILE))
     try {
       await session.open()
       await session.installProgram(FASTFETCH)
-      await rooted(await app.disk, async (root) => {
+      await rooted(disk, async (root) => {
         await root.unlink(PROFILE)
         await root.symlink(target, PROFILE)
       })
       await session.resetHome()
       expect(session.state.resetFailed).toBe(true)
+      expect(await readProfileLink()).toEqual(encode(target))
       expect(events).not.toContain('unlink home/user true')
-      await session.close()
-      await session.open()
-      expect(session.state.phase).toBe(Phase.Failed)
+      await remount(app, Phase.Failed)
       expect(session.state.message).toContain(FASTFETCH_CONFIG_PATH)
+      expect(await readProfileLink()).toEqual(encode(target))
     } finally {
       await session.close()
     }
