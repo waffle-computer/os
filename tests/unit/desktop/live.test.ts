@@ -118,6 +118,50 @@ test('view swaps preserve the selected layout and a single workspace after the o
   }
 })
 
+test('a live view restores the selected empty desktop and both terminals on their own desktops', async () => {
+  const h = desktop()
+  try {
+    await h.start()
+    const { spaces, wm, services, pending } = h.views[0]!
+    const first = wm.engine.focusedId!
+    services.newTerminal()
+    await Promise.all(pending)
+    const second = wm.engine.focusedId!
+    expect(second).not.toBe(first)
+    const other = spaces.current().workspaces[1]!.id
+    spaces.move(second, other)
+    spaces.add()
+    const empty = spaces.current().workspaces.at(-1)!.id
+    spaces.reorder(empty, 1)
+    spaces.select(empty)
+    const before = spaces.current()
+    expect(before.workspaces.map((space) => space.windowIds)).toEqual([[first], [], [second], []])
+    const terminals = [first, second].map((id) => ({ id, mount: wm.views.mountOf(id) }))
+
+    h.view.dispose()
+    h.attach()
+    const next = h.views[1]!
+    await Promise.all(next.pending)
+    expect(next.spaces.current()).toMatchObject({
+      activeWorkspaceId: empty,
+      workspaces: before.workspaces,
+      windowIds: [],
+    })
+    expect(wm.engine.focusedId).toBeNull()
+    for (const { id, mount } of terminals) {
+      next.spaces.focus(id)
+      expect(next.spaces.current().windowIds).toEqual([id])
+      expect(wm.engine.focusedId).toBe(id)
+      expect(mount).toBeDefined()
+      expect(next.wm.views.mountOf(id)).toBe(mount)
+    }
+    expect(h.app.boots).toHaveLength(1)
+    expect(h.app.boots[0]!.extraHandles).toHaveLength(2)
+  } finally {
+    await h.shutdown()
+  }
+})
+
 test('the live app, layer and system intents reach the attached host only', async () => {
   const h = desktop()
   try {
