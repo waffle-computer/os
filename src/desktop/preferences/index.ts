@@ -1,7 +1,14 @@
 import { LayoutMode, type LayoutModeValue } from '../../wm/contract'
 import { themes, type Theme, type Wallpaper } from '../themes'
 import { bindAppearance, type ApplyTerminal } from './binding'
-import { customImage, decode, localImage, type ImageStore, type LoadImage } from './images'
+import {
+  customImage,
+  decode,
+  localImage,
+  imageAttempt,
+  type ImageStore,
+  type LoadImage,
+} from './images'
 import {
   controls,
   remember,
@@ -41,17 +48,22 @@ export class Settings {
   #choice?: PendingWallpaper
   #current: Preferences
   #restoreSelected: boolean
+  #pendingCustom?: Wallpaper
   #writing = Promise.resolve()
+  readonly #release = Promise.withResolvers<void>()
+  /** The initial background is applied, all usable images failed, or this attachment ended. */
   readonly ready: Promise<void>
 
   constructor({ storage, images = localImage, load }: Options = {}) {
     this.#storage = storage
     this.#images = images
-    this.#load = load ?? (typeof Image === 'undefined' ? undefined : decode)
+    const decoder = load ?? (typeof Image === 'undefined' ? undefined : decode)
+    if (decoder)
+      this.#load = (url, signal) => imageAttempt(signal, (active) => decoder(url, active))
     const { current, selectedCustom } = restore(storage)
     this.#current = current
     this.#restoreSelected = selectedCustom
-    this.ready = this.#start()
+    this.ready = Promise.race([this.#start(), this.#release.promise])
   }
 
   snapshot(): Preferences {
@@ -109,12 +121,15 @@ export class Settings {
   dispose(): void {
     if (this.#lifetime.signal.aborted) return
     this.#lifetime.abort()
+    this.#release.resolve()
     this.#choice?.controller.abort()
     this.#startup.abort()
     for (const binding of this.#bindings) binding.dispose()
     this.#bindings.clear()
     this.#listeners.clear()
-    if (this.#current.custom) URL.revokeObjectURL(this.#current.custom.url)
+    const custom = this.#current.custom ?? this.#pendingCustom
+    this.#pendingCustom = undefined
+    if (custom) URL.revokeObjectURL(custom.url)
   }
 
   #saveImage(file: File, signal: AbortSignal) {
@@ -164,34 +179,41 @@ export class Settings {
     if (signal.aborted) return
     this.#startup.abort()
     this.#restoreSelected = false
-    const previous = this.#current.custom
+    const previous = this.#current.custom ?? this.#pendingCustom
+    this.#pendingCustom = undefined
     this.#commit({ theme, wall, custom: file ? wall : previous })
+    this.#release.resolve()
     if (file && previous) URL.revokeObjectURL(previous.url)
   }
 
   async #start() {
-    const custom = this.#restoreImage()
-    if (this.#restoreSelected) {
-      await custom
-      if (this.#restoreSelected) await this.#restoreWall(this.#current.wall)
-      return
-    }
-    await Promise.all([custom, this.#restoreWall(this.#current.wall)])
+    if (this.#restoreSelected) await this.#restoreImage()
+    else void this.#restoreImage()
+    if (this.#displayed) return
+    await this.#restoreWall(this.#current.wall)
+    // A picker selection may have superseded the last automatic attempt.
+    while (!this.#displayed && this.#choice) await this.#choice.done.catch(() => {})
   }
 
   async #restoreImage() {
-    let wall: Wallpaper | undefined
+    let wall: Wallpaper
     try {
-      const blob = await this.#images.read()
+      const blob = this.#restoreSelected
+        ? await imageAttempt(this.#lifetime.signal, () => this.#images.read())
+        : await this.#images.read()
       if (!blob || !this.#load || this.#lifetime.signal.aborted || this.#current.custom) return
       wall = customImage(blob)
-      if (this.#restoreSelected) await this.#load(wall.url, this.#startup.signal)
+      if (this.#restoreSelected) {
+        this.#pendingCustom = wall
+        await this.#load(wall.url, this.#startup.signal)
+        if (!this.#pendingCustom) return
+      }
     } catch {
-      if (!wall) return
-      // Switching themes cancels the decode but keeps the local image in the picker.
-      if (!this.#startup.signal.aborted) return URL.revokeObjectURL(wall.url)
+      if (this.#pendingCustom) URL.revokeObjectURL(this.#pendingCustom.url)
+      this.#pendingCustom = undefined
+      return
     }
-    if (this.#lifetime.signal.aborted || this.#current.custom) return URL.revokeObjectURL(wall.url)
+    this.#pendingCustom = undefined
     if (!this.#restoreSelected) return this.#commit({ custom: wall })
     this.#restoreSelected = false
     this.#commit({ wall, custom: wall })

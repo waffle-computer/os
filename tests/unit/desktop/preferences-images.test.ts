@@ -62,8 +62,14 @@ test('a delayed local read restores the gallery entry without undoing a later th
   options.images.read = () => pending.promise
   const next = new Settings(options)
   await next.chooseTheme(forest!)
-  pending.resolve(photo())
   await next.ready
+  expect(next.snapshot().custom).toBeUndefined()
+  const imported = Promise.withResolvers<void>()
+  next.follow(({ custom }) => {
+    if (custom) imported.resolve()
+  })
+  pending.resolve(photo())
+  await imported.promise
   expect(next.snapshot().wall).toBe(forest!.wallpapers[0])
   expect(next.snapshot().custom).toBeDefined()
   next.dispose()

@@ -1,9 +1,10 @@
 import { resolveObjectURL } from 'node:buffer'
-import { expect, spyOn, test } from 'bun:test'
+import { expect, jest, spyOn, test } from 'bun:test'
 import { Settings, themes } from '../../../src/desktop/preferences'
-import type { LoadImage } from '../../../src/desktop/preferences/images'
+import { decode, IMAGE_TIMEOUT_MS, type LoadImage } from '../../../src/desktop/preferences/images'
 import { CUSTOM } from '../../../src/desktop/preferences/state'
 import { LayoutMode } from '../../../src/wm/contract'
+import { installPageGlobals } from '../fixtures/page-globals'
 import { FakeDocument } from '../wm/fake-dom'
 
 const [tokyo, forest] = themes
@@ -162,6 +163,7 @@ test('a new theme cancels the initial decode and a late failure cannot request a
 })
 
 test('disposal during custom decode releases the URL without binding or requesting a fallback', async () => {
+  jest.useFakeTimers()
   const started = Promise.withResolvers<AbortSignal>()
   const pending = Promise.withResolvers<void>()
   const app = start(
@@ -175,8 +177,8 @@ test('disposal during custom decode releases the URL without binding or requesti
   const signal = await started.promise
   app.settings.dispose()
   expect(signal.aborted).toBe(true)
-  pending.reject(new Error('Cancelled'))
   await app.settings.ready
+  expect(jest.getTimerCount()).toBe(0)
   expect(app.requests).toHaveLength(1)
   expect(resolveObjectURL(app.requests[0]!)).toBeUndefined()
   expect(app.background()).toBe('')
@@ -308,4 +310,158 @@ test('switching themes during custom decode preserves the local picker entry', a
   expect(app.background()).toContain(wall.url)
   app.settings.dispose()
   expect(resolveObjectURL(custom!.url)).toBeUndefined()
+})
+
+test('a late gallery read cannot hold up the decoded background or a fresh binding', async () => {
+  const cache = Promise.withResolvers<Blob>()
+  const image = Promise.withResolvers<void>()
+  const app = start(
+    selected!.key,
+    () => image.promise,
+    () => cache.promise,
+  )
+  let ready = false
+  void app.settings.ready.then(() => {
+    ready = true
+  })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(ready).toBe(false)
+  app.detach()
+  image.resolve()
+  await app.settings.ready
+  const desktop = view()
+  app.settings.bind(desktop.root)
+  expect(desktop.background()).toContain(selected!.url)
+  expect(app.requests).toEqual([selected!.url])
+  expect(app.settings.snapshot().custom).toBeUndefined()
+  app.settings.dispose()
+  cache.resolve(photo())
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(app.settings.snapshot().custom).toBeUndefined()
+})
+
+test('a stalled local lookup retires before the fallback and late bytes cannot replace a choice', async () => {
+  jest.useFakeTimers()
+  const cache = Promise.withResolvers<Blob>()
+  const app = start(CUSTOM, undefined, () => cache.promise)
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS - 1)
+  expect(app.requests).toEqual([])
+  jest.advanceTimersByTime(1)
+  await app.settings.ready
+  expect(app.background()).toContain(fallback.url)
+  expect(app.requests).toEqual([fallback.url])
+  await app.settings.chooseTheme(forest!)
+  cache.resolve(photo())
+  await cache.promise
+  expect(app.settings.snapshot().custom).toBeUndefined()
+  expect(app.saved().wall).toBe(forest!.wallpapers[0].key)
+  expect(jest.getTimerCount()).toBe(0)
+  app.settings.dispose()
+})
+
+test('a timed out custom decode revokes the blob URL and waits for the real fallback', async () => {
+  jest.useFakeTimers()
+  const started = Promise.withResolvers<AbortSignal>()
+  const replacing = Promise.withResolvers<void>()
+  const image = Promise.withResolvers<void>()
+  const app = start(
+    CUSTOM,
+    (url, signal) => {
+      if (url === fallback.url) {
+        replacing.resolve()
+        return image.promise
+      }
+      started.resolve(signal)
+      return new Promise<void>(() => {})
+    },
+    async () => photo(),
+  )
+  const signal = await started.promise
+  expect(jest.getTimerCount()).toBe(1)
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS)
+  await replacing.promise
+  expect(signal.aborted).toBe(true)
+  expect(resolveObjectURL(app.requests[0]!)).toBeUndefined()
+  expect(app.requests).toEqual([expect.stringMatching(/^blob:/), fallback.url])
+  expect(app.background()).toBe('var(--background)')
+  image.resolve()
+  await app.settings.ready
+  expect(app.background()).toContain(fallback.url)
+  expect(jest.getTimerCount()).toBe(0)
+  app.settings.dispose()
+})
+
+test('stalled browser images drop their sources in order and leave a stable solid background', async () => {
+  jest.useFakeTimers()
+  const cancelled: string[] = []
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const replacing = Promise.withResolvers<void>()
+  installPageGlobals({
+    Image: class {
+      src = ''
+      decode() {
+        if (this.src === selected!.url) return first.promise
+        replacing.resolve()
+        return second.promise
+      }
+      removeAttribute(name: string) {
+        if (name === 'src') cancelled.push(this.src)
+      }
+    },
+  })
+  const app = start(selected!.key, decode)
+  let ready = false
+  void app.settings.ready.then(() => {
+    ready = true
+  })
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS - 1)
+  expect(cancelled).toEqual([])
+  expect(app.requests).toEqual([selected!.url])
+  jest.advanceTimersByTime(1)
+  await replacing.promise
+  expect(cancelled).toEqual([selected!.url])
+  expect(ready).toBe(false)
+  expect(app.requests).toEqual([selected!.url, fallback.url])
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS)
+  await app.settings.ready
+  expect(cancelled).toEqual(app.requests)
+  expect(jest.getTimerCount()).toBe(0)
+  first.resolve()
+  second.resolve()
+  await Promise.all([first.promise, second.promise])
+  expect(app.background()).toBe('var(--background)')
+  expect(app.saved().wall).toBe(selected!.key)
+  app.settings.dispose()
+})
+
+test('the picker shares the timing and error of a stalled fallback, then can retry', async () => {
+  jest.useFakeTimers()
+  const app = await pendingFallback()
+  expect(jest.getTimerCount()).toBe(1)
+  jest.advanceTimersByTime(IMAGE_TIMEOUT_MS)
+  await expect(app.pick).rejects.toThrow('Wallpaper loading timed out')
+  await app.settings.ready
+  expect(app.signal.aborted).toBe(true)
+  expect(app.background()).toBe('var(--background)')
+  expect(app.saved().wall).toBe(selected!.key)
+  await app.settings.chooseTheme(forest!)
+  app.pending.resolve()
+  await app.pending.promise
+  expect(app.requests).toEqual([selected!.url, fallback.url, forest!.wallpapers[0].url])
+  expect(app.background()).toContain(forest!.wallpapers[0].url)
+  expect(app.saved().wall).toBe(forest!.wallpapers[0].key)
+  expect(jest.getTimerCount()).toBe(0)
+  app.settings.dispose()
+})
+
+test('disposal releases a hung cache lookup without starting a new request', async () => {
+  jest.useFakeTimers()
+  const cache = Promise.withResolvers<Blob>()
+  const app = start(CUSTOM, undefined, () => cache.promise)
+  app.settings.dispose()
+  await app.settings.ready
+  expect(jest.getTimerCount()).toBe(0)
+  expect(app.requests).toEqual([])
+  expect(app.saved().wall).toBe(CUSTOM)
 })

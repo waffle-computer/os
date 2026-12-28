@@ -21,6 +21,35 @@ export const localImage: ImageStore = {
   },
 }
 
+// Each real attempt gets its own deadline. Cache Storage ignores cancellation, so also
+// retire the wait itself. The browser decoder drops its src when the signal aborts.
+export const IMAGE_TIMEOUT_MS = 30_000
+
+export async function imageAttempt<T>(
+  owner: AbortSignal,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  owner.throwIfAborted()
+  const timeout = new AbortController()
+  const signal = AbortSignal.any([owner, timeout.signal])
+  const { promise, reject } = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () => timeout.abort(new Error('Wallpaper loading timed out')),
+    IMAGE_TIMEOUT_MS,
+  )
+  const cancel = () => {
+    clearTimeout(timer)
+    reject(signal.reason)
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    return await Promise.race([start(signal), promise])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 const formats = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/avif'])
 
 export function customImage(blob: Blob): Wallpaper {
