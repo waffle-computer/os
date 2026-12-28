@@ -48,10 +48,7 @@ export class ConsoleUi {
       roots: [main],
       pageKeys: context.pageKeys,
       dismiss: () => context.bar.dismissActiveLayer(),
-    })
-    this.keys.scope(
-      main,
-      {
+      rootScope: {
         bindings: [
           { keys: 'Alt+Shift+[KeyH]', command: Command.Previous },
           { keys: 'Alt+Shift+[KeyL]', command: Command.Next },
@@ -61,8 +58,7 @@ export class ConsoleUi {
           [Command.Next]: () => actions.cycle(1),
         },
       },
-      signal,
-    )
+    })
     if (build !== noControls) this.#mount(main, build, actions.model())
     context.status.subscribe(() => this.render(), signal)
   }

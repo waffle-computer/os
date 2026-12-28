@@ -246,6 +246,8 @@ export class ShortcutMap {
 interface HostedKeysOptions {
   readonly roots: readonly HTMLElement[]
   readonly pageKeys?: boolean
+  /** Keys for the host's roots and unclaimed page, shadowed by any focused child scope. */
+  readonly rootScope?: Pick<KeyScopeOptions, 'bindings' | 'commands'>
   /** Return false to leave Escape to the focused control. */
   readonly dismiss?: () => boolean
 }
@@ -261,17 +263,21 @@ const IME_KEY_CODE = 229
 export function createHostedKeys(
   doc: Document,
   signal: AbortSignal,
-  { roots, pageKeys, dismiss }: HostedKeysOptions,
+  { roots, pageKeys, rootScope, dismiss }: HostedKeysOptions,
 ): HostedKeys {
   if (roots.some((root) => root.ownerDocument !== doc))
     throw new Error('Input root in another document')
   const map = new ShortcutMap(dismiss ? [{ keys: ESCAPE, command: DISMISS }] : [])
   const dispatcher = map.dispatcher(doc, signal)
   const root = dispatcher.createNode({
-    commands: { [DISMISS]: ({ input }) => !input?.repeat && (dismiss?.() ?? false) },
+    commands: {
+      ...rootScope?.commands,
+      [DISMISS]: ({ input }) => !input?.repeat && (dismiss?.() ?? false),
+    },
   })
   dispatcher.attachElement(root, doc.documentElement)
   const keys = new ShortcutScopes(doc, dispatcher, root, map, signal)
+  if (rootScope) keys.addKeymap(scopedBindings(rootScope.bindings, root))
 
   function owns(target: EventTarget | null): boolean {
     if (target === doc.body || target === doc.documentElement) return Boolean(pageKeys)

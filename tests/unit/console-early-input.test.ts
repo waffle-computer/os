@@ -29,9 +29,12 @@ afterEach(() => setFakeTerminalOpener())
 const settle = () => Bun.sleep(0)
 const asElement = (element: HTMLElement) => element as unknown as FakeElement
 
-function start(session: Session, gate?: Promise<void>) {
+function start(
+  session: Session,
+  { gate, pageKeys }: { gate?: Promise<void>; pageKeys?: boolean } = {},
+) {
   const { roots, slots, type } = desktopPage()
-  const host = createShellHost({ roots, target: consoleTarget })
+  const host = createShellHost({ roots, target: consoleTarget, pageKeys })
   const views: { mount: HTMLElement; route: ReturnType<typeof routeInput>; disposed: boolean }[] =
     []
   const open = SessionStart.prototype.open
@@ -114,7 +117,7 @@ function local() {
 test('the Console keeps IME, paste and accepted input in order across a detached handoff', async () => {
   const { session, writes, replies, change, prompt, power } = local()
   const gate = Promise.withResolvers<void>()
-  const page = start(session, gate.promise)
+  const page = start(session, { gate: gate.promise })
   try {
     const field = asElement(page.roots.terminal).querySelector('textarea')!
     page.type('echo ')
@@ -178,23 +181,94 @@ test('a failed start discards its command and a retry keeps one view and one inp
   }
 })
 
+function cycleFrom(field: FakeElement, code: string) {
+  const key = new FakeEvent('keydown', {
+    altKey: true,
+    shiftKey: true,
+    code,
+    key: code.slice(-1),
+  })
+  field.dispatchEvent(key)
+  field.dispatchEvent(new FakeEvent('keyup', { code }))
+  return key.defaultPrevented
+}
+
+test.each([true, false])(
+  'Console can leave an unreplayed grant only with page keys enabled (%s)',
+  async (pageKeys) => {
+    const { session, presence, view, opened } = await follower()
+    const page = start(session, { pageKeys })
+    const { body } = asElement(page.roots.main).ownerDocument
+    const outside = body.ownerDocument.createElement('input')
+    body.append(outside)
+    const first = view.terminal('a')
+    const pending = view.terminal('b')
+    try {
+      await page.started
+      view.publish({ console: null, extras: [first.id, pending.id] })
+      view.grant(first, pending)
+      presence.follow()
+      await opened
+      first.push(encode('ready'))
+      await settle()
+      const field = asElement(page.views[1]!.mount).querySelector('textarea')!
+      expect(body.ownerDocument.activeElement).toBe(field)
+      expect(cycleFrom(field, 'KeyL')).toBe(true)
+      expect(page.models.at(-1)?.readiness).toBe(ShellReadiness.Starting)
+      expect(page.views[2]!.mount.inert).toBe(true)
+      outside.focus()
+      expect(cycleFrom(outside, 'KeyH')).toBe(false)
+      expect(body.ownerDocument.activeElement).toBe(outside)
+      body.focus()
+      expect(cycleFrom(body, 'KeyH')).toBe(pageKeys)
+      if (!pageKeys) {
+        expect(page.models.at(-1)?.readiness).toBe(ShellReadiness.Starting)
+        return
+      }
+      expect(page.host.visibleLines()).toEqual(['ready'])
+      expect(body.ownerDocument.activeElement).toBe(field)
+      expect(page.models.at(-1)?.readiness).toBe(ShellReadiness.Ready)
+      field.value = 'typed'
+      field.dispatchEvent(new FakeEvent('input'))
+      await settle()
+      expect(first.writes).toEqual([encode('typed')])
+      expect(pending.writes).toBeEmpty()
+    } finally {
+      await page.host.shutdown()
+    }
+  },
+)
+
+test('a recovery prompt can still claim the unoccupied page after Console mounts', async () => {
+  const { session, change } = local()
+  const page = start(session, { pageKeys: true })
+  const { body } = asElement(page.roots.main).ownerDocument
+  using retry = spyOn(session, 'open')
+  try {
+    await page.started
+    for (const key of [
+      { key: 'r', code: 'KeyR' },
+      { key: 'Enter', code: 'Enter' },
+    ]) {
+      change(Phase.Failed)
+      body.focus()
+      expect(body.dispatchEvent(new FakeEvent('keydown', key))).toBe(false)
+      body.dispatchEvent(new FakeEvent('keyup', key))
+      expect(body.dispatchEvent(new FakeEvent('keydown', key))).toBe(true)
+    }
+    expect(retry).toHaveBeenCalledTimes(2)
+  } finally {
+    await page.host.shutdown()
+  }
+})
+
 test('a Console follower cycles only grants, preserves hidden output and replaces revoked views', async () => {
   const { session, presence, view: remote, opened } = await follower()
   const page = start(session)
   const { views, host, slots, roots } = page
   const send = (index: number) => views[index]!.route({ origin: 'input', bytes: encode('key') })
-  const cycle = (index: number, code: string) => {
-    const field = asElement(views[index]!.mount).querySelector('textarea')!
-    const key = new FakeEvent('keydown', {
-      altKey: true,
-      shiftKey: true,
-      code,
-      key: code.slice(-1),
-    })
-    field.dispatchEvent(key)
-    field.dispatchEvent(new FakeEvent('keyup', { code }))
-    return key.defaultPrevented
-  }
+  const cycle = (index: number, code: string) =>
+    cycleFrom(asElement(views[index]!.mount).querySelector('textarea')!, code)
   const one = remote.terminal('one')
   const two = remote.terminal('two')
   const unrelated = remote.terminal('unrelated')
