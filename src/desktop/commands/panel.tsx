@@ -7,7 +7,8 @@ import {
   onSettled,
   Show,
 } from 'solid-js'
-import { Search, X } from '@lucide/solid'
+import Search from '@lucide/solid/icons/search'
+import X from '@lucide/solid/icons/x'
 import type { HostedKeys } from '../../wm'
 import { WaffleMark } from '../mark'
 import { commandIcon } from './icons'

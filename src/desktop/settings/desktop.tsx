@@ -1,5 +1,7 @@
 import { Button } from '@kobalte/core/button'
-import { Clock, Lock, Wind } from '@lucide/solid'
+import Clock from '@lucide/solid/icons/clock'
+import Lock from '@lucide/solid/icons/lock'
+import Wind from '@lucide/solid/icons/wind'
 import { For } from 'solid-js'
 import { CARD_LOOK_LABELS, CARD_LOOKS_TITLE } from '../../ui/shell/card-look'
 import { CardLook, LayoutMode, type LayoutModeValue } from '../../wm'

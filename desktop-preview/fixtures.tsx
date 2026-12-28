@@ -1,5 +1,5 @@
 import { createEffect, For, onCleanup } from 'solid-js'
-import { FileText } from '@lucide/solid'
+import FileText from '@lucide/solid/icons/file-text'
 import { layoutTitles } from '../src/desktop/actions'
 import type { ClientProps } from '../src/desktop/contracts'
 import { TerminalStyles, type TerminalAppearance } from '../src/terminal/appearance'

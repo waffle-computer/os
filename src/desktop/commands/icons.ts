@@ -1,40 +1,38 @@
-import {
-  AppWindow,
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  ChevronsDownUp,
-  ChevronsLeftRight,
-  ChevronsRightLeft,
-  ChevronsUpDown,
-  Columns3,
-  Copy,
-  Expand,
-  CodeXml,
-  FileSearch,
-  FileText,
-  Folder,
-  FolderOpen,
-  Fullscreen,
-  LayoutGrid,
-  LayoutPanelLeft,
-  LockKeyhole,
-  Monitor,
-  Palette,
-  PanelBottom,
-  PanelLeft,
-  PanelRight,
-  PanelsTopLeft,
-  PanelTop,
-  Plus,
-  SendHorizontal,
-  Settings,
-  Settings2,
-  SquareTerminal,
-  X,
-  type LucideIcon,
-} from '@lucide/solid'
+import type { LucideIcon } from '@lucide/solid'
+import AppWindow from '@lucide/solid/icons/app-window'
+import ArrowDown from '@lucide/solid/icons/arrow-down'
+import ArrowLeft from '@lucide/solid/icons/arrow-left'
+import ArrowRight from '@lucide/solid/icons/arrow-right'
+import ArrowUp from '@lucide/solid/icons/arrow-up'
+import ChevronsDownUp from '@lucide/solid/icons/chevrons-down-up'
+import ChevronsLeftRight from '@lucide/solid/icons/chevrons-left-right'
+import ChevronsRightLeft from '@lucide/solid/icons/chevrons-right-left'
+import ChevronsUpDown from '@lucide/solid/icons/chevrons-up-down'
+import CodeXml from '@lucide/solid/icons/code-xml'
+import Columns3 from '@lucide/solid/icons/columns-3'
+import Copy from '@lucide/solid/icons/copy'
+import Expand from '@lucide/solid/icons/expand'
+import FileSearch from '@lucide/solid/icons/file-search'
+import FileText from '@lucide/solid/icons/file-text'
+import Folder from '@lucide/solid/icons/folder'
+import FolderOpen from '@lucide/solid/icons/folder-open'
+import Fullscreen from '@lucide/solid/icons/fullscreen'
+import LayoutGrid from '@lucide/solid/icons/layout-grid'
+import LayoutPanelLeft from '@lucide/solid/icons/layout-panel-left'
+import LockKeyhole from '@lucide/solid/icons/lock-keyhole'
+import Monitor from '@lucide/solid/icons/monitor'
+import Palette from '@lucide/solid/icons/palette'
+import PanelBottom from '@lucide/solid/icons/panel-bottom'
+import PanelLeft from '@lucide/solid/icons/panel-left'
+import PanelRight from '@lucide/solid/icons/panel-right'
+import PanelTop from '@lucide/solid/icons/panel-top'
+import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
+import Plus from '@lucide/solid/icons/plus'
+import SendHorizontal from '@lucide/solid/icons/send-horizontal'
+import Settings from '@lucide/solid/icons/settings'
+import Settings2 from '@lucide/solid/icons/settings-2'
+import SquareTerminal from '@lucide/solid/icons/square-terminal'
+import X from '@lucide/solid/icons/x'
 import { ArrangeAction, WmShortcut, type CatalogueEntry } from '../../wm'
 import { CommandIcon, type Command, type CommandIconValue } from './list'
 

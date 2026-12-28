@@ -1,15 +1,13 @@
 import { createSignal, Show, Switch, Match, onSettled } from 'solid-js'
-import {
-  ArrowRight,
-  LockKeyhole,
-  Palette,
-  PanelsTopLeft,
-  Power,
-  RotateCw,
-  Search,
-  Settings,
-  SquareTerminal,
-} from '@lucide/solid'
+import ArrowRight from '@lucide/solid/icons/arrow-right'
+import LockKeyhole from '@lucide/solid/icons/lock-keyhole'
+import Palette from '@lucide/solid/icons/palette'
+import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
+import Power from '@lucide/solid/icons/power'
+import RotateCw from '@lucide/solid/icons/rotate-cw'
+import Search from '@lucide/solid/icons/search'
+import Settings from '@lucide/solid/icons/settings'
+import SquareTerminal from '@lucide/solid/icons/square-terminal'
 import { bindMenuNavigation, MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { CommandPanel } from './commands'
 import { App, Panel } from './contracts'

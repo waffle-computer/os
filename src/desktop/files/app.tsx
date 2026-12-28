@@ -1,4 +1,10 @@
-import { Braces, Ellipsis, FileCode2, FileText, Folder, Trash2, X } from '@lucide/solid'
+import Braces from '@lucide/solid/icons/braces'
+import Ellipsis from '@lucide/solid/icons/ellipsis'
+import FileCode2 from '@lucide/solid/icons/file-code-corner'
+import FileText from '@lucide/solid/icons/file-text'
+import Folder from '@lucide/solid/icons/folder'
+import Trash2 from '@lucide/solid/icons/trash'
+import X from '@lucide/solid/icons/x'
 import {
   createEffect,
   createMemo,

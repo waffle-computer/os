@@ -1,21 +1,19 @@
 import { ToggleGroup } from '@kobalte/core/toggle-group'
-import {
-  ArrowDownWideNarrow,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  FileText,
-  Folder,
-  FolderCode,
-  FolderGit2,
-  House,
-  Image,
-  LayoutGrid,
-  List,
-  RefreshCw,
-  Search,
-  X,
-} from '@lucide/solid'
+import ArrowDownWideNarrow from '@lucide/solid/icons/arrow-down-wide-narrow'
+import ChevronLeft from '@lucide/solid/icons/chevron-left'
+import ChevronRight from '@lucide/solid/icons/chevron-right'
+import Download from '@lucide/solid/icons/download'
+import FileText from '@lucide/solid/icons/file-text'
+import Folder from '@lucide/solid/icons/folder'
+import FolderCode from '@lucide/solid/icons/folder-code'
+import FolderGit2 from '@lucide/solid/icons/folder-git-2'
+import House from '@lucide/solid/icons/house'
+import Image from '@lucide/solid/icons/image'
+import LayoutGrid from '@lucide/solid/icons/layout-grid'
+import List from '@lucide/solid/icons/list'
+import RefreshCw from '@lucide/solid/icons/refresh-cw'
+import Search from '@lucide/solid/icons/search'
+import X from '@lucide/solid/icons/x'
 import { createMemo, For, onSettled, Show } from 'solid-js'
 import { HOME_PATH } from '../../session/home/files'
 import { Sort, View } from './list'

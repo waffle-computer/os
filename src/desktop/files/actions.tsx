@@ -1,5 +1,8 @@
 import { Show, onSettled } from 'solid-js'
-import { FilePlus2, FolderPlus, Pencil, Trash2 } from '@lucide/solid'
+import FilePlus2 from '@lucide/solid/icons/file-plus-corner'
+import FolderPlus from '@lucide/solid/icons/folder-plus'
+import Pencil from '@lucide/solid/icons/pencil'
+import Trash2 from '@lucide/solid/icons/trash'
 import { type FileEntry, Kind } from '../../session/home/files'
 import type { FilesModel } from './model'
 

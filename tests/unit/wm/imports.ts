@@ -6,6 +6,8 @@ const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
 const SOLID = CONSUMERS + 'solid.ts'
 const SOLID_PACKAGES = new Set(['solid-js', '@solidjs/web'])
+// Vite serves every JSX module in either catalogue. Import @lucide/solid/icons/<name> instead.
+const ICON_CATALOGUES = new Set(['@lucide/solid', '@lucide/solid/icons'])
 const DIAGNOSTICS_OWNERS = new Map([
   ['@solidjs/diagnostics', 'tests/desktop/solid.dev.ts'],
   ['@solidjs/diagnostics/playwright', 'tests/desktop/solid.dev.ts'],
@@ -35,15 +37,15 @@ const CHUNK_OWNERS = new Map([
 const DYNAMIC = 'computed import in '
 
 /** Includes erased imports and re-exports, which are absent from the built graph. */
-function imports(file: string, text: string): string[] {
+export function violations(file: string, text: string): string[] {
   const result: string[] = []
   const callers: string[] = []
-  const record = (source: Expression) => {
-    if (source.type === 'Literal' && typeof source.value === 'string') {
-      result.push(source.value)
-      return
-    }
-    result.push(DYNAMIC + (callers.at(-1) ?? '<module>'))
+  const record = (source: Expression, typeOnly = false) => {
+    const spec =
+      source.type === 'Literal' && typeof source.value === 'string'
+        ? source.value
+        : DYNAMIC + (callers.at(-1) ?? '<module>')
+    if (!allowed(file, spec) || (!typeOnly && ICON_CATALOGUES.has(spec))) result.push(spec)
   }
   const parsed = parseSync(file, text)
   if (parsed.errors.length) throw new Error(`${file}: ${parsed.errors[0]!.message}`)
@@ -54,11 +56,11 @@ function imports(file: string, text: string): string[] {
     'FunctionDeclaration:exit': () => {
       callers.pop()
     },
-    ImportDeclaration: ({ source }) => record(source),
-    ExportNamedDeclaration: ({ source }) => {
-      if (source) record(source)
+    ImportDeclaration: ({ source, importKind }) => record(source, importKind === 'type'),
+    ExportNamedDeclaration: ({ source, exportKind }) => {
+      if (source) record(source, exportKind === 'type')
     },
-    ExportAllDeclaration: ({ source }) => record(source),
+    ExportAllDeclaration: ({ source, exportKind }) => record(source, exportKind === 'type'),
     ImportExpression: ({ source }) => {
       // The update harness starts the staged server on disk, outside the browser.
       if (
@@ -69,7 +71,7 @@ function imports(file: string, text: string): string[] {
         return
       record(source)
     },
-    TSImportType: ({ source }) => record(source),
+    TSImportType: ({ source }) => record(source, true),
     TSExternalModuleReference: ({ expression }) => record(expression),
     CallExpression: ({ callee, arguments: args }) => {
       if (callee.type !== 'Identifier' || callee.name !== 'require') return
@@ -110,8 +112,4 @@ function allowed(file: string, spec: string): boolean {
   if (unit) return true
   if (target.startsWith(WM + '/')) return PUBLIC.has(target)
   return true
-}
-
-export function violations(file: string, text: string): string[] {
-  return imports(file, text).filter((spec) => !allowed(file, spec))
 }

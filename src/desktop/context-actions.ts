@@ -1,24 +1,22 @@
-import {
-  AppWindow,
-  Expand,
-  Folder,
-  LockKeyhole,
-  Maximize2,
-  Minimize2,
-  Palette,
-  PanelBottom,
-  PanelLeft,
-  PanelRight,
-  PanelsTopLeft,
-  PanelTop,
-  Search,
-  SendHorizontal,
-  Settings,
-  Shrink,
-  SquareTerminal,
-  X,
-  type LucideIcon,
-} from '@lucide/solid'
+import type { LucideIcon } from '@lucide/solid'
+import AppWindow from '@lucide/solid/icons/app-window'
+import Expand from '@lucide/solid/icons/expand'
+import Folder from '@lucide/solid/icons/folder'
+import LockKeyhole from '@lucide/solid/icons/lock-keyhole'
+import Maximize2 from '@lucide/solid/icons/maximize-2'
+import Minimize2 from '@lucide/solid/icons/minimize-2'
+import Palette from '@lucide/solid/icons/palette'
+import PanelBottom from '@lucide/solid/icons/panel-bottom'
+import PanelLeft from '@lucide/solid/icons/panel-left'
+import PanelRight from '@lucide/solid/icons/panel-right'
+import PanelTop from '@lucide/solid/icons/panel-top'
+import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
+import Search from '@lucide/solid/icons/search'
+import SendHorizontal from '@lucide/solid/icons/send-horizontal'
+import Settings from '@lucide/solid/icons/settings'
+import Shrink from '@lucide/solid/icons/shrink'
+import SquareTerminal from '@lucide/solid/icons/square-terminal'
+import X from '@lucide/solid/icons/x'
 import {
   ARRANGE_ENTRIES,
   ArrangeAction,

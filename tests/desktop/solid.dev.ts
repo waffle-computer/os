@@ -3,6 +3,8 @@ import { expectNoDiagnostics, expectNoSilentHolds, serializeArtifact } from '@so
 import { captureBrowserArtifact } from '@solidjs/diagnostics/playwright'
 import type { FilesPage } from '../../desktop-preview/files-consumer'
 
+const FAILURE_SNAPSHOT_TIMEOUT_MS = 5_000
+
 // The preview needs resizes-content to keep the taskbar above Android's keyboard.
 // Some WebKit parsers report the unknown key as an error, with no console arguments.
 function viewportNotice(message: ConsoleMessage, previewURL: string) {
@@ -31,6 +33,14 @@ const test = base.extend({
       if (message.type() === 'error' || solidWarning) diagnostics.push(message.text())
     })
     await use(page)
+    if (info.status !== info.expectedStatus || diagnostics.length) {
+      // CI prints the log even on a test timeout. The startup status distinguishes module
+      // loading from filesystem setup, and the desktop landmarks show when mounting finished.
+      const state = await page
+        .ariaSnapshot({ depth: 3, timeout: FAILURE_SNAPSHOT_TIMEOUT_MS })
+        .catch(String)
+      console.error('Development desktop at failure', page.url(), state)
+    }
     expect(diagnostics).toEqual([])
   },
 })

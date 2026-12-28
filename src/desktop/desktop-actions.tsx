@@ -1,5 +1,7 @@
 import { createMemo, For, Show } from 'solid-js'
-import { Monitor, SquarePlus, SendHorizontal } from '@lucide/solid'
+import Monitor from '@lucide/solid/icons/monitor'
+import SendHorizontal from '@lucide/solid/icons/send-horizontal'
+import SquarePlus from '@lucide/solid/icons/square-plus'
 import { MENU_ITEM_TAB_INDEX } from '../ui/shell/menu-navigation'
 import { Panel } from './contracts'
 import type { Desktop } from './shell'
