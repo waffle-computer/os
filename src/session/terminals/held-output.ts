@@ -1,49 +1,84 @@
-import type { OutputSink } from '../terminal-io'
+import type { ByteOutput, LocalDisplay, TerminalGeometry } from '../terminal-display'
 
-/** As much as the page keeps of what the system prints. */
-const RECENT_BYTES = 64 * 1024
+/**
+ * The intended PTY waits at its first operation, which may be a size change. The reader
+ * keeps the order and owns the bytes. Releasing a retired candidate never wakes a parser.
+ */
+export class HeldOutput implements LocalDisplay {
+  private readonly available = Promise.withResolvers<void>()
+  private display?: LocalDisplay
 
-/** The newest part of a terminal's output. */
-export class RecentOutput {
-  readonly chunks: Uint8Array[] = []
-  private size = 0
+  write(bytes: Uint8Array) {
+    if (this.display) return this.display.write(bytes)
+    return this.available.promise.then(() => this.display?.write(bytes))
+  }
 
-  add(bytes: Uint8Array): void {
-    const { chunks } = this
-    const kept = bytes.subarray(-RECENT_BYTES)
-    chunks.push(kept)
-    this.size += kept.length
-    while (this.size - chunks[0]!.length >= RECENT_BYTES) this.size -= chunks.shift()!.length
+  applySize(size: TerminalGeometry) {
+    if (this.display) return this.display.applySize(size)
+    return this.available.promise.then(() => this.display?.applySize(size))
+  }
+
+  serialize(expected: TerminalGeometry) {
+    return this.display?.serialize(expected)
+  }
+
+  show(display: LocalDisplay): void {
+    this.display = display
+    this.available.resolve()
+  }
+
+  release(): void {
+    this.available.resolve()
   }
 }
 
 /**
- * Keeps a terminal's output until a window shows it. The terminal waits meanwhile, so nothing is
- * lost and nothing piles up. `before` is what a window has to show first.
+ * While init's choice is unknown the reserved parser follows the console from byte zero.
+ * The log keeps printing on its own when the parser goes to the intended PTY.
  */
-export class HeldOutput {
-  private readonly shown = Promise.withResolvers<void>()
-  private sink?: OutputSink
+export class ConsoleOutput implements LocalDisplay {
+  private pending?: Promise<void>
 
-  constructor(private readonly before: Uint8Array[] = []) {}
+  constructor(
+    private display: LocalDisplay | undefined,
+    private log: (() => ByteOutput | undefined) | undefined,
+  ) {}
 
-  readonly write: OutputSink = async (bytes) => {
-    await this.shown.promise
-    await this.sink?.(bytes)
+  write(bytes: Uint8Array) {
+    const printed = this.log?.()?.write(bytes)
+    if (!this.display) return printed
+    const parsed = this.display.write(bytes)
+    this.pending = parsed || undefined
+    if (!printed) return parsed
+    if (!parsed) return printed
+    return Promise.all([printed, parsed]).then(() => {})
   }
 
-  /** A window takes the output from here on. */
-  show(sink: OutputSink): void {
-    this.sink = sink
-    this.shown.resolve(this.replay(sink))
+  applySize(size: TerminalGeometry) {
+    if (!this.display) return
+    this.pending = this.display.applySize(size) || undefined
+    return this.pending
   }
 
-  /** Nobody will show it: what comes is dropped, so that the terminal can end. */
-  release(): void {
-    this.shown.resolve()
+  serialize(expected: TerminalGeometry) {
+    if (!this.log) return this.display?.serialize(expected)
   }
 
-  private async replay(sink: OutputSink): Promise<void> {
-    for (const bytes of this.before.splice(0)) await sink(bytes)
+  takeConsole(): void {
+    this.log = undefined
+  }
+
+  /** The window wraps the same parser with its own lifetime and presentation checks. */
+  adopt(display: LocalDisplay): void {
+    this.display = display
+  }
+
+  /** Stop delivering to this parser before awaiting the last admitted mutation. */
+  detach(): void {
+    this.display = undefined
+  }
+
+  drain(): Promise<void> | undefined {
+    return this.pending
   }
 }

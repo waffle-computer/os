@@ -66,6 +66,7 @@ import {
   SETTLED,
   UNOPENED,
   type BootPlan,
+  type DesktopBoot,
   type HostConfirmationPort,
   type Platform,
 } from './session-contract'
@@ -102,25 +103,25 @@ import {
   type ManagedTerminalPort,
   type ShellFailure,
 } from './terminals/local-terminals'
-import type { FirstShellPort } from './terminals/first-shell'
-import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import {
+  prepareFirstWindow,
+  type FirstShellDisplay,
+  type FirstShellPort,
+} from './terminals/first-shell'
+import type { ByteOutput, TerminalDisplay, TerminalGeometry } from './terminal-display'
+import { TerminalIo } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
-import type { openWaylandRuntime, WaylandRuntimePort } from './wayland'
+import type { WaylandRuntimePort } from './wayland'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
-export type { HostConfirmationPort, Platform } from './session-contract'
+export type { DesktopBoot, HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
 export type {
   ExtraTerminalCallbacks,
   ManagedTerminalPort,
   ShellFailure,
 } from './terminals/local-terminals'
-export type { FirstShellPort } from './terminals/first-shell'
-
-export interface DesktopBoot {
-  readonly firstWindowTitle: string
-  readonly openWayland: typeof openWaylandRuntime
-}
+export type { FirstShellDisplay, FirstShellPort } from './terminals/first-shell'
 
 function ignore(): void {}
 
@@ -187,6 +188,7 @@ export class Session {
 
   /** Desktop supplies Wayland and shows every shell in a window. Otherwise init uses the console. */
   desktop?: DesktopBoot
+  prepareFirstShell?: (signal: AbortSignal) => Promise<FirstShellDisplay>
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
@@ -240,12 +242,12 @@ export class Session {
     return this.primaryIo.geometry
   }
 
-  set output(sink: OutputSink | undefined) {
+  set output(sink: ByteOutput | TerminalDisplay | undefined) {
     this.primaryIo.output = sink
     this.mirrored.refresh()
   }
 
-  get output(): OutputSink | undefined {
+  get output(): ByteOutput | TerminalDisplay | undefined {
     return this.primaryIo.output
   }
 
@@ -558,7 +560,7 @@ export class Session {
     if (this.stopped || this.retained()) return
     this.plan = plan
     try {
-      this.membership = new PresenceMembership(this.platform.joinWorkspace, {
+      this.membership = new PresenceMembership(this.platform, {
         lead: (membership, startup) => this.lead(membership, startup),
         changed: (membership, state) => this.presenceChanged(membership, state),
         ended: (membership, error) => this.presenceEnded(membership, error),
@@ -940,11 +942,12 @@ export class Session {
         if (!this.belongs(membership) || membership.ended) throw new Error(BOOT_FAILED)
         this.mirrored.consoleReset()
       }
+      const first = desktop && (await prepareFirstWindow(desktop, this.prepareFirstShell, signal))
       const start = () => {
         if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
           throw new Error(BOOT_FAILED)
         return runtime.boot(INIT_EXECUTABLE, {
-          console: this.primaryIo.geometry,
+          console: first?.display.proposal() ?? this.primaryIo.geometry,
           ...(graphics ? { graphics } : {}),
         })
       }
@@ -957,6 +960,7 @@ export class Session {
         attempt,
         this.startup,
         runtime.filesystem,
+        membership.terminalFormat,
         () => this.shareTerminals(),
       )
       this.terminals = terminals
@@ -964,7 +968,7 @@ export class Session {
       const firstShell = await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
-        desktop?.firstWindowTitle,
+        first,
       )
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)

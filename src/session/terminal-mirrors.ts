@@ -7,7 +7,8 @@ import {
 import type { PresenceMembership } from './presence-membership'
 import type { ManagedTerminalPort } from './terminals/local-terminals'
 import type { ShellSignal } from './shell-startup'
-import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import type { MirrorDisplay, TerminalGeometry } from './terminal-display'
+import { TerminalIo } from './terminal-io'
 
 export interface MirrorSet {
   readonly console?: ShellSignal
@@ -21,7 +22,8 @@ export interface MirroredTerminalOffer {
   /** Consumed once. A withdrawn offer cannot open a later copy. */
   open(
     geometry: TerminalGeometry,
-    output: OutputSink,
+    display: MirrorDisplay,
+    changed: () => void,
   ): Pick<ManagedTerminalPort, 'io' | 'close'> | null
   close(): void
 }
@@ -36,8 +38,9 @@ interface Source {
 
 interface Binding {
   readonly remote: RemoteTerminal
+  readonly format: string
   offer?: MirroredTerminalOffer
-  signal?: ShellSignal
+  console?: { readonly display: MirrorDisplay; readonly signal: ShellSignal }
   io?: TerminalIo
   closing?: Promise<void>
 }
@@ -144,15 +147,21 @@ export class TerminalMirrors {
     const wanted = source && targets(source, this.windowed())
     for (const binding of this.live.values()) {
       const primary = wanted?.get(binding.remote)
-      if (primary !== Boolean(binding.signal) || (primary && !this.primary.output))
+      if (
+        primary !== Boolean(binding.console) ||
+        (primary && binding.console?.display !== this.primary.output)
+      )
         void this.retire(binding)
     }
     let console: ShellSignal | undefined
     const extras: MirroredTerminalOffer[] = []
     for (const [remote, primary] of wanted ?? []) {
-      if (this.retired.has(remote)) continue
-      const binding = this.live.get(remote) ?? { remote }
-      if (source?.dismissed.has(remote.id)) {
+      if (!source || this.retired.has(remote)) continue
+      const binding = this.live.get(remote) ?? {
+        remote,
+        format: source.membership.terminalFormat,
+      }
+      if (source.dismissed.has(remote.id)) {
         void this.retire(binding)
         continue
       }
@@ -171,11 +180,13 @@ export class TerminalMirrors {
   }
 
   private attachConsole(binding: Binding): ShellSignal | undefined {
-    if (binding.signal) return binding.signal
-    if (this.drains.size || !this.primary.output) return
+    if (binding.console) return binding.console.signal
+    const display = this.primary.output
+    if (this.drains.size || !display || !('frame' in display)) return
     this.mirrored = true
-    binding.signal = this.attach(binding, this.primary)
-    return binding.signal
+    const signal = this.attach(binding, this.primary, display, this.changed)
+    binding.console = { display, signal }
+    return signal
   }
 
   private offer(binding: Binding): MirroredTerminalOffer {
@@ -186,11 +197,10 @@ export class TerminalMirrors {
     binding.offer = {
       id: remote.id,
       title: remote.title,
-      open: (geometry, output) => {
+      open: (geometry, display, changed) => {
         if (this.live.get(remote) !== binding || binding.io) return null
         const io = new TerminalIo(geometry)
-        io.output = output
-        this.attach(binding, io)
+        this.attach(binding, io, display, changed)
         return { io, close }
       },
       close: () => void close(),
@@ -198,12 +208,19 @@ export class TerminalMirrors {
     return binding.offer
   }
 
-  private attach(binding: Binding, io: TerminalIo): ShellSignal {
+  private attach(
+    binding: Binding,
+    io: TerminalIo,
+    display: MirrorDisplay,
+    changed: () => void,
+  ): ShellSignal {
     this.live.set(binding.remote, binding)
     binding.io = io
     io.onEnd = () => this.ended(binding)
     io.onError = (error) => this.ended(binding, { error })
-    return io.attachMirror(binding.remote)
+    return io.attachMirror(binding.remote, display, binding.format, () => {
+      if (this.live.get(binding.remote) === binding) changed()
+    })
   }
 
   private ended(binding: Binding, failure?: { error: unknown }): void {
@@ -230,15 +247,17 @@ export class TerminalMirrors {
     if (io) {
       io.onEnd = undefined
       io.onError = undefined
-      if (io !== this.primary) io.output = undefined
     }
-    const closing = io ? io.closeImmediate() : Promise.resolve().then(() => remote.close())
-    const drain = closing.catch(this.failed).finally(() => {
+    // A parser's abort listener can announce a replacement synchronously. Reserve
+    // the drain first so that replacement cannot attach to a retiring primary.
+    const closing = Promise.withResolvers<void>()
+    const drain = closing.promise.catch(this.failed).finally(() => {
       this.drains.delete(drain)
       if (!this.drains.size && this.source) this.refresh()
     })
     binding.closing = drain
     this.drains.add(drain)
+    closing.resolve(io ? io.closeImmediate() : Promise.resolve().then(() => remote.close()))
     return drain
   }
 
