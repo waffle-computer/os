@@ -2,13 +2,12 @@ import type { BrowserDispatcher, ChordOutcome } from '@shaulavo/hotkeys'
 import { WindowKind, type LayoutModeValue } from '../contract'
 import { WmCommandKind } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
-import { ShellMode, type ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { ExclusiveInput } from './exclusive-input'
 import type { LayerElements } from './layers'
 import type { SensorEngine } from './pointer'
 import { WindowCommands, type WindowCommandOptions } from './window-commands'
-import { SHELL_KEY_CONTEXT, ShortcutScopes, type Keymap } from './shortcuts'
+import { ShortcutScopes, type Keymap } from './shortcuts'
 
 export { LAYOUT_CYCLE } from './window-commands'
 
@@ -25,7 +24,6 @@ const IME_KEY_CODE = 229
 const END_CHORD: ChordOutcome = 'superseded'
 
 export interface RouterEngine extends SensorEngine {
-  readonly shell: ShellModeValue
   readonly layers: readonly LayerEntry[]
   layoutOf(output: string): LayoutModeValue | undefined
 }
@@ -95,13 +93,10 @@ export class KeyboardRouter implements EventListenerObject {
   constructor(doc: Document, options: KeyboardRouterOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#options = options
-    const { engine, keymap } = options
+    const { keymap } = options
     const dispatcher = keymap.dispatcher(doc, signal)
     this.commands = new WindowCommands(options)
-    const root = dispatcher.createNode({
-      readContext: () => SHELL_KEY_CONTEXT[engine.shell],
-      commands: this.commands.handlers(),
-    })
+    const root = dispatcher.createNode({ commands: this.commands.handlers() })
     dispatcher.attachElement(root, doc.documentElement)
     this.#dispatcher = dispatcher
     this.keys = new ShortcutScopes(doc, dispatcher, root, keymap, signal)
@@ -161,8 +156,7 @@ export class KeyboardRouter implements EventListenerObject {
     const field = this.#doc.activeElement
     if (!field || field !== event.target) return true
     const { engine, frontClient, layers } = this.#options
-    if (engine.shell !== ShellMode.Desktop || engine.layers.some((layer) => layer.holdsFocus))
-      return true
+    if (engine.layers.some((layer) => layer.holdsFocus)) return true
     if (engine.layers.some(({ id }) => layers.contains(id, field))) return true
     const id = frontClient(field)
     if (id === null || id === engine.focusedId) return true

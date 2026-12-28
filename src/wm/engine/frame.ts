@@ -13,7 +13,6 @@ import {
   type Placement,
   type PolicyResult,
   type PresentationValue,
-  type ShellModeValue,
   type WmWindow,
 } from './model'
 import { sameIds } from './order'
@@ -83,14 +82,8 @@ export interface OutputView {
 }
 
 export interface WmFrame {
-  readonly shell: ShellModeValue
   readonly focusedId: string | null
-  /** Console mode with `/dev/console` in front: the UI focuses the console view. */
-  readonly consoleFocused: boolean
-  /**
-   * The touch-key row has a terminal to type into: the front window is a terminal, or
-   * `/dev/console` is in front (Console mode).
-   */
+  /** The front window is a terminal, even when a layer holds focus. */
   readonly keysVisible: boolean
   /** Every window, in window order. */
   readonly windows: ReadonlyMap<string, WindowView>
@@ -252,9 +245,7 @@ function sameEntries<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>): b
 /** Returns `prev` when nothing a view reads has changed. */
 export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
   const same =
-    prev.shell === next.shell &&
     prev.focusedId === next.focusedId &&
-    prev.consoleFocused === next.consoleFocused &&
     prev.keysVisible === next.keysVisible &&
     prev.layers === next.layers &&
     prev.persistEpoch === next.persistEpoch &&

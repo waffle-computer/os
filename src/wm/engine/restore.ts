@@ -15,7 +15,6 @@ export function serializeState(state: WmState): WmStateSnapshot {
   const windows = state.windowsOf(state.windowIds).filter((win) => win.restoreKey !== null)
   return {
     version: WM_SNAPSHOT_VERSION,
-    shell: state.shell,
     outputs: Array.from(state.outputs.values(), (output) => ({
       id: output.id,
       layout: output.layout,
@@ -66,7 +65,6 @@ export class SessionRestore {
     for (const win of snapshot.windows) this.#windows.set(win.restoreKey, win)
     this.#focusRank = rankOf(snapshot.focusOrder)
     this.#windowRank = rankOf(snapshot.windows.map((win) => win.restoreKey))
-    this.#state.shell = snapshot.shell
     for (const entry of snapshot.outputs) {
       const output = this.#state.outputs.get(entry.id)
       if (output) this.#installOutput(output, entry)

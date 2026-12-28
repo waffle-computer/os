@@ -1,6 +1,6 @@
 import { LayoutMode, type WindowRect } from '../contract'
 import { computeWorkArea, sameRect, type Point } from '../engine/geometry'
-import { Presentation, ShellMode } from '../engine/model'
+import { Presentation } from '../engine/model'
 import type { DragPoint } from '../sensors/pointer'
 import { project, type OutputViewport, type Stage } from './projection'
 import type { ViewEngine } from './views'
@@ -194,7 +194,6 @@ export class OutputDrag {
       return false
     return (
       registered() &&
-      engine.shell === ShellMode.Desktop &&
       engine.get(windowId)?.output === source.id &&
       !engine.layers.some((layer) => layer.holdsFocus)
     )

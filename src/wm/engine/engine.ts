@@ -47,8 +47,7 @@ import {
   type LayerEntry,
 } from './layers'
 import { contentSize, frameConstraints, requestedFill } from './layout-fill'
-import { kioskCycle } from './layout-kiosk'
-import { MAIN_OUTPUT, ShellMode, WindowFill, type ShellModeValue, type WmWindow } from './model'
+import { MAIN_OUTPUT, WindowFill, type WmWindow } from './model'
 import { BatchedOutput, type FrameClock, type OutputStore } from './output'
 import { OutputState, type WorkspaceState } from './outputs'
 import { FloatingResize } from './resize'
@@ -77,7 +76,6 @@ export interface EngineInit {
   readonly titleBarHeightPx?: number
   readonly viewport?: ViewportMetrics
   readonly layout?: LayoutModeValue
-  readonly shell?: ShellModeValue
 }
 
 /** Commands issued by an effect of a follow-up pass: effects may nest only one level. */
@@ -97,8 +95,7 @@ const RunPhase = {
 type RunPhaseValue = (typeof RunPhase)[keyof typeof RunPhase]
 
 interface PassEffects {
-  /** A window ID, null for a deliberate step to the console, undefined for no request. */
-  requestedFocus?: string | null
+  requestedFocus?: string
   refreshAfterLayer: boolean
   readonly closes: string[]
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
@@ -138,19 +135,12 @@ export class WmEngine {
 
   constructor(port: WmEffectsPort, init: EngineInit) {
     this.#port = port
-    const state = new WmState(
-      init.shell ?? ShellMode.Desktop,
-      init.viewport ?? DEFAULT_VIEWPORT,
-      init.layout,
-      init.titleBarHeightPx,
-    )
+    const state = new WmState(init.viewport ?? DEFAULT_VIEWPORT, init.layout, init.titleBarHeightPx)
     this.#state = state
     this.#resize = new FloatingResize(state)
     this.#restore = new SessionRestore(state)
     const empty: WmFrame = {
-      shell: state.shell,
       focusedId: null,
-      consoleFocused: state.kioskConsole,
       keysVisible: false,
       windows: new Map(),
       outputs: new Map(),
@@ -169,10 +159,6 @@ export class WmEngine {
 
   get focusedId(): string | null {
     return this.#focusedId
-  }
-
-  get shell(): ShellModeValue {
-    return this.#state.shell
   }
 
   get layers(): readonly LayerEntry[] {
@@ -359,9 +345,7 @@ export class WmEngine {
   #emit(configures: readonly WindowConfigure[], prevFocus: string | null, fx: PassEffects): void {
     for (const configure of configures) this.#port.configure(configure)
     const focus = this.#focusedId
-    const explicit =
-      fx.requestedFocus === focus &&
-      (focus !== null || (this.#state.kioskConsole && !this.#layers.holdsFocus))
+    const explicit = fx.requestedFocus === focus
     if (focus !== prevFocus) {
       this.#port.focusChanged(focus, explicit)
     } else if (focus !== null && (explicit || fx.refreshAfterLayer)) {
@@ -379,11 +363,9 @@ export class WmEngine {
     state = this.#state,
     history = this.#configures,
   ): { frame: WmFrame; configures: WindowConfigure[] } {
-    const { kioskConsole } = state
-    const blocked = this.#layers.holdsFocus || kioskConsole
     // Focus that left an output without windows stays away until one there asks for it.
     state.activeId = state.active.id
-    const focusedId = blocked ? null : state.frontId
+    const focusedId = this.#layers.holdsFocus ? null : state.frontId
     const context = {
       focusedId,
       overview: this.#layers.has(OVERVIEW_LAYER.id),
@@ -397,10 +379,8 @@ export class WmEngine {
       history,
     )
     const frame: WmFrame = {
-      shell: state.shell,
       focusedId,
-      consoleFocused: kioskConsole,
-      keysVisible: kioskConsole || this.#terminalInFront(state),
+      keysVisible: this.#terminalInFront(state),
       windows,
       outputs,
       layers: this.#layers.entries,
@@ -472,18 +452,6 @@ export class WmEngine {
         return this.#setLayout(command.output, command.layout)
       case WmCommandKind.SetViewport:
         return this.#setViewport(command.output, command.viewport, fx)
-      case WmCommandKind.SetShell:
-        if (command.shell === this.#state.shell) return false
-        this.#state.shell = command.shell
-        this.#resize.drop()
-        this.#closeStaleOverview(fx)
-        this.#revision++
-        return true
-      case WmCommandKind.SetConsoleAvailable:
-        if (command.available === this.#state.consoleAvailable) return false
-        this.#state.consoleAvailable = command.available
-        this.#state.consoleActive = command.available && this.windowCount === 0
-        return this.#state.shell === ShellMode.Console
       case WmCommandKind.OpenLayer:
         return this.#openLayer(command.layer)
       case WmCommandKind.DismissLayer:
@@ -511,7 +479,7 @@ export class WmEngine {
       case WmCommandKind.MoveToOutput:
         return this.#moveToOutput(command.windowId, command.output)
       case WmCommandKind.Restore:
-        return this.#installRestore(command.snapshot, fx)
+        return this.#installRestore(command.snapshot)
       case WmCommandKind.DiscardPendingRestore:
         this.#restore.discard()
         return false
@@ -522,9 +490,7 @@ export class WmEngine {
     if (!this.#state.add(command)) return false
     this.#restore.apply(command.id)
     const win = this.#state.windows.get(command.id)!
-    // A client that opens focused presents at once: over the console, or out of the overview.
     if ((command.focus ?? true) && this.#state.presented(win)) {
-      if (fx.requestedFocus === null) fx.requestedFocus = undefined
       this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
     }
     this.#revision++
@@ -623,7 +589,6 @@ export class WmEngine {
     this.#configures.forget(id)
     state.workspaceOf(win).leave(id)
     this.#resize.letGo(id)
-    if (state.windows.size === 0) state.consoleActive = state.consoleAvailable
     this.#revision++
     return true
   }
@@ -634,8 +599,6 @@ export class WmEngine {
     if (!win || state.outputOf(win).selected.id !== win.workspaceId) return false
     fx.requestedFocus = id
     const changed = !keepLayers && this.#uncoverWindows(fx)
-    const presents = state.shell === ShellMode.Console && state.consoleActive
-    if (presents) state.consoleActive = false
     if (win.requested.minimized) {
       state.windows.set(id, { ...win, requested: { ...win.requested, minimized: false } })
     }
@@ -644,7 +607,6 @@ export class WmEngine {
       this.#revision++
       return true
     }
-    if (presents) return true
     if (this.#focusedId !== id) return changed
     return true
   }
@@ -664,11 +626,8 @@ export class WmEngine {
 
   /** Steps through the windows of the output that has keyboard focus. */
   #focusAdjacent(delta: -1 | 1, fx: PassEffects): boolean {
-    const state = this.#state
-    const active = state.active
+    const active = this.#state.active
     const ids = active.order
-    if (state.shell === ShellMode.Console && state.consoleAvailable)
-      return this.#kioskStep(ids, delta, fx)
     if (ids.length <= 1) return false
     // Earlier commands in this pass may have switched desktops since the published frame.
     const current = ids.indexOf(active.recent[0]!)
@@ -680,7 +639,6 @@ export class WmEngine {
     const state = this.#state
     const win = state.windows.get(command.id)
     if (!win || !state.presented(win)) return refuse(Refusal.Closed)
-    if (state.shell === ShellMode.Console) return refuse(Refusal.WrongLayout)
     const output = state.outputOf(win)
     const group = {
       output,
@@ -711,17 +669,6 @@ export class WmEngine {
     this.#resize.letGo(command.id)
     this.#revision++
     fx.reports.push({ command, result: plan.result })
-    return true
-  }
-
-  /** Console mode steps over `[console, ...windows]` in window order (not MRU). */
-  #kioskStep(ids: readonly string[], delta: -1 | 1, fx: PassEffects): boolean {
-    if (ids.length === 0) return false
-    const current = this.#state.kioskConsole ? null : this.#state.frontId
-    const next = kioskCycle(ids, current, delta)
-    if (next !== null) return this.#focus(next, fx)
-    fx.requestedFocus = null
-    this.#state.consoleActive = true
     return true
   }
 
@@ -831,13 +778,12 @@ export class WmEngine {
     this.#state.relocate(win, to, space)
   }
 
-  #installRestore(input: unknown, fx: PassEffects): boolean {
+  #installRestore(input: unknown): boolean {
     const snapshot = parseSnapshot(input)
     if (!snapshot) return false
     this.#resize.bake()
     this.#resize.drop()
     this.#restore.install(snapshot)
-    this.#closeStaleOverview(fx)
     this.#revision++
     return true
   }

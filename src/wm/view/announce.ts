@@ -17,7 +17,7 @@ import {
 } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
 import { SplitAxis } from '../engine/layout-tiling'
-import { MAIN_OUTPUT, Presentation, ShellMode } from '../engine/model'
+import { MAIN_OUTPUT, Presentation } from '../engine/model'
 
 type Arranged = Exclude<ArrangeResult, { readonly kind: typeof ArrangeResultKind.Refused }>
 
@@ -109,7 +109,6 @@ function describeRefusal(
 
 /** How windows are laid out where window `id` is. */
 function whereIs(id: string, frame: WmFrame): string {
-  if (frame.shell === ShellMode.Console) return 'in Console mode'
   const output = frame.outputs.get(frame.windows.get(id)?.output ?? MAIN_OUTPUT)!
   return output.presentation === Presentation.Single ? 'on a phone' : LAYOUT[output.layout]
 }

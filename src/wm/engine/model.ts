@@ -9,8 +9,6 @@ import type {
 } from '../contract'
 import type { Size } from './geometry'
 
-export { ShellMode, type ShellModeValue } from '../contract'
-
 export const MAIN_OUTPUT = 'main'
 
 /** How an output presents its windows: free windows, or one app at a time on a phone. */

@@ -14,7 +14,7 @@ import {
   validateTitleBarHeight,
 } from './geometry'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
-import { MAIN_OUTPUT, ShellMode, type ShellModeValue, type WmWindow } from './model'
+import { MAIN_OUTPUT, type WmWindow } from './model'
 import { OutputState, type WorkspaceState } from './outputs'
 
 /**
@@ -22,39 +22,26 @@ import { OutputState, type WorkspaceState } from './outputs'
  * keyboard focus. Only the engine changes it, through commands.
  */
 export class WmState {
-  shell: ShellModeValue
   windows = new Map<string, WmWindow>()
   outputs = new Map<string, OutputState>()
   /** The output whose window was focused last, which keyboard focus stays on while it has one. */
   activeId = MAIN_OUTPUT
-  /** Whether the console can participate in the kiosk focus cycle. */
-  consoleAvailable = true
-  /** Kiosk policy (Console mode): `/dev/console` is in front instead of a client. */
-  consoleActive = true
 
   readonly titleBarHeightPx: number
 
   constructor(
-    shell: ShellModeValue,
     viewport: ViewportMetrics,
     layout?: LayoutModeValue,
     titleBarHeightPx: number = LayoutConst.TitleBarHeightPx,
   ) {
     validateTitleBarHeight(titleBarHeightPx)
     this.titleBarHeightPx = titleBarHeightPx
-    this.shell = shell
     this.outputs.set(MAIN_OUTPUT, new OutputState(MAIN_OUTPUT, viewport, titleBarHeightPx, layout))
   }
 
   /** Every solve can raise and clamp windows, including on the other floating outputs. */
   forkFloating(): WmState | null {
-    if (this.shell !== ShellMode.Desktop) return null
-    const staged = new WmState(
-      this.shell,
-      this.main.viewport,
-      this.main.layout,
-      this.titleBarHeightPx,
-    )
+    const staged = new WmState(this.main.viewport, this.main.layout, this.titleBarHeightPx)
     for (const [id, output] of this.outputs) {
       if (output.layout !== LayoutMode.Floating || output.tiling.root || this.single(output))
         return null
@@ -62,8 +49,6 @@ export class WmState {
     }
     staged.windows = new Map(this.windows)
     staged.activeId = this.activeId
-    staged.consoleAvailable = this.consoleAvailable
-    staged.consoleActive = this.consoleActive
     return staged
   }
 
@@ -71,7 +56,6 @@ export class WmState {
     this.windows = next.windows
     this.outputs = next.outputs
     this.activeId = next.activeId
-    this.consoleActive &&= next.consoleActive
   }
 
   add(command: AddWindowCommand): boolean {
@@ -100,10 +84,7 @@ export class WmState {
     this.windows.set(win.id, win)
     const focus = !win.requested.minimized && (command.focus ?? true)
     output.selected.join(win.id, win.requested.minimized, focus)
-    if (focus) {
-      this.activeId = output.id
-      this.consoleActive = false
-    }
+    if (focus) this.activeId = output.id
     return true
   }
 
@@ -147,12 +128,6 @@ export class WmState {
     return selected.concat(hidden)
   }
 
-  /** `/dev/console` is in front in Console mode: no client has focus or is presented. */
-  get kioskConsole(): boolean {
-    if (this.shell !== ShellMode.Console || !this.consoleAvailable) return false
-    return this.consoleActive || this.frontId === null
-  }
-
   windowsOf(ids: readonly string[]): WmWindow[] {
     return ids.map((id) => this.windows.get(id)!)
   }
@@ -169,14 +144,14 @@ export class WmState {
     return !win.requested.minimized && win.workspaceId === this.outputOf(win).selected.id
   }
 
-  /** Desktop mode on a phone draws one app at a time. */
+  /** A phone draws one app at a time. */
   single(output: OutputState): boolean {
-    return this.shell === ShellMode.Desktop && formFactorOf(output.viewport) === FormFactor.Mobile
+    return formFactorOf(output.viewport) === FormFactor.Mobile
   }
 
-  /** The output that `win` floats free on, or `null` where a layout, a phone or a kiosk places it. */
+  /** The output that `win` floats free on, or `null` where a layout or a phone places it. */
   floatingDesktop(win: WmWindow): OutputState | null {
-    if (this.shell !== ShellMode.Desktop || !this.presented(win)) return null
+    if (!this.presented(win)) return null
     const output = this.outputOf(win)
     const floating = output.layout === LayoutMode.Floating && !this.single(output)
     return floating ? output : null

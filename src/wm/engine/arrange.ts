@@ -30,7 +30,7 @@ import { placeTile, REGION_SIDE, sameTiles, sizeTile, swapTiles, tileBeside } fr
 
 /** Why a command can't move or size its window now. */
 export const Refusal = {
-  /** The layout, the phone or Console mode has no such move. */
+  /** The layout or phone has no such move. */
   WrongLayout: 'wrong-layout',
   /** No window on that side, or none to share the desktop with. */
   NothingThere: 'nothing-there',

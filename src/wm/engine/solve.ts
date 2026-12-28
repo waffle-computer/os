@@ -10,12 +10,10 @@ import {
 import { computeWorkArea } from './geometry'
 import { frameHeight, requestedFill } from './layout-fill'
 import { solveFloating } from './layout-floating'
-import { solveKiosk } from './layout-kiosk'
 import { solveScrolling } from './layout-scrolling'
 import { solveSingle } from './layout-single'
 import { solveTiling } from './layout-tiling'
 import {
-  ShellMode,
   WindowFill,
   type OutputPolicyInput,
   type Placement,
@@ -83,25 +81,22 @@ function hiddenPlacement(state: WmState, win: WmWindow, last?: WindowView): Plac
   }
 }
 
-/** Lays `output` out with the policy that the shell mode, the device and its layout ask for. */
+/** Lays `output` out with the policy that the device and its layout ask for. */
 function solveOutput(
   state: WmState,
   output: OutputState,
   order: readonly string[],
   context: SolveContext,
 ): PolicyResult {
-  const frontId = output.recent[0] ?? null
   const input: OutputPolicyInput = {
     viewport: output.viewport,
     layout: output.layout,
     work: computeWorkArea(output.viewport),
     windows: state.windowsOf(order),
-    frontId,
+    frontId: output.recent[0] ?? null,
     recentIds: output.recent,
     ...context,
   }
-  if (state.shell === ShellMode.Console)
-    return solveKiosk(input, state.kioskConsole ? null : frontId)
   if (state.single(output)) return solveSingle(input)
   switch (output.layout) {
     case LayoutMode.Floating:

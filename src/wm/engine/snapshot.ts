@@ -7,7 +7,6 @@ import {
   type WindowStateSet,
 } from '../contract'
 import { SplitAxis, type SerializedSplit, type SplitAxisValue } from './layout-tiling'
-import { ShellMode, type ShellModeValue } from './model'
 import { KEY_LENGTH_LIMIT, WORKSPACE_LIMIT } from './outputs'
 
 export const WM_SNAPSHOT_VERSION = 2
@@ -39,7 +38,6 @@ export interface WmSnapshotWindow {
 /** JSON-safe WM state for session restore. Restore matches windows by `restoreKey`. */
 export interface WmStateSnapshot {
   readonly version: typeof WM_SNAPSHOT_VERSION
-  readonly shell: ShellModeValue
   readonly outputs: readonly WmSnapshotOutput[]
   readonly windows: readonly WmSnapshotWindow[]
   /** Restore keys, most recently focused first. */
@@ -59,7 +57,6 @@ const SnapshotLimit = {
   MaxScrollFraction: 1,
 } as const
 
-const SHELL_MODES: readonly string[] = Object.values(ShellMode)
 const LAYOUT_MODES: readonly string[] = Object.values(LayoutMode)
 const WINDOW_KINDS: readonly string[] = Object.values(WindowKind)
 const SPLIT_AXES: readonly string[] = Object.values(SplitAxis)
@@ -220,8 +217,6 @@ function uniqueBy<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
 export function parseSnapshot(input: unknown): WmStateSnapshot | null {
   const raw = fields(input)
   if (!raw || raw.version !== WM_SNAPSHOT_VERSION) return null
-  const shell = oneOf<ShellModeValue>(raw.shell, SHELL_MODES)
-  if (shell === null) return null
   const outputs = uniqueBy(
     list(raw.outputs, SnapshotLimit.Outputs).map(parseOutput).filter(present),
     (output) => output.id,
@@ -242,7 +237,6 @@ export function parseSnapshot(input: unknown): WmStateSnapshot | null {
   )
   return {
     version: WM_SNAPSHOT_VERSION,
-    shell,
     outputs,
     windows,
     focusOrder,

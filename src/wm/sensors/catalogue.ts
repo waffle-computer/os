@@ -49,22 +49,12 @@ export const ArrangeAction = {
 
 export type ArrangeActionValue = (typeof ArrangeAction)[keyof typeof ArrangeAction]
 
-/** The shell mode's context, at the root of every document's focus tree. */
-export const WmKeyContext = {
-  Desktop: 'Desktop',
-  Console: 'Console',
-} as const
-
-export type WmKeyContextValue = (typeof WmKeyContext)[keyof typeof WmKeyContext]
-
 /** One command as a person sees it: its name, and the shortcut that runs it. */
 export interface CatalogueEntry {
   readonly id: WmShortcutValue | ArrangeActionValue
   readonly title: string
   /** `null` for one without a shortcut. */
   readonly keys: string | null
-  /** The shell mode its shortcut works in; `null` for both. */
-  readonly context: WmKeyContextValue | null
 }
 
 export interface ArrangeEntry extends CatalogueEntry {
@@ -72,8 +62,8 @@ export interface ArrangeEntry extends CatalogueEntry {
   command(windowId: string): ArrangeCommand
 }
 
-function desktop(id: WmShortcutValue, title: string, keys: string): CatalogueEntry {
-  return { id, title, keys, context: WmKeyContext.Desktop }
+function shortcut(id: WmShortcutValue, title: string, keys: string): CatalogueEntry {
+  return { id, title, keys }
 }
 
 function arrange(
@@ -82,7 +72,7 @@ function arrange(
   keys: string | null,
   command: (windowId: string) => ArrangeCommand,
 ): ArrangeEntry {
-  return { id, title, keys, context: WmKeyContext.Desktop, command }
+  return { id, title, keys, command }
 }
 
 function step(direction: DirectionValue): (id: string) => ArrangeCommand {
@@ -99,23 +89,17 @@ function placeIn(region: RegionValue): (id: string) => ArrangeCommand {
 
 /**
  * Window manager chords: explicit Alt+Shift on physical keys, so browser Ctrl/Meta shortcuts,
- * Alt+Arrow navigation and readline Alt bindings stay with the page and the terminal. Console
- * mode keeps focus stepping and close; it has no layouts or terminal windows.
+ * Alt+Arrow navigation and readline Alt bindings stay with the page and the terminal.
  */
 export const SHORTCUT_ENTRIES: readonly CatalogueEntry[] = [
-  {
-    id: WmShortcut.FocusPrev,
-    title: 'Focus Previous Window',
-    keys: 'Alt+Shift+[KeyH]',
-    context: null,
-  },
-  { id: WmShortcut.FocusNext, title: 'Focus Next Window', keys: 'Alt+Shift+[KeyL]', context: null },
-  { id: WmShortcut.CloseFocused, title: 'Close Window', keys: 'Alt+Shift+[KeyQ]', context: null },
-  desktop(WmShortcut.NewTerminal, 'New Terminal', 'Alt+Shift+[Enter]'),
-  desktop(WmShortcut.CycleLayout, 'Next Layout', 'Alt+Shift+[Space]'),
-  desktop(WmShortcut.ToggleMaximize, 'Maximize', 'Alt+Shift+[KeyM]'),
-  desktop(WmShortcut.ToggleFullscreen, 'Full Screen', 'Alt+Shift+[KeyF]'),
-  desktop(WmShortcut.ToggleOverview, 'App Overview', 'Alt+Shift+[KeyO]'),
+  shortcut(WmShortcut.FocusPrev, 'Focus Previous Window', 'Alt+Shift+[KeyH]'),
+  shortcut(WmShortcut.FocusNext, 'Focus Next Window', 'Alt+Shift+[KeyL]'),
+  shortcut(WmShortcut.CloseFocused, 'Close Window', 'Alt+Shift+[KeyQ]'),
+  shortcut(WmShortcut.NewTerminal, 'New Terminal', 'Alt+Shift+[Enter]'),
+  shortcut(WmShortcut.CycleLayout, 'Next Layout', 'Alt+Shift+[Space]'),
+  shortcut(WmShortcut.ToggleMaximize, 'Maximize', 'Alt+Shift+[KeyM]'),
+  shortcut(WmShortcut.ToggleFullscreen, 'Full Screen', 'Alt+Shift+[KeyF]'),
+  shortcut(WmShortcut.ToggleOverview, 'App Overview', 'Alt+Shift+[KeyO]'),
 ]
 
 /** Each is one command for the window it is given, whoever asks for it. */

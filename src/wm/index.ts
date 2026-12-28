@@ -43,17 +43,14 @@ export {
   ARRANGE_ENTRIES,
   ArrangeAction,
   WM_CATALOGUE,
-  WmKeyContext,
   WmShortcut,
   type ArrangeActionValue,
   type ArrangeEntry,
   type CatalogueEntry,
-  type WmKeyContextValue,
   type WmShortcutValue,
 } from './sensors/catalogue'
 export {
   Keymap,
-  SHELL_KEY_CONTEXT,
   withShortcut,
   type HostedKeys,
   type KeyScope,

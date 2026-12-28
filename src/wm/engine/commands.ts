@@ -12,7 +12,6 @@ import type {
 import type { Size } from './geometry'
 import type { DismissReasonValue, LayerEntry } from './layers'
 import type { SplitAxisValue } from './layout-tiling'
-import type { ShellModeValue } from './model'
 
 export const WmCommandKind = {
   AddWindow: 'add-window',
@@ -34,8 +33,6 @@ export const WmCommandKind = {
   CancelInteraction: 'cancel-interaction',
   SetLayout: 'set-layout',
   SetViewport: 'set-viewport',
-  SetShell: 'set-shell',
-  SetConsoleAvailable: 'set-console-available',
   OpenLayer: 'open-layer',
   DismissLayer: 'dismiss-layer',
   LayerEscape: 'layer-escape',
@@ -256,8 +253,6 @@ export type WmCommand =
       readonly output: string
       readonly viewport: ViewportMetrics
     }
-  | { readonly kind: typeof WmCommandKind.SetShell; readonly shell: ShellModeValue }
-  | { readonly kind: typeof WmCommandKind.SetConsoleAvailable; readonly available: boolean }
   | { readonly kind: typeof WmCommandKind.OpenLayer; readonly layer: LayerEntry }
   | {
       readonly kind: typeof WmCommandKind.DismissLayer

@@ -4,7 +4,7 @@ import type { OutputView, WindowView, WmFrame } from './frame'
 import { computeWorkArea, type Point } from './geometry'
 import { floatingDrop } from './layout-floating'
 import { columnDrop } from './layout-scrolling'
-import { Presentation, ShellMode } from './model'
+import { Presentation } from './model'
 import { tileDrop } from './tile-drop'
 
 /** A dragged window and the pointer that holds it, in the coordinates windows are laid out in. */
@@ -28,8 +28,7 @@ export function draggable(frame: WmFrame, id: string): boolean {
   const view = frame.windows.get(id)
   const output = view && frame.outputs.get(view.output)
   if (!output || !view.visible) return false
-  if (frame.shell !== ShellMode.Desktop || output.presentation !== Presentation.Windows)
-    return false
+  if (output.presentation !== Presentation.Windows) return false
   switch (output.layout) {
     case LayoutMode.Floating:
       // Windows overlap here, so one that fills the desktop is in the way of no other.
