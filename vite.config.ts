@@ -5,7 +5,7 @@ import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/releas
 import { updateRecovery } from './scripts/update.ts'
 import { programImage } from './scripts/program-assets.ts'
 import { checkSources, WorkerGraph } from './scripts/console-graph.ts'
-import { workerBundles, ghosttyDev } from './scripts/worker-bundles.ts'
+import { workerBundles, devEntries } from './scripts/worker-bundles.ts'
 import solid from '@solidjs/vite-plugin'
 import tailwind from '@tailwindcss/vite'
 import { waffle } from '@waffle-os/runtime/vite'
@@ -114,7 +114,7 @@ export default defineConfig({
   worker: { plugins: () => [workerBundles((bundle) => workers.record(bundle))] },
   plugins: [
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
-    ghosttyDev(),
+    devEntries(),
     solid({ diagnostics: false }),
     tailwind(),
     inlineStyles,

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import type { Plugin, Rolldown } from 'vite'
 
 const PROGRAM = '/@waffle-os/runtime/kernel/worker/worker.ts'
@@ -55,25 +56,61 @@ export function workerBundles(onBundle: (bundle: Rolldown.OutputBundle) => void)
   }
 }
 
-const DOM_ENTRY = '\0waffle-os-ghostty-dom'
+const DEV_IMPORTERS = new Map([
+  ['ghostty-webgpu', '/src/terminal/'],
+  ['@waffle-os/runtime', '/src/session/'],
+])
+const DEV_ENTRY = '\0waffle-os:dev-entry:'
 
-/** Unbundled ESM fetches every re-export from Ghostty's root, including its WebGPU renderer. */
-export function ghosttyDev(): Plugin {
+/** Vite serves these two package roots without tree shaking. Read their public re-exports,
+ * keeping only the names the application imports. Never bypass an initializer. */
+export function devEntries(): Plugin {
+  const modules = new Map<string, string>()
   return {
-    name: 'waffle-os-ghostty-dom',
+    name: 'waffle-os-dev-entries',
     apply: 'serve',
     enforce: 'pre',
-    resolveId(source, importer) {
-      if (source === 'ghostty-webgpu' && importer?.includes('/src/terminal/')) return DOM_ENTRY
+    async resolveId(source, importer) {
+      const directory = DEV_IMPORTERS.get(source)
+      if (!directory || !importer?.includes(directory)) return
+      const root = await this.resolve(source, importer)
+      if (root?.moduleSideEffects !== false)
+        throw new Error('Expected a side-effect-free package entry for ' + source)
+      const { parseSync } = await import('oxc-parser')
+      const app = parseSync(importer, readFileSync(importer, 'utf8'))
+      const imports = app.module.staticImports
+        .filter((item) => item.moduleRequest.value === source)
+        .flatMap((item) => item.entries)
+        .filter((entry) => !entry.isType)
+      const names = new Set(imports.map((entry) => entry.importName.name))
+      if (!names.size || app.errors.length) throw new Error('Expected named imports in ' + importer)
+      const id = DEV_ENTRY + source + ':' + Array.from(names).join(',')
+      if (modules.has(id)) return id
+      const barrel = parseSync(root.id, readFileSync(root.id, 'utf8'))
+      const exports = barrel.module.staticExports.flatMap((item) => item.entries)
+      if (barrel.errors.length || !barrel.program.body.every(isReexport))
+        throw new Error('Expected a re-export entry in ' + root.id)
+      const lines: string[] = []
+      for (const name of names) {
+        const entry = exports.find((item) => !item.isType && item.exportName.name === name)
+        if (!name || !entry?.moduleRequest || !entry.importName.name)
+          throw new Error('Expected a named re-export from ' + source + ' for ' + name)
+        const target = await this.resolve(entry.moduleRequest.value, root.id)
+        if (!target) throw new Error('Missing source for ' + name)
+        lines.push(
+          `export { ${entry.importName.name} as ${name} } from ${JSON.stringify(target.id)}`,
+        )
+      }
+      modules.set(id, lines.join('\n'))
+      return id
     },
     load(id) {
-      if (id !== DOM_ENTRY) return
-      return `
-        export { Terminal } from '/node_modules/ghostty-webgpu/dist/dom/terminal.js'
-        export { fitTerminalFont } from '/node_modules/ghostty-webgpu/dist/dom/fit.js'
-        export { keyLetter } from '/node_modules/ghostty-webgpu/dist/dom/option-as-alt.js'
-        export { terminalKeyCode } from '/node_modules/ghostty-webgpu/dist/dom/numpad-codes.js'
-      `
+      return modules.get(id)
     },
   }
+}
+
+function isReexport(statement: import('oxc-parser').Statement): boolean {
+  if (statement.type === 'ExportAllDeclaration') return true
+  return statement.type === 'ExportNamedDeclaration' && statement.source !== null
 }
