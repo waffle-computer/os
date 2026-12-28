@@ -208,7 +208,9 @@ export class TerminalIo implements ShellSignal {
 
   set output(value: Output | undefined) {
     this.sink = value
-    this.active?.local?.replace(value)
+    // Once closing starts, only the next attachment can use a new display.
+    const active = this.active
+    if (active && !active.closing) active.local?.replace(value)
   }
 
   get geometry(): TerminalGeometry {
@@ -335,21 +337,22 @@ export class TerminalIo implements ShellSignal {
   }
 
   closeAndDrain(): Promise<void> {
-    return this.closeWith((tty) => tty.closeAndDrain())
+    return this.closeWith({ drain: true })
   }
 
   closeImmediate(): Promise<void> {
-    this.active?.local?.replace(undefined)
-    return this.closeWith((tty) => tty.close())
+    return this.closeWith({ drain: false })
   }
 
-  private closeWith(closeTty: (tty: Endpoint) => Promise<void> | void): Promise<void> {
+  private closeWith({ drain }: { drain: boolean }): Promise<void> {
     const active = this.active
     if (!active) return Promise.resolve()
     if (active.closing) return active.closing
+    if (!drain) active.local?.replace(undefined)
     active.closing = Promise.resolve()
       .then(async () => {
-        await Promise.resolve(closeTty(active.tty)).catch(() => {})
+        const closed = drain ? active.tty.closeAndDrain() : active.tty.close()
+        await Promise.resolve(closed).catch(() => {})
         await active.input.stop().catch(() => {})
         await active.reader.catch(() => {})
       })

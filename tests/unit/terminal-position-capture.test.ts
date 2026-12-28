@@ -170,6 +170,59 @@ test('a retired provider and a replaced display cannot checkpoint another parser
   expect(await capture(next.checkpoint)).toBeUndefined()
 })
 
+test('immediate close fences queued sizes and output from the next display', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await using app = local({
+    write() {
+      entered.resolve()
+      return release.promise
+    },
+    applySize() {},
+    serialize: () => state,
+  })
+  const { io, source } = app
+  const seen: (number | Uint8Array)[] = []
+  source.pushOutput(encode('first'))
+  await entered.promise
+  io.resize(91, 34)
+  source.pushOutput(encode('old'))
+  const closing = io.closeImmediate()
+  io.output = {
+    write: (bytes) => void seen.push(bytes),
+    applySize: ({ cols }) => void seen.push(cols),
+    serialize: () => state,
+  }
+  release.resolve()
+  await closing
+  expect(seen).toBeEmpty()
+  const next = createMockBootedTerminal('/dev/pts/3', 2)
+  io.attach(shareTerminal(next.terminal).local)
+  next.pushOutput(encode(LINE_EDITOR_READS))
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  expect(seen).toEqual([91, encode(LINE_EDITOR_READS)])
+})
+
+test('immediate close joins an existing drain without dropping its final output', async () => {
+  const source = createMockBootedTerminal('/dev/pts/2', 1)
+  const drain = source.terminal.closeAndDrain.bind(source.terminal)
+  const final = encode('final-drain')
+  source.terminal.closeAndDrain = async () => {
+    source.pushOutput(final)
+    await drain()
+  }
+  const io = new TerminalIo()
+  const seen: Uint8Array[] = []
+  io.output = { write: (bytes) => void seen.push(bytes) }
+  io.attach(shareTerminal(source.terminal).local)
+  const closing = io.closeAndDrain()
+  const joined = io.closeImmediate()
+  await closing
+  expect(joined).toBe(closing)
+  expect(source.drained).toBe(true)
+  expect(seen).toEqual([final])
+})
+
 test('a failed parser declines the pending capture and never observes a prompt', async () => {
   const started = Promise.withResolvers<void>()
   const write = Promise.withResolvers<void>()

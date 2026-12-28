@@ -59,9 +59,9 @@ test('each start waits for the current frame, including a final empty resize', a
   const seen: TerminalFrame[] = []
   const first = { ...start(12, 'x'), isCurrent: false }
   const resize = { ...frame(13, '', 1), cols: 100 }
-  const cut = { ...frame(100), isCut: true, isCurrent: false } as const
-  const last = frame(100, 'modes')
-  const live = { ...frame(105, 'live'), isCurrent: false }
+  const cut = { ...frame(100, '', 2), isCut: true, isCurrent: false } as const
+  const last = { ...frame(100, 'modes', 3), cols: 101 }
+  const live = { ...frame(105, 'live', 3), cols: 101 }
   await using app = mirror({
     frame(item, signal) {
       signals.push(signal)
@@ -118,12 +118,17 @@ test('each start waits for the current frame, including a final empty resize', a
 test('a gap cancels blocked and queued input without waiting for a credit or closing the grant', async () => {
   const gap = Promise.withResolvers<void>()
   const after = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   const current = start(30)
-  const ordinary = { ...frame(30), isCurrent: false }
+  const ordinary = { ...frame(30, 'live'), isCurrent: false }
+  const resize = { ...frame(34, '', 1), cols: 100 }
   await using app = mirror({
     frame(item) {
       if (item === current) gap.resolve()
-      if (item === ordinary) after.resolve()
+      if (item === resize) {
+        after.resolve()
+        return release.promise
+      }
     },
   })
   app.push(start())
@@ -137,11 +142,19 @@ test('a gap cancels blocked and queued input without waiting for a credit or clo
   await Promise.all([blocked, queued])
   app.remote.acknowledge()
   app.push(ordinary)
-  await after.promise
-  expect(app.io.readiness).toBe(ShellReadiness.Ready)
-  await app.io.reply(encode('never'))
-  await app.io.send(encode('new'))
-  expect(app.writes).toEqual([encode('o'), encode('new')])
+  app.push(resize)
+  try {
+    await after.promise
+    expect(app.io.readiness).toBe(ShellReadiness.Ready)
+    await app.io.reply(encode('never'))
+    await app.io.send(encode('new'))
+    expect(app.writes).toEqual([encode('o'), encode('new')])
+  } finally {
+    release.resolve()
+  }
+  app.close()
+  await app.ended
+  expect(app.errors).toBeEmpty()
 })
 
 test('withdrawal aborts a pending display and prevents a queued frame from reaching it', async () => {
