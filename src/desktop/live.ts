@@ -228,8 +228,18 @@ export class LiveDesktop implements ShellUi {
     if (this.#boot) return
     this.#boot = new AbortController()
     const { signal } = this.#boot
+    const { stage, terminals, wm } = this.ctx
     // Keep the host and the terminal's single typing route active behind the splash.
-    onRelease(signal, this.ctx.wm.keys.addKeymap(suspendWindowKeys))
+    onRelease(signal, wm.keys.addKeymap(suspendWindowKeys))
+    stage.addEventListener(
+      'mousedown',
+      (event) => {
+        if (event.target !== stage) return
+        const input = terminals.keyTarget(wm.engine.focusedId)
+        if (input?.mount.contains(stage.ownerDocument.activeElement)) event.preventDefault()
+      },
+      { signal },
+    )
     this.showBoot(this.ctx.main, this.#settings.snapshot().motion, signal)
   }
 

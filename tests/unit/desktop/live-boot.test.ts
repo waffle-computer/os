@@ -4,6 +4,7 @@ import { Settings } from '../../../src/desktop/preferences'
 import { NOTICE } from '../../../src/ui/recovery'
 import { installPageGlobals } from '../fixtures/page-globals'
 import { nextMacrotask } from '../ui/desktop-test-helpers'
+import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { desktop, holdWallpaper } from './live-harness'
 
 test('the dark splash honors saved motion and prepares the wallpaper once for the live desktop', async () => {
@@ -147,6 +148,43 @@ test('a failed loading view retires before reporting and a fresh attachment can 
     expect(h.mode().coversSystemLog).toBe(false)
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
   } finally {
+    await h.shutdown()
+  }
+})
+
+test('only a blank press on the covered stage preserves the focused terminal field', async () => {
+  const wallpaper = holdWallpaper()
+  const h = desktop()
+  const stage = h.context().stage as unknown as FakeElement
+  const doc = stage.ownerDocument
+  const press = (target: FakeElement) => target.dispatchEvent(new FakeEvent('mousedown'))
+  try {
+    const starting = h.start()
+    const early = stage.querySelector('textarea')!
+    early.focus()
+    expect(press(early)).toBe(true)
+    await starting
+    const field = doc.activeElement!
+    expect(field.tagName).toBe('TEXTAREA')
+    expect(press(stage)).toBe(false)
+    expect(press(field)).toBe(true)
+    h.app.session.onSaveError!('Disk full')
+    const dismiss = h.page.button()!
+    expect(press(dismiss)).toBe(true)
+    dismiss.click()
+    expect(h.page.banner()).toBeUndefined()
+    const editor = doc.createElement('textarea')
+    doc.body.append(editor)
+    editor.focus()
+    expect(press(stage)).toBe(true)
+    expect(doc.activeElement).toBe(editor)
+    field.focus()
+    wallpaper.release()
+    await h.view.mounted
+    await Promise.all(h.views[0]!.pending)
+    expect(press(stage)).toBe(true)
+  } finally {
+    wallpaper.release()
     await h.shutdown()
   }
 })
