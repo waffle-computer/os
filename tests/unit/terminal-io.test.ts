@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 import type { BootedTerminal } from '@waffle-os/runtime'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { INPUT_CAPACITY, TerminalIo } from '../../src/session/terminal-io'
+import { localDisplay, TEXT_FORMAT } from './fixtures/terminal-display'
 
 test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit, resize, and closeAndDrain', async () => {
   const stream = new TransformStream<Uint8Array, Uint8Array>()
@@ -10,7 +11,7 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
   const written: number[] = []
   const resizes: { cols: number; rows: number }[] = []
   let allowWrite = false
-  let wakeWritable: (() => void) | undefined
+  let blocked = Promise.withResolvers<() => void>()
   let drained = false
 
   const tty: BootedTerminal = {
@@ -27,12 +28,12 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
       return count
     },
     writable() {
-      return new Promise<void>((resolve) => {
-        wakeWritable = () => {
-          allowWrite = true
-          resolve()
-        }
+      const credit = Promise.withResolvers<void>()
+      blocked.resolve(() => {
+        allowWrite = true
+        credit.resolve()
       })
+      return credit.promise
     },
     close() {
       void writer.close().catch(() => {})
@@ -46,10 +47,10 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
 
   const io = new TerminalIo({ cols: 100, rows: 32 })
   const out: string[] = []
-  io.output = (bytes) => {
+  io.output = localDisplay((bytes) => {
     out.push(new TextDecoder().decode(bytes))
-  }
-  io.attach(shareTerminal(tty).local)
+  })
+  io.attach(shareTerminal(tty, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
   expect(io.attached).toBe(true)
   expect(resizes).toEqual([{ cols: 100, rows: 32 }])
 
@@ -67,10 +68,12 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
   await expect(io.send(new Uint8Array(INPUT_CAPACITY))).rejects.toThrow('Input queue full')
 
   // Unblock partial writes two bytes at a time.
-  for (let i = 0; i < 4 && written.length < 4; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-    wakeWritable?.()
-  }
+  const first = await blocked.promise
+  blocked = Promise.withResolvers<() => void>()
+  first()
+  const second = await blocked.promise
+  expect(written).toEqual([1, 2])
+  second()
   await sendPromise
   expect(written).toEqual([1, 2, 3, 4])
 
@@ -110,21 +113,21 @@ test('TerminalIo closes itself and drops future input when the output sink rejec
 
   const io = new TerminalIo()
   const errors: unknown[] = []
+  const failed = Promise.withResolvers<void>()
   io.onError = (error) => {
     errors.push(error)
+    failed.resolve()
   }
-  io.output = async (bytes) => {
+  io.output = localDisplay(async (bytes) => {
     if (new TextDecoder().decode(bytes) === 'trigger') throw new Error('sink exploded')
-  }
-  io.attach(shareTerminal(tty).local)
+  })
+  io.attach(shareTerminal(tty, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
   await writer.write(new TextEncoder().encode(LINE_EDITOR_READS))
   expect(await io.ready).toBe(ShellReadiness.Ready)
   const inFlightSend = io.send(new Uint8Array([65, 66]))
   await writer.write(new TextEncoder().encode('trigger'))
 
-  for (let i = 0; i < 40 && errors.length === 0; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-  }
+  await failed.promise
   expect(errors).toHaveLength(1)
   expect(String(errors[0])).toContain('sink exploded')
   expect(io.attached).toBe(false)

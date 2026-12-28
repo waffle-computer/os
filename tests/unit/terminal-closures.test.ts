@@ -4,6 +4,7 @@ import { HostControlServer, LifecycleEvent } from '../../src/session/host-contro
 import type { ManagedTerminalPort } from '../../src/session/session'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { createMockBootedTerminal, fixture } from './fixture'
+import { localDisplay } from './fixtures/terminal-display'
 
 afterEach(() => jest.useRealTimers())
 
@@ -34,7 +35,7 @@ async function useFakeTimers({ app }: Boot) {
 function open({ session }: Boot, cancelled?: () => boolean) {
   return session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: () => {}, cancelled },
+    { output: localDisplay(), onExited: () => {}, cancelled },
   )
 }
 
@@ -298,9 +299,9 @@ test('a failed output sink closes the master and waits for the shell to exit', a
   const port = (await run.session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: () => {
+      output: localDisplay(() => {
         throw new Error('sink failed')
-      },
+      }),
       onExited: retired.resolve,
     },
   ))!

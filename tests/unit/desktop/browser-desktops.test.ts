@@ -4,6 +4,8 @@ import { LocalOp } from '../../../src/compositor/local-port'
 import { RuntimeCompositorHost } from '../../../src/compositor/tree/runtime-host'
 import { WorkerOutType, type WorkerOutMessage } from '../../../src/compositor/worker-protocol'
 import { App, Panel, type Windows } from '../../../src/desktop/contracts'
+import { LifecycleEvent } from '../../../src/session/host-control'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../../src/session/shell-startup'
 import type { WaylandRuntimePort } from '../../../src/session/wayland'
 import {
   LayerKind,
@@ -16,6 +18,7 @@ import {
 import { commitOf, makeRegistration, makeShmCommit, WINDOW_ID } from '../compositor/host-harness'
 import { createTestCompositorChannels } from '../compositor/multi-output-helpers'
 import { openFakeTerminal, setFakeTerminalOpener } from '../fixtures/desktop'
+import { encode } from '../fixtures/terminal-view'
 import { nextMacrotask, stubDesktopWindowApis } from '../ui/desktop-test-helpers'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
 import { desktop } from './live-harness'
@@ -48,6 +51,18 @@ function popup(parent: FakeDocument) {
   return { child, doc, focus }
 }
 
+// A first window can move only after init has selected the parser that will move with it.
+async function admitFirst({ app }: ReturnType<typeof desktop>) {
+  const first = app.boots[0]!.extraHandles[0]!
+  const init = app.hostHub!.connect({ pid: 1, generation: 1 })
+  init.send('{"role":"init-lifecycle"}\n')
+  const address = { tty: first.slavePath, generation: first.generation }
+  expect(JSON.parse((await init.readLine())!)).toMatchObject({ console: address })
+  init.send(JSON.stringify({ ...address, event: LifecycleEvent.TtyStarted, pid: 7 }) + '\n')
+  first.pushOutput(encode(LINE_EDITOR_READS))
+  expect(await app.session.firstShell!.ready).toBe(ShellReadiness.Ready)
+}
+
 async function setup(wayland?: WaylandRuntimePort) {
   const h = desktop()
   const parent = h.page.roots.main.ownerDocument as unknown as FakeDocument
@@ -63,17 +78,17 @@ async function setup(wayland?: WaylandRuntimePort) {
   })
   setFakeTerminalOpener(async (mount, port) => {
     const view = await openFakeTerminal(mount, port)
-    const field = mount.querySelector('textarea')!
-    return {
-      ...view,
+    const field = view.inputField()
+    return Object.assign(view, {
       async moveTo(next: HTMLElement) {
         next.append(next.ownerDocument.adoptNode(field))
       },
       async prepare() {},
-    }
+    })
   })
   try {
     await h.start(wayland)
+    await admitFirst(h)
   } catch (error) {
     await shutdown()
     throw error

@@ -17,7 +17,7 @@ import {
   setFakeTerminalOpener,
 } from './fixtures/desktop'
 import { followingPage } from './fixtures/console-page'
-import { encode, follower, reply } from './fixtures/terminal-view'
+import { changed, encode, follower, geometry, reply } from './fixtures/terminal-view'
 import { FakeEvent, type FakeElement } from './wm/fake-dom'
 
 await mock.module('../../src/terminal/terminal', () => ({
@@ -49,8 +49,8 @@ function start(
     const state = { mount, route: routeInput(port, view.inputEnabled), disposed: false }
     views.push(state)
     const output: string[] = []
-    return {
-      ...view,
+    const close = view.dispose.bind(view)
+    return Object.assign(view, {
       async write(bytes?: Uint8Array) {
         output.push(new TextDecoder().decode(bytes))
         state.route({ origin: 'reply', bytes: reply })
@@ -58,9 +58,9 @@ function start(
       visibleLines: () => output,
       dispose() {
         state.disposed = true
-        view.dispose()
+        close()
       },
-    }
+    })
   })
   const models: ConsoleModeModel[] = []
   const attach = () =>
@@ -133,7 +133,7 @@ test('Console announces startup in the status slot and draws only session bytes'
     change(Phase.Ready, 1)
     expect(writes).toEqual(['pwd'])
     expect(status.hasAttribute('data-booting')).toBe(false)
-    await session.output!(encode('/home/user'))
+    await session.output!.write(encode('/home/user'))
     expect(page.host.visibleLines()).toEqual(['/home/user'])
   } finally {
     gate.resolve()
@@ -161,7 +161,7 @@ test('the Console keeps IME, paste and accepted input in order across a detached
     expect(writes).toBeEmpty()
     const view = page.views[0]!
     view.route({ origin: 'input', bytes: encode('discard') })
-    await session.output!(encode('query'))
+    await session.output!.write(encode('query'))
     expect(replies).toEqual([reply])
     change(Phase.Ready, 1)
     change(Phase.Ready, 1)
@@ -410,13 +410,13 @@ test('a delayed Console view cannot claim a replacement grant with the same ID',
     if (mount === page.roots.terminal) return terminal
     opened.resolve()
     await finish.promise
-    return {
-      ...terminal,
+    const close = terminal.dispose.bind(terminal)
+    return Object.assign(terminal, {
       dispose() {
         dispose()
-        terminal.dispose()
+        close()
       },
-    }
+    })
   })
   page.attach()
   try {
@@ -444,4 +444,34 @@ test('a delayed Console view cannot claim a replacement grant with the same ID',
   } finally {
     finish.resolve()
   }
+})
+
+test('a held touch cannot arm Ctrl on a new parser in the same console mount', async () => {
+  await using page = await followingPage()
+  const { session, primaryGrant, primary, row } = page
+  page.attach()
+  await page.start()
+  primary.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+  primaryGrant.push()
+  await session.console.ready
+  const ctrl = row.findFirst((button) => button.textContent === 'Ctrl')!
+  const button = ctrl as unknown as HTMLButtonElement
+  const pointer = { pointerType: 'touch', pointerId: 3 }
+  expect(ctrl.dispatchEvent(new FakeEvent('pointerdown', pointer))).toBe(false)
+  const restarting = changed(session, () => session.console.readiness === ShellReadiness.Starting)
+  const position = { ...geometry, at: 512, generation: 4, bytes: new Uint8Array() }
+  primaryGrant.frame({ ...position, isCut: true, isCurrent: false })
+  await restarting
+  expect(primary.inert).toBe(true)
+  const ready = changed(session, () => session.console.readiness === ShellReadiness.Ready)
+  primaryGrant.frame({ ...position, generation: 5, rows: 32, isCut: false, isCurrent: true })
+  await ready
+  expect(primary.inert).toBe(false)
+  ctrl.dispatchEvent(new FakeEvent('pointerup', pointer))
+  ctrl.dispatchEvent(new FakeEvent('click', { ...pointer, detail: 1 }))
+  expect(button.ariaPressed).toBe('false')
+  ctrl.click()
+  expect(button.ariaPressed).toBe('true')
+  expect(primaryGrant.writes).toBeEmpty()
+  expect(primaryGrant.closes).toBe(0)
 })

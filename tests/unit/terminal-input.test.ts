@@ -11,6 +11,7 @@ import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-start
 import { Phase } from '../../src/session/state'
 import { stroke } from '../../src/terminal/keys'
 import { consolePage } from './fixtures/console-page'
+import { parserOutput } from './fixtures/terminal-display'
 import { setFakeTerminalOpener } from './fixtures/desktop'
 import { changed, follower } from './fixtures/terminal-view'
 import { connectInput, routeInput } from '../../src/terminal/input'
@@ -430,24 +431,23 @@ function useParser(parser: TerminalSession) {
       textarea.value = ''
     })
     textarea.addEventListener('keydown', (event) => parser.key(stroke(event.code)))
-    return {
-      ...input,
+    const output = parserOutput(
+      () => parser.reset(),
+      () => parser.reset(),
+    )
+    return Object.assign(output, input, {
       mount,
-      clear: () => {
-        parser.reset()
-      },
-      async write(chunk?: Uint8Array) {
-        if (chunk) parser.write(chunk)
+      async write(chunk: Uint8Array) {
+        parser.write(chunk)
       },
       visibleLines: () => [],
-      geometry: () => ({ columns: 80, rows: 24 }),
       release() {},
       show() {},
       dispose() {
         input.dispose()
         textarea.remove()
       },
-    }
+    })
   })
 }
 

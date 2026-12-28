@@ -5,6 +5,7 @@ import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-start
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
 import { desktopBoot } from './fixtures/desktop-boot'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
 
 const SIZE = { cols: 100, rows: 30 }
 const encode = (text: string) => new TextEncoder().encode(text)
@@ -66,11 +67,15 @@ async function boot(processes: Processes = new Map(), desktop = true) {
       path === '/proc' ? files.root(path, options) : root(path, options),
   })
   const printed: string[] = []
-  if (desktop) session.desktop = desktopBoot
-  session.output = (bytes) => void printed.push(decode(bytes))
+  const first = firstDisplay(SIZE)
+  if (desktop) {
+    session.desktop = desktopBoot
+    session.prepareFirstShell = async () => first.display
+  }
+  session.output = { write: (bytes) => void printed.push(decode(bytes)) }
   await session.open()
   const { consoleHandle: console, extraHandles } = boots[0]!
-  return { ...harness, console, tty: extraHandles[0]!, extraHandles, printed }
+  return { ...harness, first, console, tty: extraHandles[0]!, extraHandles, printed }
 }
 type Booted = Awaited<ReturnType<typeof boot>>
 
@@ -102,12 +107,11 @@ async function until(done: () => unknown) {
 }
 
 /** The first window, as its view opens. */
-function show({ session }: Booted) {
-  const seen: string[] = []
+function show({ session, first: { display, seen } }: Booted) {
   const news: string[] = []
   const exited = Promise.withResolvers<void>()
   const port = session.firstShell!.open(SIZE, {
-    output: (bytes) => void seen.push(decode(bytes)),
+    output: display,
     onFailed: (message) => void news.push(message),
     onExited: () => {
       news.push('exited')
@@ -164,8 +168,17 @@ test('a window that is there first has its size before the shell starts', async 
   const { peer } = await init(booted)
   const { port, seen } = show(booted)
   expect(booted.tty.resizes.at(-1)).toEqual(SIZE)
+  const query = '\x1b[6n'
+  const reply = encode('\x1b[1;1R')
+  booted.console.pushOutput(encode(query))
+  await until(() => seen.includes(query))
+  await booted.first.answer(reply)
+  expect(booted.console.writes).toEqual([reply])
+  expect(booted.tty.writes).toBeEmpty()
   report(peer, 'tty-started', booted.tty)
   await port
+  expect(booted.first.answer(reply)).toBeUndefined()
+  expect(seen).toBeEmpty()
   booted.tty.pushOutput(encode(PROMPT))
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ready)
   expect(seen).toEqual([PROMPT])
@@ -182,7 +195,10 @@ test('closing the first window or leaving its shell ends only that shell', async
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ended)
   expect(JSON.parse((await peer.readLine())!)).toMatchObject({ event: 'close-tty' })
 
-  const next = await booted.session.openExtraTerminal(SIZE, { output() {}, onExited() {} })
+  const next = await booted.session.openExtraTerminal(SIZE, {
+    output: localDisplay(),
+    onExited() {},
+  })
   expect(next).not.toBeNull()
   expect(booted.session.state.phase).toBe(Phase.Ready)
 })
@@ -233,7 +249,9 @@ test('the window takes the console when init gave up, with all it printed', asyn
   await io.send(encode('ls\r'))
   expect(console.writes.map(decode)).toEqual(['ls\r'])
   expect(session.terminalOpenError).toContain('Reboot')
-  expect(await session.openExtraTerminal(SIZE, { output() {}, onExited() {} })).toBeNull()
+  expect(
+    await session.openExtraTerminal(SIZE, { output: localDisplay(), onExited() {} }),
+  ).toBeNull()
 
   // Only the process list tells when that shell ends.
   expect(news).toEqual([])
@@ -324,7 +342,7 @@ test('a terminal whose shell init reported ends with that shell when init is gon
 
   const other = Promise.withResolvers<void>()
   const next = await booted.session.openExtraTerminal(SIZE, {
-    output() {},
+    output: localDisplay(),
     onExited: other.resolve,
   })
   processes.set(9, { terminal: 0x8802 })
@@ -382,6 +400,7 @@ test('a window closed before its shell prompted counts as ended, wherever that s
 test('a terminal that breaks before init reports on it ends the wait for its prompt', async () => {
   const booted = await boot()
   const { port, news, exited } = show(booted)
+  expect(booted.tty.resizes[0]).toEqual(SIZE)
   booted.tty.failOutput(new Error('out of memory'))
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ended)
   await port
@@ -389,16 +408,17 @@ test('a terminal that breaks before init reports on it ends the wait for its pro
   expect(news).toEqual(['out of memory', 'exited'])
 })
 
-test('a window that takes the console gets the newest part of what it printed', async () => {
+test('a window that takes the console has parsed its whole prefix before the handoff', async () => {
   const booted = await boot(new Map([[7, { terminal: ON_CONSOLE }]]))
   for (let line = 0; line < 100; line++) booted.console.pushOutput(new Uint8Array(1024).fill(line))
   booted.console.pushOutput(encode('newest'))
   await until(() => booted.printed.at(-1) === 'newest')
+  await until(() => booted.first.seen.at(-1) === 'newest')
+  const all = booted.printed.join('')
+  expect(all.length).toBe(100 * 1024 + 'newest'.length)
+  expect(booted.first.seen.join('')).toBe(all)
   await giveUp(booted)
   const { port, seen } = show(booted)
   await port
-  await until(() => seen.at(-1) === 'newest')
-  const text = seen.join('')
-  expect(text.length).toBeGreaterThanOrEqual(64 * 1024)
-  expect(text.length).toBeLessThan(66 * 1024)
+  expect(seen.join('')).toBe(all)
 })

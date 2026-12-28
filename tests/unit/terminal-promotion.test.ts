@@ -2,8 +2,9 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { expect, test } from 'bun:test'
 import { Phase } from '../../src/session/state'
 import { fixture, joining, RELOAD } from './fixture'
-import { desktopBoot } from './fixtures/desktop-boot'
+import { useDesktop } from './fixtures/desktop-boot'
 import { changed, encode, follower, reply, View } from './fixtures/terminal-view'
+import { mirrorDisplay } from './fixtures/terminal-display'
 
 async function paused() {
   const app = await follower()
@@ -11,10 +12,10 @@ async function paused() {
   const end = Promise.withResolvers<void>()
   const start = Promise.withResolvers<void>()
   const terminal = view.terminal('c')
-  session.output = async () => {
+  session.output = mirrorDisplay(async () => {
     start.resolve()
     await end.promise
-  }
+  })
   view.publish({ console: 'c', extras: [] })
   view.grant(terminal)
   presence.follow()
@@ -59,7 +60,7 @@ test('a promotion waits for the last replay and a reply-free parser reset before
 
 test('a Desktop follower routes the console to a window and opens Wayland only on promotion', async () => {
   const { session, presence, opened, view, boots, listeners } = await follower()
-  session.desktop = desktopBoot
+  useDesktop(session)
   const terminal = view.terminal('console')
   view.publish({ console: terminal.id, extras: [] })
   view.grant(terminal)
@@ -137,7 +138,7 @@ test('a yielding local startup finishes disposal before the new mirror takes the
     disposing.resolve()
     return release.promise
   }
-  session.output = () => {}
+  session.output = mirrorDisplay()
   presence.start()
   await starting.promise
   presence.view = view
@@ -183,7 +184,7 @@ test('following and closing need not wait for a storage grant after cancellation
     waiting.resolve()
     return grant.promise
   }
-  session.output = () => {}
+  session.output = mirrorDisplay()
   presence.start()
   await waiting.promise
   const remote = view.terminal('c')

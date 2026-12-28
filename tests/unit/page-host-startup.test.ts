@@ -81,14 +81,13 @@ function delayedConsole(events: string[]) {
     const view = await openFakeTerminal(mount, port)
     events.push('console-ready')
     const dispose = view.dispose.bind(view)
-    return {
-      ...view,
+    return Object.assign(view, {
       dispose() {
         disposed++
         events.push('console-dispose')
         dispose()
       },
-    }
+    })
   })
   return {
     resolve: () => gate.resolve(),
@@ -899,7 +898,7 @@ test('Desktop shows its bar and the system messages before any terminal file is 
       await ctx.starting
       expect(ctx.events).toEqual(['open'])
       expect(session.desktop?.firstWindowTitle).toBe('Terminal 1')
-      await session.output!(new TextEncoder().encode('\x1b[1mWelcome\x1b[0m\r\n'))
+      await session.output!.write(new TextEncoder().encode('\x1b[1mWelcome\x1b[0m\r\n'))
       expect(host.visibleLines()).toEqual(['Welcome', ''])
       session.onOutputError!(new Error('A page error'))
       expect(host.visibleLines()).toContain('A page error')

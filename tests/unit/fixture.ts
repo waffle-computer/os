@@ -37,6 +37,7 @@ import {
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
+import { TEXT_FORMAT } from './fixtures/terminal-display'
 import { runtimePage } from './fixtures/runtime-owner'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
@@ -703,6 +704,7 @@ export function fixture(
   const page = runtimePage(runtime as unknown as Runtime)
   const platform: ConstructorParameters<typeof Session>[0] = {
     image,
+    terminalFormat: TEXT_FORMAT,
     runtimeAvailability: page.read,
     createRuntime(config) {
       const claimed = page.create()

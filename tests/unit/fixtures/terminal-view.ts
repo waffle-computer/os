@@ -1,9 +1,15 @@
-import type { JsonValue, RemoteTerminal, RuntimeView } from '@waffle-os/runtime/workspaces'
+import type {
+  JsonValue,
+  RemoteTerminal,
+  RuntimeView,
+  TerminalFrame,
+  TerminalPosition,
+} from '@waffle-os/runtime/workspaces'
 import { fixture, joining } from '../fixture'
 
 export const geometry = { cols: 91, rows: 31 }
 export const encode = (text: string) => new TextEncoder().encode(text)
-export const replay = encode('\x1bc\x1b[?2004h\x1b[?1h\x1b[6n')
+export const replay = encode('\x1b[?2004h\x1b[?1h\x1b[6n')
 export const reply = encode('\x1b[1;1R')
 
 /** Give the session grants and metadata in either order, including synchronous detach notices. */
@@ -42,8 +48,9 @@ const WINDOW_BYTES = 16 * 1024
 
 /** Detect duplicate closes, stalled writes, and attempts to read a grant twice. */
 export class Remote implements RemoteTerminal {
-  private controller!: ReadableStreamDefaultController<Uint8Array>
-  readonly output = new ReadableStream<Uint8Array>(
+  private controller!: ReadableStreamDefaultController<TerminalFrame>
+  private next?: TerminalPosition
+  readonly output = new ReadableStream<TerminalFrame>(
     {
       start: (controller) => {
         this.controller = controller
@@ -67,7 +74,18 @@ export class Remote implements RemoteTerminal {
   ) {}
 
   push(bytes: Uint8Array = replay): void {
-    this.controller.enqueue(bytes)
+    this.frame({
+      ...(this.next ?? { ...geometry, generation: 1, at: 0 }),
+      isCut: this.next === undefined,
+      isCurrent: true,
+      bytes,
+    })
+  }
+
+  frame(value: TerminalFrame): void {
+    const { cols, rows, generation, at, bytes } = value
+    this.next = { cols, rows, generation, at: at + bytes.byteLength }
+    this.controller.enqueue(value)
   }
 
   write(bytes: Uint8Array): number {

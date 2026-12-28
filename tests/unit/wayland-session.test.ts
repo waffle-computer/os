@@ -5,7 +5,7 @@ import { WAYLAND_RUNTIME_DIR, WAYLAND_SOCKET_NAME } from '../../src/session/etc'
 import { Phase } from '../../src/session/state'
 import { openWaylandRuntime, WAYLAND_KEYMAP_NAME } from '../../src/session/wayland'
 import { fixture } from './fixture'
-import { desktopBoot } from './fixtures/desktop-boot'
+import { desktopBoot, useDesktop } from './fixtures/desktop-boot'
 
 function createMockDisplaySurface(reboundCanvases: HTMLCanvasElement[]) {
   return {
@@ -192,7 +192,7 @@ test('Desktop gives PID 1 a graphics policy and shares one Wayland port for the 
   runtime.network = mock(runtime.network)
   fs.createReadRectsPort = mock(fs.createReadRectsPort)
   const openWayland = mock(openWaylandRuntime)
-  session.desktop = { ...desktopBoot, openWayland }
+  useDesktop(session, { ...desktopBoot, openWayland })
   await session.open()
   expect(session.state.phase).toBe(Phase.Ready)
   expect(boots[0]?.options?.graphics).toBe(policy)
@@ -222,7 +222,7 @@ test('Desktop gives PID 1 a graphics policy and shares one Wayland port for the 
 
 test('a missing rectangle port fails Desktop before init and closes the partial listener', async () => {
   const { session, fs, boots, listeners } = fixture()
-  session.desktop = desktopBoot
+  useDesktop(session)
   fs.createReadRectsPort = async () => {
     throw new Error('Rectangle ports unavailable')
   }
@@ -236,7 +236,7 @@ test('a missing rectangle port fails Desktop before init and closes the partial 
 
 test('closing during Desktop graphics setup joins the opener and retires its port without booting init', async () => {
   const { session, runtime, boots, listeners } = fixture()
-  session.desktop = desktopBoot
+  useDesktop(session)
   const requested = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   const display = runtime.display
@@ -262,7 +262,7 @@ test('closing during Desktop graphics setup joins the opener and retires its por
 
 test('a Desktop reset retires the old port and boots a fresh display and window', async () => {
   const { session, boots, listeners } = fixture()
-  session.desktop = desktopBoot
+  useDesktop(session)
   await session.open()
   const first = await session.openWayland()
   const resetting = session.resetHome()
