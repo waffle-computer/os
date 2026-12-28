@@ -256,6 +256,12 @@ test('removing the highlighted file does not redirect Enter to Close Window', as
   }
 })
 
+test('the window hosting an adopted command list owns its resize observer', async ({ page }) => {
+  await page.goto('/files-consumer.html')
+  const observed = await page.evaluate(() => (window as FilesPage).filesDriver.observeResults())
+  expect(observed).toEqual({ owned: true, disconnected: true })
+})
+
 async function openCommands(page: Page) {
   await openDesktop(page)
   await page.getByRole('button', { name: 'Command bar', exact: true }).click()

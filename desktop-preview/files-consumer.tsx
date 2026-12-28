@@ -1,10 +1,11 @@
-import { createSignal } from 'solid-js'
+import { createRoot, createSignal, flush } from 'solid-js'
 import { isDev, render } from '@solidjs/web'
 import { installDiagnosticsBridge } from '@solidjs/diagnostics/browser'
 import { createBrowserDispatcher } from '@shaulavo/hotkeys'
 import { createRuntime } from '@waffle-os/runtime'
 import { desktopFiles, Kind } from '../src/session/home/files'
 import { FilesApp, FilesModel, fileShortcuts } from '../src/desktop/files'
+import { resultWindow } from '../src/desktop/commands/results'
 
 if (!isDev) throw new Error('The Files smoke test needs a Solid development build.')
 
@@ -121,6 +122,42 @@ async function delayHome() {
   }
 }
 
-const filesDriver = { mountFiles, observeSearch, delayHome }
+/** Main creates the list, then the second desktop adopts it before Solid settles. */
+function observeResults() {
+  const frame = document.body.appendChild(document.createElement('iframe'))
+  const child = frame.contentDocument!
+  const view = child.defaultView!
+  const list = child.body.appendChild(document.createElement('div'))
+  let owned = false
+  let disconnected = false
+  view.ResizeObserver = class extends view.ResizeObserver {
+    override observe(target: Element) {
+      owned = target === list
+      super.observe(target)
+    }
+    override disconnect() {
+      disconnected = true
+      super.disconnect()
+    }
+  }
+  const stop = createRoot((dispose) => {
+    resultWindow(
+      () => list,
+      () => [],
+      () => '',
+      () => 0,
+    )
+    return dispose
+  })
+  try {
+    flush()
+  } finally {
+    stop()
+    frame.remove()
+  }
+  return { owned, disconnected }
+}
+
+const filesDriver = { mountFiles, observeSearch, delayHome, observeResults }
 export type FilesPage = typeof window & { filesDriver: typeof filesDriver }
 Object.assign(window, { filesDriver })
