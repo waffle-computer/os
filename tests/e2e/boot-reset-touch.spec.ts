@@ -1,22 +1,23 @@
 import { expect, type Page } from '@playwright/test'
-import { PageLoad } from '../../scripts/update-contract'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { entry } from './boot-assets'
 import { repeatResetEdge } from './boot-layout'
 import { navigate } from './navigation'
-import { test, WorkspaceProfile } from './workspace'
+import { BOOT_TIMEOUT_MS, test, WorkspaceProfile } from './workspace'
 
 test.use({ hasTouch: true, workspaceProfile: WorkspaceProfile.Cold })
 
 const CONTACT_RADIUS = 12
-const SESSION = `
-  export const session = {
-    state: { phase: 'closed' },
-    async resetOfflineHome() {
-      await window.recordReset()
-      return { kind: 'reset', state: this.state }
-    }
-  }
-`
+
+/** The cold fixture owns a disposable profile. Refuse any populated or remote workspace. */
+async function expectEmptyWorkspace(page: Page) {
+  expect(['127.0.0.1', 'localhost', '[::1]']).toContain(new URL(page.url()).hostname)
+  const empty = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    return (await root.keys().next()).done
+  })
+  expect(empty).toBe(true)
+}
 
 /** Chromium can move a click from the original contact onto a nearby control. */
 async function checkContact(page: Page, chromium: boolean) {
@@ -49,20 +50,26 @@ for (const viewport of [
     browserName,
     page,
   }) => {
+    const session = entry(PageLoad.Session)
+    let allowSession = false
     let loads = 0
-    let resets = 0
-    await page.exposeFunction('recordReset', () => resets++)
-    await page.route('**' + entry(PageLoad.Session), (route) => {
+    await page.route('**' + session, (route) => {
       loads++
-      return route.fulfill({ contentType: 'text/javascript', body: SESSION })
+      return allowSession ? route.continue() : route.abort()
     })
     await page.setViewportSize(viewport)
     await navigate(page, '/?boot=menu')
+    const files = page.locator(`meta[name="${META_PREFIX}${PageLoad.Session}"]`)
+    expect((await files.getAttribute('content'))?.split(' ')[0]).toBe(session)
+    await expectEmptyWorkspace(page)
     await checkContact(page, browserName === 'chromium')
-    expect({ loads, resets }).toEqual({ loads: 0, resets: 0 })
+    expect(loads).toBe(0)
 
+    allowSession = true
     await page.getByRole('button', { name: /^Reset \/home\/user$/i }).tap()
-    await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.')
-    expect({ loads, resets }).toEqual({ loads: 1, resets: 1 })
+    await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.', {
+      timeout: BOOT_TIMEOUT_MS,
+    })
+    expect(loads).toBe(1)
   })
 }
