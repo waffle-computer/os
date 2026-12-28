@@ -12,7 +12,7 @@ import type {
 } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { describe, Phase, sentences } from '../session/state'
-import { INITIAL_GRID } from '../session/terminal-display'
+import { INITIAL_GRID, type TerminalGeometry } from '../session/terminal-display'
 import { WasiErrno } from '../session/terminal-io'
 import { TerminalStyles } from '../terminal/appearance'
 import { TerminalPicture } from '../terminal/picture'
@@ -63,6 +63,8 @@ interface TerminalWindow extends TerminalClient {
   readonly first?: FirstShellPort
   /** Its terminal, if that was made ahead and has no view yet. */
   prepared?: PreparedTerminal
+  /** Last fit accepted for this window while its local port is opening. */
+  openingProposal?: TerminalGeometry
   port?: Pick<ManagedTerminalPort, 'io' | 'close'>
   reply?: InputSink
   readonly bootId: number | undefined
@@ -554,13 +556,14 @@ export class Terminals {
       prepared,
       inputEnabled: () => this.#admitted() && (term.offer ? this.#mirrorInput(term) : current()),
       acceptsEdit: () => this.#acceptsEdit(term),
-      resize: (cols, rows) => {
-        if (!current()) return
-        if (!term.port) return term.first?.resize(cols, rows)
+      resize: (cols, rows) =>
         this.transfers.propose(term, () => {
-          if (current()) term.port?.io.resize(cols, rows)
-        })
-      },
+          if (!current()) return
+          if (term.port) return term.port.io.resize(cols, rows)
+          if (term.offer) return
+          term.openingProposal = { cols, rows }
+          term.first?.resize(cols, rows)
+        }),
       attached,
       canReply: () => this.#owns(term) && Boolean(term.reply),
       writeInput: (bytes) => this.#write(term, bytes),
@@ -658,9 +661,10 @@ export class Terminals {
         else this.#options.report(message)
       },
     }
+    const initial = term.openingProposal ?? view.proposal()
     const port = term.first
-      ? await term.first.open(view.proposal(), callbacks)
-      : await session.openExtraTerminal(view.proposal(), callbacks)
+      ? await term.first.open(initial, callbacks)
+      : await session.openExtraTerminal(initial, callbacks)
     if (!current()) {
       this.#remove(term)
       if (port) port.io.output = undefined
@@ -673,7 +677,8 @@ export class Terminals {
       return
     }
     term.port = port
-    const { cols, rows } = view.proposal()
+    const { cols, rows } = term.openingProposal ?? initial
+    term.openingProposal = undefined
     port.io.resize(cols, rows)
     void term.early
       ?.deliver((bytes) => port.io.send(bytes))

@@ -4,20 +4,26 @@ import { DesktopChoices } from '../../src/ui/shell/desktop-windows'
 import { DesktopOutputs } from '../../src/ui/shell/outputs'
 import type { ShellUiContext } from '../../src/ui/shell/ui'
 import { TerminalTransfers, type TerminalClient } from '../../src/ui/terminal-transfer'
-import { MAIN_OUTPUT } from '../../src/wm'
+import { DEFAULT_VIEWPORT, MAIN_OUTPUT, type OutputViewport } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
 import {
   createSecondaryDesktop,
   nextMacrotask,
   stubDesktopWindowApis,
 } from './ui/desktop-test-helpers'
-import { addTerminal, createViews, fakeFooter } from './wm/harness'
+import { FakeEvent } from './wm/fake-dom'
+import { addTerminal, createViews, fakeFooter, rectOf } from './wm/harness'
 
 const id = 'shared'
 
 /** Keep the mount and view when the attachment replaces its parser. */
 function movingMirror() {
-  const h = createViews()
+  const positions = new Map<string, OutputViewport>()
+  const h = createViews({
+    readViewport: (output) => positions.get(output),
+    canTransfer: (window, mount) => transfers.available(window, mount),
+    onOutputDrop: (drop) => transfers.drop(drop),
+  })
   const { engine, views, doc } = h
   stubDesktopWindowApis(doc)
   const outputs = new DesktopOutputs(h.root as unknown as HTMLElement, h.abort.signal)
@@ -67,6 +73,9 @@ function movingMirror() {
     retireRoute() {},
   } as unknown as View
   return {
+    h,
+    popup,
+    positions,
     choices,
     engine,
     client,
@@ -92,6 +101,64 @@ function movingMirror() {
     },
   }
 }
+
+function dragAcross({ h, popup, positions, output }: ReturnType<typeof movingMirror>) {
+  const { width, height } = DEFAULT_VIEWPORT
+  const axis = { anchor: 0, screenAtAnchor: 0, scale: 1, scaleError: 0, offsetError: 0 }
+  for (const [name, doc] of [
+    [MAIN_OUTPUT, h.doc],
+    [output.id, popup.doc],
+  ] as const) {
+    const screenAtAnchor = name === MAIN_OUTPUT ? 0 : width
+    positions.set(name, {
+      lifetime: h.abort.signal,
+      revision: 1,
+      visual: { left: 0, top: 0, width, height },
+      placement: { kind: 'measured', x: { ...axis, screenAtAnchor }, y: axis },
+    })
+    const layer = doc.body.findFirst((el) => el.classList.contains('wos-wm'))!
+    layer.getBoundingClientRect = () => ({ left: 0, top: 0, width, height })
+  }
+  Object.assign(popup.doc.defaultView, {
+    requestAnimationFrame: h.clock.requestFrame.bind(h.clock),
+    cancelAnimationFrame: h.clock.cancelFrame.bind(h.clock),
+  })
+  const send = (type: string, x: number, y: number, buttons: number) => {
+    const event = new FakeEvent(type, { pointerType: 'mouse', clientX: x, clientY: y, buttons })
+    const target = type === 'pointerdown' ? h.part(id, 'wos-win-bar') : h.frameOf(id)
+    target.dispatchEvent(Object.assign(event, { screenX: x, screenY: y }))
+  }
+  return {
+    pickUp() {
+      const rect = rectOf(h, id)!
+      send('pointerdown', rect.x + 40, rect.y + 15, 1)
+      send('pointermove', width + 200, 150, 1)
+      expect(h.held).toBe(id)
+    },
+    drop: () => send('pointerup', width + 200, 150, 0),
+  }
+}
+
+test('a drag picked up before a restart cannot drop the successor parser', async () => {
+  using state = movingMirror()
+  const registration = state.h.views.mountKey(id)
+  const drag = dragAcross(state)
+  drag.pickUp()
+  state.restart()
+  expect(state.h.views.mountKey(id)).toBe(registration)
+  expect(state.transfers.available(id, state.client.mount)).toBe(true)
+  drag.drop()
+  expect(state.moveTo).not.toHaveBeenCalled()
+  expect(state.engine.get(id)?.output).toBe(MAIN_OUTPUT)
+  drag.pickUp()
+  drag.drop()
+  expect(state.moveTo).toHaveBeenCalledTimes(1)
+  state.switchDocument.resolve()
+  state.paint.resolve()
+  await nextMacrotask()
+  expect(state.engine.get(id)?.output).toBe(state.output.id)
+  expect(state.reveal).toHaveBeenCalledTimes(1)
+})
 
 test('a restart invalidates a staged move and the same mount’s old chooser', async () => {
   using h = movingMirror()

@@ -161,6 +161,8 @@ export class TerminalTransfers implements OutputRetirementParticipant {
 
   /** A new parser starts in the last registered mount, never a pending destination. */
   restart(term: TerminalClient): void {
+    if (this.clients.get(term.id) !== term) return
+    this.wm.views.invalidateOutputDrops(term.id, term.mount)
     const move = term.move
     term.move = undefined
     move?.owner.abort()
