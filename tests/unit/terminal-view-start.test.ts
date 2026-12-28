@@ -377,20 +377,28 @@ test.each([1, 2])('fallback text uses the displayed CSS cell height at DPR %i', 
   }
 })
 
-test.each([false, true])(
-  'a new textarea rejects a retired paste and accepts a fresh shortcut (fresh first %s)',
-  async (freshFirst) => {
+test.each([
+  { event: 'a delayed paste' },
+  { event: 'Shift before replacement', beforeGap: true },
+  { event: 'Shift after replacement', afterGap: true },
+  { event: 'a new Ctrl+V', freshFirst: true },
+])(
+  'paste ownership survives textarea replacement with $event',
+  async ({ beforeGap, afterGap, freshFirst }) => {
     const { adopt, current, input } = await setup()
     const view = adopt()
     const old = new AbortController()
     const owner = new AbortController()
     const shortcut = () =>
       new FakeEvent('keydown', { ctrlKey: true, key: 'v', code: 'KeyV', keyCode: 86 })
+    const shift = () =>
+      new FakeEvent('keydown', { shiftKey: true, key: 'Shift', code: 'ShiftLeft' })
     try {
       await view.frame(cut(), old.signal)
       view.focus()
       const before = view.inputField()
       before.dispatchEvent(shortcut() as unknown as Event)
+      if (beforeGap) before.dispatchEvent(shift() as unknown as Event)
       old.abort()
       await view.frame(cut(), owner.signal)
       view.focus()
@@ -411,12 +419,24 @@ test.each([false, true])(
         textarea.dispatchEvent(event as unknown as Event)
       }
       try {
-        if (!freshFirst) paste('retired')
-        expect(input).toBeEmpty()
-        textarea.dispatchEvent(shortcut() as unknown as Event)
-        paste('fresh')
+        if (afterGap) textarea.dispatchEvent(shift() as unknown as Event)
+        if (freshFirst) textarea.dispatchEvent(shortcut() as unknown as Event)
+        paste(freshFirst ? 'fresh' : 'retired')
+        const accepted = freshFirst ? ['fresh'] : []
+        expect(input).toEqual(accepted)
+
+        // Repeated retirements cannot cancel the menu paste after the shortcut was consumed.
+        view.setInputEnabled(false)
+        view.setInputEnabled(false)
+        view.setInputEnabled(true)
+        view.focus()
         paste('menu')
-        expect(input).toEqual(['fresh', 'menu'])
+        textarea.dispatchEvent(shortcut() as unknown as Event)
+        paste('next')
+        textarea.dispatchEvent(
+          new FakeEvent('keydown', { key: 'x', code: 'KeyX' }) as unknown as Event,
+        )
+        expect(input).toEqual(accepted.concat('menu', 'next', 'x'))
       } finally {
         controller.dispose()
       }

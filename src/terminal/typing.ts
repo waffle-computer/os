@@ -48,7 +48,8 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     (event) => {
       if (!enabled() || (event.repeat && !pressed.has(event.code))) return decline(event)
       pressed.add(event.code)
-      pastePending = isPasteShortcut(event)
+      if (!isPasteShortcut(event)) return
+      pastePending = true
       cancelledPastes.delete(field)
     },
     options,
@@ -103,6 +104,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
       const blur = !keepIdleFocus || composedSinceBlur || pressed.size > 0 || field.value !== ''
       pressed.clear()
       if (pastePending) cancelledPastes.add(field)
+      pastePending = false
       cancelledComposition = true
       if (blur) field.blur()
     },
