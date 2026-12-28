@@ -15,7 +15,7 @@ import { reloadPage } from './session/reload'
 import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
 import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from './ui/shell/mode'
-import { requiredLoad } from './update/load'
+import { requiredLoad, requiredTogether } from './update/load'
 import { offerReload, RETRY } from './update/panic'
 import { ShellMode, type ShellModeValue } from './shell-mode'
 
@@ -32,6 +32,7 @@ interface AutomaticBoot {
   readonly mode: ShellModeValue
   readonly target: AbortController
   readonly firmware: AbortSignal
+  prepared?: ReturnType<typeof loadPage>
 }
 
 const BOOT_TRIGGER_SELECTOR = '[data-boot-trigger]'
@@ -85,24 +86,27 @@ function replaceBootUrl(mode: ShellModeValue, saved: boolean): void {
   }
 }
 
-function loadPage(signal?: AbortSignal) {
-  return requiredLoad(PageLoad.Page, () => import('./ui/page'), signal)
+function loadPage() {
+  const owner = new AbortController()
+  const loaded = requiredLoad(PageLoad.Page, () => import('./ui/page'), owner.signal)
+  return { owner, loaded }
 }
 
 /** POST can be interrupted up to this point. Only the selected target may request its files. */
 async function loadTarget(mode: ShellModeValue, prepared = loadPage()): Promise<StartTarget> {
+  const { owner, loaded } = prepared
   selectFirstFiles(mode)
   if (mode === ShellMode.Console) {
-    const [page, ui] = await Promise.all([
-      prepared,
-      requiredLoad(PageLoad.Console, () => import('./ui/console')),
+    const [page, ui] = await requiredTogether(owner, [
+      loaded,
+      requiredLoad(PageLoad.Console, () => import('./ui/console'), owner.signal),
     ])
     return () => page.startPage(ui.consoleTarget)
   }
-  const [page, ui, desktop] = await Promise.all([
-    prepared,
-    requiredLoad(PageLoad.Desktop, () => import('./ui/desktop')),
-    requiredLoad(PageLoad.Presentation, () => import('./desktop/host')),
+  const [page, ui, desktop] = await requiredTogether(owner, [
+    loaded,
+    requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'), owner.signal),
+    requiredLoad(PageLoad.Presentation, () => import('./desktop/host'), owner.signal),
   ])
   const presentation = desktop.desktopPresentation
   return () => page.startPage(ui.desktopTarget(presentation))
@@ -245,8 +249,13 @@ async function bootSelectedTarget(
   bootloader: Bootloader,
   panic: HTMLElement | null,
   handle: BootMenuHandle,
+  automatic?: AutomaticBoot,
 ): Promise<void> {
+  // Vite remembers a failed script preload. Transfer its original observation once, even after F2.
+  const prepared = automatic?.prepared
+  if (automatic) delete automatic.prepared
   if (context.sessionTouched) {
+    prepared?.owner.abort()
     await mod.navigatePostResetBoot({
       mode,
       session: context.session,
@@ -264,7 +273,7 @@ async function bootSelectedTarget(
   askForFirstFiles()
   let start: StartTarget
   try {
-    start = await loadTarget(mode)
+    start = await loadTarget(mode, prepared)
   } catch (error) {
     cancelEarlyDownloads()
     throw error
@@ -310,6 +319,7 @@ async function openMenu(
     mountSelector(mod, bootloader, panic, automatic)
   } catch (cause) {
     if (automatic?.firmware.aborted) return
+    automatic?.prepared?.owner.abort()
     if (automatic) interrupt(automatic)
     await handleStartupFailure(bootloader, panic, cause, StartupError.Firmware)
   } finally {
@@ -330,8 +340,10 @@ function mountSelector(
     interrupt:
       automatic && !automatic.target.signal.aborted ? () => interrupt(automatic) : undefined,
     loadSession,
-    onBoot: (mode, context) => bootSelectedTarget(mode, context, mod, bootloader, panic, handle),
+    onBoot: (mode, context) =>
+      bootSelectedTarget(mode, context, mod, bootloader, panic, handle, automatic),
     onStaleLoad: (detail) => {
+      automatic?.prepared?.owner.abort()
       handle.dispose()
       abortToReload(bootloader, panic, detail)
     },
@@ -367,12 +379,13 @@ async function autoBoot(bootloader: Bootloader | null, panic: HTMLElement | null
   const firmware = new AbortController()
   const mode = peekShellMode(location.search, () => localStorage)
   // Start the required imports first so their preload checks own any shared stylesheets.
-  const prepared = loadPage(target.signal)
-  if (bootloader) void openMenu(bootloader, panic, { mode, target, firmware: firmware.signal })
+  const prepared = loadPage()
+  if (bootloader)
+    void openMenu(bootloader, panic, { mode, target, prepared, firmware: firmware.signal })
   askForFirstFiles()
   let start: StartTarget
   try {
-    await prepared
+    await prepared.loaded
     if (target.signal.aborted) return
     firmware.abort()
     if (bootloader) showFirmware(bootloader, mode)

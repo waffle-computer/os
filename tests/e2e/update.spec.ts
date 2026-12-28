@@ -3,6 +3,7 @@ import { BUILD_META } from '../../scripts/preview-contract'
 import { PageLoad } from '../../scripts/update-contract'
 import { ShellMode } from '../../src/shell-mode'
 import { CHECKING_UPDATE, RELOAD, UPDATED } from '../../src/update/panic'
+import { bootStyle } from './boot-assets'
 import { navigate } from './navigation'
 import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
@@ -542,6 +543,92 @@ for (const name of [PageLoad.Desktop, PageLoad.Presentation]) {
     expect(site.documents).toBe(1)
   })
 }
+
+test('a missing page after F2 offers Reload only when the user chooses a target', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await using site = await switchSite(stages, PageLoad.Page, Scenario.Isolated)
+  const requested = page.waitForRequest(site.origin + site.target)
+  await navigate(page, site.origin + '/', { waitUntil: 'commit' })
+  await requested
+  const desktop = page.getByRole('button', { name: /Boot Desktop/ })
+  await expect(desktop).toHaveAttribute('data-selected', 'true')
+  await page.keyboard.press('F2')
+  await expect(page.locator('#bootloader')).toHaveAttribute('data-boot-state', 'menu')
+  await expect(desktop).toBeFocused()
+  await site.switch()
+  await expect
+    .poll(() => site.requests)
+    .toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+  await expect(button(page)).toHaveCount(0)
+  await expect(desktop).toBeFocused()
+  await page.getByRole('button', { name: /Boot Console/ }).click()
+  await expect(button(page)).toBeVisible()
+  await expect(page.locator('#bootloader')).toBeHidden()
+  expectProof(site, Scenario.Isolated)
+  expect(site.documents).toBe(1)
+})
+
+/** The style is still present. The proxy holds the parallel script until the first error is visible. */
+async function failPageStyle(page: Page, site: Site, target: RegExp) {
+  const style = bootStyle(PageLoad.Page)
+  await page.route(site.origin + style, (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await navigate(page, site.origin + '/?boot=menu')
+  const selected = page.getByRole('button', { name: target })
+  await selected.click()
+  const boot = page.locator('#bootloader')
+  await expect(boot).toContainText('Boot failed:')
+  await expect(boot).toContainText(style)
+  await expect(selected).toBeFocused()
+  await expect(button(page)).toHaveCount(0)
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: style, status: 200 })
+  return style
+}
+
+for (const [name, target] of [
+  [PageLoad.Console, /Boot Console/],
+  [PageLoad.Presentation, /Boot Desktop/],
+] as const) {
+  test(`a missing ${name} script proves the update after a transient page stylesheet failure`, async ({
+    page,
+  }) => {
+    test.setTimeout(HANG_CAP)
+    await using site = await switchSite(stages, name, Scenario.Isolated)
+    const style = await failPageStyle(page, site, target)
+    await site.switch()
+    await expect(button(page)).toBeVisible()
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(page.locator('#panic')).toContainText(UPDATED)
+    await expect(page.locator('#panic')).toContainText(style)
+    expect(site.requests.filter((request) => request.method === 'HEAD')).toEqual([
+      { method: 'HEAD', path: style, status: 200 },
+      { method: 'HEAD', path: site.target, status: 404 },
+    ])
+    expect(site.documents).toBe(1)
+  })
+}
+
+test('changing menu selection cancels the sibling check after the first failure', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await using site = await switchSite(stages, PageLoad.Console, Scenario.SlowCheck)
+  await failPageStyle(page, site, /Boot Console/)
+  const checking = page.waitForRequest(
+    (request) => request.method() === 'HEAD' && request.url() === site.origin + site.target,
+  )
+  await site.switch()
+  const check = await checking
+  const cancelled = page.waitForEvent('requestfailed', (request) => request === check)
+  await page.keyboard.press('ArrowUp')
+  await expect(page.getByRole('button', { name: /Boot Desktop/ })).toBeFocused()
+  await cancelled
+  site.answer()
+  expect(await check.response()).toBeNull()
+  await expect(button(page)).toHaveCount(0)
+  await expect(page.locator('#bootloader')).not.toContainText('Boot failed:')
+})
 
 test('a transient Console chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
   page,
