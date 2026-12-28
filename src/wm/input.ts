@@ -10,7 +10,7 @@ import {
   type RightAltValue,
   type TypedKey,
 } from './keyboard-layout'
-import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
+import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from '../option-key'
 
 export const KeyForwardResult = {
   Ignored: 'ignored',

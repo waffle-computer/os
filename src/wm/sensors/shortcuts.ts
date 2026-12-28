@@ -11,7 +11,7 @@ import {
   type Platform,
 } from '@shaulavo/hotkeys'
 import { ShellMode, type ShellModeValue } from '../engine/model'
-import { typesWithOption } from '../option-key'
+import { typesWithOption } from '../../option-key'
 import { WM_CATALOGUE, WmKeyContext, type WmKeyContextValue } from './catalogue'
 
 export const SHELL_KEY_CONTEXT: Readonly<Record<ShellModeValue, WmKeyContextValue>> = {

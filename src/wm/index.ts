@@ -37,7 +37,7 @@ export {
   type KeypadTypes,
   type LayoutGroupValue,
 } from './keyboard-layout'
-export { NO_CHARACTER_KEY, isCharacter } from './option-key'
+export { NO_CHARACTER_KEY, isCharacter } from '../option-key'
 export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
 export {
   ARRANGE_ENTRIES,
