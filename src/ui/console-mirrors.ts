@@ -20,18 +20,12 @@ interface Mirror {
   readonly lifetime?: AbortController
   view?: View
   port?: NonNullable<ReturnType<MirroredTerminalOffer['open']>>
-  target?: KeyTarget
+  shown?: KeyTarget & { readonly grant: AbortSignal }
 }
 
 function readiness({ grant, port }: Mirror) {
   if ('ready' in grant) return grant.readiness
   return port?.io.readiness ?? ShellReadiness.Starting
-}
-
-/** One grant can have several parsers. Only the current, caught-up one can take a key. */
-function readyParser(entry: Mirror) {
-  const parser = entry.view?.grant
-  if (parser && !parser.aborted && readiness(entry) === ShellReadiness.Ready) return parser
 }
 
 /** The session owns the grants. Selection and a text view for each offer live here. */
@@ -72,13 +66,13 @@ export class ConsoleMirrors {
 
   visibleLines(): readonly string[] {
     const selected = this.#selected
-    if (!selected || !this.#accepts(selected)) return []
+    if (!selected || !this.#presented(selected)) return []
     return selected.view?.visibleLines() ?? []
   }
 
   keyTarget(): KeyTarget | undefined {
     const selected = this.#selected
-    if (selected && this.#accepts(selected)) return selected.target
+    if (selected && this.#accepts(selected)) return selected.shown
   }
 
   #current(entry: Mirror): boolean {
@@ -89,13 +83,18 @@ export class ConsoleMirrors {
     return Boolean(session.mirrors?.extras.includes(grant))
   }
 
+  #presented(entry: Mirror) {
+    const { shown, view } = entry
+    if (entry !== this.#selected || !shown || shown.grant.aborted) return
+    if (view?.grant !== shown.grant || readiness(entry) === ShellReadiness.Starting) return
+    if (this.#current(entry)) return shown
+  }
+
   #accepts(entry: Mirror): boolean {
     return (
-      entry === this.#selected &&
       !entry.mount.inert &&
-      this.#current(entry) &&
-      entry.target !== undefined &&
-      entry.target.grant === readyParser(entry)
+      readiness(entry) === ShellReadiness.Ready &&
+      Boolean(this.#presented(entry))
     )
   }
 
@@ -197,22 +196,25 @@ export class ConsoleMirrors {
 
   #select(next?: Mirror): void {
     const previous = this.#selected
-    // Metadata can change without a new parser. Leave an existing focus choice alone.
-    if (next && next === previous && next.target?.grant === readyParser(next)) return this.changed()
+    const shown = next && this.#presented(next)
+    if (next && shown) {
+      if (readiness(next) === ShellReadiness.Ended) this.#drain(next, shown.grant)
+      return this.changed()
+    }
     this.#focus?.abort()
     this.#selected = next
     if (previous && previous !== next && this.#entries.includes(previous)) this.#hide(previous)
     if (next !== this.#selected) return
     if (!next) return this.changed()
     if (!this.#current(next)) return
-    const parser = readyParser(next)
     const { mount, view } = next
-    if (!parser || !view) {
+    const parser = view?.grant
+    if (!view || !parser || parser.aborted || readiness(next) !== ShellReadiness.Ready) {
       this.#hide(next)
       return this.changed()
     }
     const target = { mount, grant: parser, keys: view.keys, focus: view.focus }
-    next.target = target
+    next.shown = target
     mount.style.visibility = ''
     mount.inert = false
     view.setInputEnabled(this.context.enabled())
@@ -244,8 +246,23 @@ export class ConsoleMirrors {
     this.#selected?.view?.setInputEnabled(enabled && Boolean(this.keyTarget()))
   }
 
+  /** A final delivery can finish on this parser. Never reveal a replacement during the drain. */
+  #drain(entry: Mirror, parser: AbortSignal): void {
+    if (entry.mount.inert) return
+    this.#focus?.abort()
+    parser.addEventListener(
+      'abort',
+      () => {
+        if (entry === this.#selected && entry.shown?.grant === parser) this.#hide(entry)
+      },
+      { once: true, signal: this.context.signal },
+    )
+    entry.mount.inert = true
+    entry.view?.setInputEnabled(false)
+  }
+
   #hide(entry: Mirror): void {
-    entry.target = undefined
+    entry.shown = undefined
     entry.view?.setInputEnabled(false)
     entry.mount.inert = true
     entry.mount.style.visibility = HIDDEN
