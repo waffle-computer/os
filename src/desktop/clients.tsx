@@ -97,7 +97,17 @@ export class Clients {
     model.reload()
     this.mount(
       app,
-      () => <FilesApp model={model} bindItem={this.#options.bindFileItem} />,
+      (id) => (
+        <FilesApp
+          model={model}
+          bindItem={this.#options.bindFileItem}
+          canFocusPreview={() =>
+            !signal.aborted &&
+            wm.engine.focusedId === id &&
+            !wm.engine.layers.some((layer) => layer.holdsFocus)
+          }
+        />
+      ),
       focusFiles,
     )
   }

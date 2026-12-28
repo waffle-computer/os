@@ -119,12 +119,13 @@ export function focusFiles(root: HTMLElement) {
   target.focus({ preventScroll: true })
 }
 
-function Preview(props: { name: string; text: string }) {
+function Preview(props: { name: string; text: string; canFocus?: () => boolean }) {
   let element!: HTMLElement
   onSettled(() => {
-    if (!element.isConnected) return
+    const doc = element.ownerDocument
+    if (!element.isConnected || !doc.hasFocus() || props.canFocus?.() === false) return
     // Removing the file button leaves focus on the body. Respect a newer focus choice.
-    const { activeElement, body } = element.ownerDocument
+    const { activeElement, body } = doc
     if (activeElement === body || activeElement?.contains(element))
       element.focus({ preventScroll: true })
   })
@@ -145,7 +146,7 @@ function Preview(props: { name: string; text: string }) {
   )
 }
 
-export function FilesApp(props: FilesProps) {
+export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }) {
   const model = createMemo(() => props.model)
   const [state, setState] = createSignal(() => model().state)
   const [edit, setEdit] = createSignal<Edit>()
@@ -236,7 +237,13 @@ export function FilesApp(props: FilesProps) {
               </ul>
             }
           >
-            {(preview) => <Preview name={preview().entry.name} text={preview().text} />}
+            {(preview) => (
+              <Preview
+                name={preview().entry.name}
+                text={preview().text}
+                canFocus={props.canFocusPreview}
+              />
+            )}
           </Show>
           <div class='wf-status'>
             <bdi>{state().preview?.entry.path ?? state().path}</bdi>
