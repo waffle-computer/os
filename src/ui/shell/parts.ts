@@ -1,5 +1,6 @@
 import type { ShellReadiness } from '../../session/shell-startup'
-import type { CardLookValue, LayoutModeValue, WindowView, WmPartView } from '../../wm'
+import type { CardLookValue, LayoutModeValue, WindowView } from '../../wm'
+import type { ControlBuilder } from './controls'
 
 type Button = (button: HTMLButtonElement) => () => void
 type LayoutButton = (button: HTMLButtonElement, layout: LayoutModeValue) => () => void
@@ -13,8 +14,6 @@ export interface ShellAvailability {
 export interface ShellModel extends ShellAvailability {
   readonly readiness: ShellReadiness
   readonly status: string
-  readonly focused: WindowView | undefined
-  readonly pendingClipboard: boolean
 }
 
 export interface LauncherModel extends ShellAvailability {
@@ -32,6 +31,8 @@ export interface DesktopDestination {
 }
 
 export interface DesktopModel extends ShellModel, LauncherModel {
+  readonly focused: WindowView | undefined
+  readonly pendingClipboard: boolean
   readonly secondaryName?: string
   readonly dragHint?: string
   readonly destinations?: readonly DesktopDestination[]
@@ -47,16 +48,7 @@ export interface DesktopModel extends ShellModel, LauncherModel {
   }
 }
 
-export interface ModeContext<Model, Bindings> {
-  readonly slot: HTMLElement
-  readonly signal: AbortSignal
-  readonly model: Model
-  readonly bind: Bindings
-}
-
-type Builder<M, B> = (context: ModeContext<M, B>) => WmPartView<M>
-
-export type TopBarBuilder = Builder<
+export type TopBarBuilder = ControlBuilder<
   DesktopModel,
   {
     toggleLauncher: Button
@@ -68,7 +60,7 @@ export type TopBarBuilder = Builder<
   }
 >
 
-export type LauncherBuilder = Builder<
+export type LauncherBuilder = ControlBuilder<
   LauncherModel,
   {
     newTerminal: Button
@@ -80,7 +72,7 @@ export type LauncherBuilder = Builder<
   }
 >
 
-export type EmptyHintBuilder = Builder<DesktopModel, { newTerminal: Button }>
+export type EmptyHintBuilder = ControlBuilder<DesktopModel, { newTerminal: Button }>
 
 export interface ConsoleModeModel extends ShellModel {
   /** `false` while a followed page shares no console. */
@@ -89,14 +81,13 @@ export interface ConsoleModeModel extends ShellModel {
   readonly canCycle: boolean
 }
 
-export type ConsoleBuilder = Builder<
+export type ConsoleBuilder = ControlBuilder<
   ConsoleModeModel,
   { focusConsole: Button; nextTerminal: Button }
 >
 
-export interface ModeParts {
+export interface DesktopModeParts {
   readonly topBar: TopBarBuilder
   readonly launcher: LauncherBuilder
   readonly emptyHint: EmptyHintBuilder
-  readonly consoleMode: ConsoleBuilder
 }

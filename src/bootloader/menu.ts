@@ -1,5 +1,5 @@
 import { describe, Remedy, type State } from '../session/state'
-import { ShellMode, type ShellModeValue } from '../wm/contract'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import {
   BootDataset,
   BootKey,

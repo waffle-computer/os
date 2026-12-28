@@ -1,4 +1,4 @@
-import { ShellMode, type ShellModeValue } from '../../wm/contract'
+import { ShellMode, type ShellModeValue } from '../../shell-mode'
 import { StoredChoice } from './stored-choice'
 
 /** `?shell=console|desktop` picks the mode for this load and remembers it. */

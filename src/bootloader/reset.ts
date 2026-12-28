@@ -10,7 +10,7 @@ import {
   type State,
 } from '../session/state'
 import { requiredLoad } from '../update/load'
-import { ShellMode, type ShellModeValue } from '../wm/contract'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import { bootFailure, cleanBootUrl, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 

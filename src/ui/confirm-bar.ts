@@ -181,6 +181,13 @@ export class ConfirmBar {
     this.#settle(false)
   }
 
+  /** A presentation without a layer stack sends Escape directly to its current question. */
+  dismissActiveLayer(): boolean {
+    if (!this.#layer || !this.visible) return false
+    this.handleLayerDismissed(this.#layer.id)
+    return true
+  }
+
   handleLayerDismissed(layerId: string): void {
     if (this.#layer?.id !== layerId) return
     this.#layer = undefined

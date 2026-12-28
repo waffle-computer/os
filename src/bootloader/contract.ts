@@ -1,7 +1,7 @@
 import { FailedLoad, type ObserveLoad } from '../session/load'
 import { describe, type ResetOutcome, type State } from '../session/state'
 import type { ClipboardLike } from '../clipboard'
-import type { ShellModeValue } from '../wm/core'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 
 export type { ClipboardLike }
 
@@ -23,8 +23,8 @@ export const BootView = {
 export type BootViewValue = (typeof BootView)[keyof typeof BootView]
 
 export const BootTarget = {
-  Desktop: 'desktop',
-  Console: 'console',
+  Desktop: ShellMode.Desktop,
+  Console: ShellMode.Console,
   Diagnostics: 'diagnostics',
   Reset: 'reset',
 } as const
