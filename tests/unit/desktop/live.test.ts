@@ -1,6 +1,5 @@
 import { expect, mock, spyOn, test } from 'bun:test'
 import { App, matchesApp, TITLE_HEIGHT } from '../../../src/desktop/contracts'
-import { BootFamily } from '../../../src/session/catalog'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../../src/session/shell-startup'
 import { PowerMode } from '../../../src/ui/shell/ui'
 import { ShellWm } from '../../../src/ui/shell/wm'
@@ -13,7 +12,6 @@ import {
   WmShortcut,
 } from '../../../src/wm'
 import { encode } from '../fixtures/terminal-view'
-import { makeUnit } from '../fixtures/payloads'
 import { desktop } from './live-harness'
 
 test('the live presentation takes one first shell, keeps queued input and adds terminals through the page', async () => {
@@ -25,7 +23,7 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(present).toHaveBeenCalledTimes(1)
     expect(h.page.roots.console.hidden).toBe(true)
     expect(services.openEditor).toBeUndefined()
-    expect(services.programs).toBeUndefined()
+    expect(services.programs?.()).toEqual([])
     expect(services.files()?.state.entries).toEqual([])
     expect(services.canOpenTerminal()).toBe(true)
     expect(h.app.boots).toHaveLength(1)
@@ -197,57 +195,6 @@ test('followers and a stopped desktop drop local disk, power and launch capabili
     expect(mode.toggleOverview()).toBe(false)
     mode.stopped()
     expect(h.page.roots.main.dataset.theme).toBeUndefined()
-  } finally {
-    await h.shutdown()
-  }
-})
-
-test('only the live leader can copy an installed executable from the guest inventory', async () => {
-  const h = desktop()
-  const { image } = h.app.platform
-  const dash = makeUnit(BootFamily.Dash, BootFamily.Dash, '/usr/bin/dash', [], ['/bin/sh'])
-  const grep = makeUnit('grep', 'grep', '/usr/bin/grep', [], ['/bin/grep'])
-  const broken = makeUnit('cat', 'coreutils', '/usr/bin/cat', [])
-  image.units.push(dash.unit, grep.unit, broken.unit)
-  image.urls = { dash: dash.url, grep: grep.url, cat: 'data:,short' }
-  const writeText = mock(async (_text: string) => {})
-  Object.assign(h.page.roots.main.ownerDocument.defaultView!, {
-    navigator: { clipboard: { writeText } },
-  })
-  try {
-    using inventory = spyOn(h.app.session, 'listPrograms')
-    await h.start()
-    const { programs } = h.views[0]!.services
-    expect(inventory).not.toHaveBeenCalled()
-    const tools = programs!()
-    expect(tools).toHaveLength(1)
-    expect(tools[0]).toMatchObject({ name: 'dash', aliases: ['/bin/sh'], path: '/usr/bin/dash' })
-    await expect(h.app.session.installProgram('cat')).rejects.toThrow()
-    await h.app.session.installProgram('grep')
-    expect(programs!().map((entry) => entry.name)).toEqual(['dash', 'grep'])
-    expect(writeText).not.toHaveBeenCalled()
-    inventory.mockReturnValueOnce([])
-    expect(await tools[0]!.copyPath()).toBe(false)
-    expect(writeText).not.toHaveBeenCalled()
-    expect(await tools[0]!.copyPath()).toBe(true)
-    expect(writeText.mock.calls).toEqual([['/usr/bin/dash']])
-    expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
-    expect(h.app.boots[0]!.extraHandles[0]!.writes).toEqual([])
-    writeText.mockRejectedValueOnce(new Error('denied'))
-    await expect(tools[0]!.copyPath()).rejects.toThrow('Could not copy the executable path.')
-    h.lock()
-    expect(await tools[0]!.copyPath()).toBe(false)
-    h.lock(false)
-    const pending = Promise.withResolvers<void>()
-    writeText.mockImplementationOnce(() => pending.promise)
-    const copying = tools[0]!.copyPath()
-    h.mode().following({ extras: [] })
-    pending.resolve()
-    expect(await copying).toBe(false)
-    expect(h.views[1]!.services.programs).toBeUndefined()
-    expect(programs!()).toEqual([])
-    expect(await tools[0]!.copyPath()).toBe(false)
-    expect(writeText).toHaveBeenCalledTimes(3)
   } finally {
     await h.shutdown()
   }

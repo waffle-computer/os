@@ -17,6 +17,7 @@ export const CommandIcon = {
   Folder: 'folder',
   File: 'file',
   Copy: 'copy',
+  Path: 'path',
   App: 'app',
   Window: 'window',
   Workspace: 'workspace',
@@ -47,7 +48,7 @@ export const CommandGroup = {
 } as const
 type GroupName = (typeof CommandGroup)[keyof typeof CommandGroup]
 
-export interface CommandItem {
+export type CommandItem = {
   readonly title: string
   readonly keywords?: string
   readonly aliases?: readonly string[]
@@ -55,10 +56,12 @@ export interface CommandItem {
   /** A trusted thumbnail URL from the desktop's asset catalogue. */
   readonly image?: string
   readonly hint?: string
-  run(): void
-}
+} & (
+  | { readonly selectPath: true; run(): string | undefined }
+  | { readonly selectPath?: false; run(): void }
+)
 
-export interface Command extends CommandItem {
+export type Command = CommandItem & {
   readonly group: GroupName
   readonly icon: CommandIconValue
   readonly command?: CatalogueEntry['id']
@@ -110,7 +113,7 @@ function keywords(id: CatalogueEntry['id']): string {
   return ''
 }
 
-/** One snapshot per opening. Only the shell dismisses the layer and then invokes run. */
+/** One snapshot per opening. The shell keeps the layer open only to select a path. */
 export function commandList(providers: CommandProviders): readonly Command[] {
   const { target, execute } = providers
   const list: Command[] = []

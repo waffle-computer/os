@@ -21,11 +21,16 @@ export interface CommandPanelProps {
   readonly shortcut?: string | null
   ref?(panel: HTMLElement): void
   onDismiss(): void
-  onPick(item: Command): void
+  /** Return a validated path to select in the still-open search field. */
+  onPick(item: Command): string | void
 }
 
 const OUTSIDE_TAB_ORDER = -1
-const COPY_PATH = 'Copy executable path'
+
+function programVerb(item: Command | undefined) {
+  if (item?.group !== CommandGroup.Programs) return
+  return item.selectPath ? 'Show' : 'Copy'
+}
 
 /** Mount once per opening inside the shell's launcher layer. */
 export function CommandPanel(props: CommandPanelProps) {
@@ -59,13 +64,22 @@ export function CommandPanel(props: CommandPanelProps) {
     list.children.item(index)?.scrollIntoView({ block: 'nearest' })
   }
 
+  function pick(item: Command) {
+    const path = props.onPick(item)
+    if (!path) return
+    input.value = path
+    setQuery(path)
+    input.focus({ preventScroll: true })
+    input.select()
+  }
+
   onSettled(() => {
     props.ref?.(panel)
     const dispose = bindNavigation(props.keys, input, {
       items,
       active,
       select,
-      pick: (item) => props.onPick(item),
+      pick,
     })
     input.focus({ preventScroll: true })
     return dispose
@@ -126,7 +140,8 @@ export function CommandPanel(props: CommandPanelProps) {
         >
           {(item, index) => {
             const Icon = commandIcon(item)
-            const copy = item.group === CommandGroup.Programs
+            const verb = programVerb(item)
+            const action = verb && verb + ' executable path'
             const size = !item.command && item.group === CommandGroup.Apps ? 25 : 18
             const hint = item.command ? props.keys.label(item.command) : item.hint
             return (
@@ -138,7 +153,7 @@ export function CommandPanel(props: CommandPanelProps) {
                   type='button'
                   id={optionId(index())}
                   role='option'
-                  aria-label={copy ? COPY_PATH + ' for ' + item.title : item.title}
+                  aria-label={action ? action + ' for ' + item.title : item.title}
                   aria-description={hint ?? item.group}
                   aria-selected={active() === index() ? 'true' : 'false'}
                   tabindex={OUTSIDE_TAB_ORDER}
@@ -146,7 +161,7 @@ export function CommandPanel(props: CommandPanelProps) {
                   onPointerMove={(event) => {
                     if (event.pointerType === 'mouse') setSelected(item)
                   }}
-                  onClick={() => props.onPick(item)}
+                  onClick={() => pick(item)}
                 >
                   <span class='command-art' aria-hidden='true' data-icon={item.icon}>
                     {item.image ? (
@@ -156,10 +171,10 @@ export function CommandPanel(props: CommandPanelProps) {
                     )}
                   </span>
                   <span class='command-name' dir='auto'>
-                    {copy ? item.title + ' · ' + hint : item.title}
+                    {action ? item.title + ' · ' + hint : item.title}
                   </span>
                   <span class='command-hint' dir='auto'>
-                    {copy ? COPY_PATH : (hint ?? (query() && item.group))}
+                    {action ?? hint ?? (query() && item.group)}
                   </span>
                 </button>
               </div>
@@ -176,7 +191,7 @@ export function CommandPanel(props: CommandPanelProps) {
         <span>Navigate</span>
         <kbd>↑</kbd>
         <kbd>↓</kbd>
-        <span>{items()[active()]?.group === CommandGroup.Programs ? 'Copy' : 'Open'}</span>
+        <span>{programVerb(items()[active()]) ?? 'Open'}</span>
         <kbd>↵</kbd>
       </div>
     </section>

@@ -73,6 +73,15 @@ async function boot(page: Page) {
   return desktop
 }
 
+async function installedShell(page: Page) {
+  const owner = await current(page)
+  const program = await owner.evaluate((session) =>
+    session.listPrograms().find((entry) => entry.aliases.includes('/bin/sh')),
+  )
+  expect(program?.state.kind).toBe('installed')
+  return program!
+}
+
 test('a Wayland task restores its own window across desktops and closes through the guest', async ({
   page,
 }) => {
@@ -127,6 +136,44 @@ test('a Wayland task restores its own window across desktops and closes through 
 
 test.describe('phone', () => {
   test.use(PHONE)
+
+  test('without a clipboard, tapping a program or pressing Enter selects its installed path', async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, 'clipboard', { value: undefined }),
+    )
+    const desktop = await boot(page)
+    const { name, path } = await installedShell(page)
+    const before = await screen(page)
+    await task(page, 'Command bar').tap()
+    const search = page.getByRole('combobox', { name: 'Search commands' })
+    const show = page.getByRole('option', { name: 'Show executable path for ' + name, exact: true })
+    await expect(show).toHaveCount(0)
+    for (const term of [name, path, '/bin/sh']) {
+      await search.fill(term)
+      await expect(show).toHaveCount(1)
+      await expect(show).toContainText(path)
+      await expect(show).toContainText('Show executable path')
+      await expect(page.getByRole('option', { name: /^Copy executable path/ })).toHaveCount(0)
+    }
+    const expectPath = async () => {
+      await expect(search).toBeFocused()
+      await expect(search).toHaveValue(path)
+      await expect(search).toHaveJSProperty('selectionStart', 0)
+      await expect(search).toHaveJSProperty('selectionEnd', path.length)
+    }
+    await show.tap()
+    await expectPath()
+    await search.fill(name)
+    await expect(show).toHaveAttribute('aria-selected', 'true')
+    await search.press('Enter')
+    await expectPath()
+    await search.press('Escape')
+    await expect(search).toBeHidden()
+    expect(await screen(page)).toBe(before)
+    expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
+  })
 
   test('the home handle takes a swipe and the picker keeps terminal grids fitted', async ({
     page,
@@ -273,6 +320,7 @@ test('a program name, path and alias offer one explicit copy action without send
     Object.defineProperty(navigator, 'clipboard', {
       value: {
         async writeText(text: string) {
+          if (writes.length) throw new DOMException('Denied', 'NotAllowedError')
           writes.push(text)
         },
         async readText() {
@@ -282,12 +330,7 @@ test('a program name, path and alias offer one explicit copy action without send
     })
   })
   const desktop = await boot(page)
-  const owner = await current(page)
-  const program = await owner.evaluate((session) =>
-    session.listPrograms().find((entry) => entry.aliases.includes('/bin/sh')),
-  )
-  expect(program?.state.kind).toBe('installed')
-  const { name, path } = program!
+  const { name, path } = await installedShell(page)
   const before = await screen(page)
   await task(page, 'Command bar').click()
   const search = page.getByRole('combobox', { name: 'Search commands' })
@@ -304,6 +347,12 @@ test('a program name, path and alias offer one explicit copy action without send
   await copy.click()
   await expect.poll(clipboard).toBe(path)
   await expect(search).toBeHidden()
+  await expect(page.locator('.desktop-notice')).toHaveText('Copied ' + path)
+  await task(page, 'Command bar').click()
+  await search.fill('/bin/sh')
+  await copy.click()
+  await expect(page.locator('.desktop-notice')).toHaveText('Could not copy the executable path.')
+  expect(await clipboard()).toBe(path)
   expect(await screen(page)).toBe(before)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
 })

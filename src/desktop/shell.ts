@@ -278,6 +278,11 @@ export class Desktop {
   }
   pickCommand(item: Command) {
     if (this.#owned?.id !== Panel.Commands || !this.commands().includes(item)) return
+    if (item.selectPath) {
+      const path = item.run()
+      if (!path) this.dismiss()
+      return path
+    }
     this.dismiss()
     if (this.signal.aborted || this.activePanel()) return
     if (item.group !== CommandGroup.Cards && this.wm.isOpen(OVERVIEW_LAYER.id))

@@ -12,6 +12,7 @@ import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
 import { themes } from './preferences'
 import type { Desktop } from './shell'
+import type { InstalledProgram } from './programs'
 import { ARRANGE_ENTRIES, CardLook, Presentation, WmShortcut } from '../wm'
 import type { FilesModel } from './files/model'
 import { type FileEntry, Kind } from '../session/home/files'
@@ -62,6 +63,23 @@ export function themeItems(d: Desktop): CommandItem[] {
   }))
 }
 
+function programItem(
+  d: Desktop,
+  { name, path, aliases, showPath, copyPath }: InstalledProgram,
+): CommandItem {
+  const item = { title: name, hint: path, aliases }
+  if (!copyPath) return { ...item, icon: CommandIcon.Path, selectPath: true, run: showPath }
+  return {
+    ...item,
+    run: () =>
+      d.perform(
+        copyPath().then((copied) => {
+          if (copied) d.notice('Copied ' + path)
+        }),
+      ),
+  }
+}
+
 export function menuItems(d: Desktop, target: string | null): readonly Command[] {
   const { wm, spaces, clients } = d
   const output = spaces.current()
@@ -109,17 +127,7 @@ export function menuItems(d: Desktop, target: string | null): readonly Command[]
       },
     })),
     workspaces: workspaces(d, selected, current),
-    programs: d.services.programs?.().map(({ name, path, aliases, copyPath }) => ({
-      title: name,
-      hint: path,
-      aliases,
-      run: () =>
-        d.perform(
-          copyPath().then((copied) => {
-            if (copied) d.notice('Copied ' + path)
-          }),
-        ),
-    })),
+    programs: d.services.programs?.().map((program) => programItem(d, program)),
     windows: Array.from(output.liveWindowIds, (id) => {
       const w = windows.get(id)!
       const window = spaces.capture(id)
