@@ -22,6 +22,7 @@ import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,
+  expectConsoleAnnouncement,
   flushMicrotasks,
   pressKey,
   slowBootLoad,
@@ -74,6 +75,20 @@ function mountFixture(
   const rows = collectButtons(root)
   const status = () => root.findFirst((el) => el.attributes.get('aria-live') === 'polite')!
   return { doc, root, handle, rows, status, staleDetails }
+}
+
+function expectFrozenConsole({ root, rows, status }: ReturnType<typeof mountFixture>) {
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Root)
+  expect(root.dataset[BootDataset.Busy]).toBe('true')
+  const buttons = collectButtons(root)
+  expect(buttons).toHaveLength(4)
+  for (const [index, button] of buttons.entries()) {
+    expect(button).toBe(rows[index]!)
+    expect(button.disabled).toBe(true)
+  }
+  expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
+  expectConsoleAnnouncement(status())
 }
 
 test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/Space', () => {
@@ -142,14 +157,15 @@ test('live feedback follows the choices in the menu and stays above the subview 
   handle.dispose()
 })
 
-test('POST offers the actual default and F2 pauses without activating any target', () => {
+test('Console POST offers the actual default and F2 pauses without activating any target', () => {
   let stops = 0
-  const { doc, root, rows, handle } = mountFixture({
+  const { doc, root, rows, status, handle } = mountFixture({
     defaultMode: ShellMode.Console,
     interrupt: () => stops++,
   })
   expect(root.dataset[BootDataset.State]).toBe(BootState.Post)
-  expect(allText(root)).toContain('Starting /dev/console...')
+  expectConsoleAnnouncement(status())
+  expect(allText(root)).toContain('F2 Boot menu')
   expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
   expect(pressKey(doc, BootKey.Interrupt, { shiftKey: true }).defaultPrevented).toBe(false)
   expect(pressKey(doc, BootKey.Interrupt, { isComposing: true }).defaultPrevented).toBe(false)
@@ -158,7 +174,9 @@ test('POST offers the actual default and F2 pauses without activating any target
   expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
   expect(doc.activeElement).toBe(rows[1]!)
   expect(collectButtons(root)).toHaveLength(4)
-  expect(allText(root)).not.toContain('Starting /dev/console...')
+  expect(allText(root)).not.toContain('F2 Boot menu')
+  expect(allText(status())).toBe('')
+  expect(status().classList.contains('sr-only')).toBe(false)
   pressKey(doc, BootKey.Interrupt)
   expect(stops).toBe(1)
   expect(root.dataset[BootDataset.Busy]).toBeUndefined()
@@ -167,19 +185,53 @@ test('POST offers the actual default and F2 pauses without activating any target
 
 test('a press holds POST before the click, then chooses exactly one real target', () => {
   const actions: string[] = []
-  const { root, rows, handle } = mountFixture({
+  const menu = mountFixture({
     interrupt: () => actions.push('paused'),
     onBoot: async (mode) => {
       actions.push(mode)
     },
   })
+  const { root, rows, handle } = menu
   rows[1]!.dispatchEvent(new FakeEvent('pointerdown'))
   expect(actions).toEqual(['paused'])
   expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
   rows[1]!.click()
+  expectFrozenConsole(menu)
   rows[0]!.click()
   expect(actions).toEqual(['paused', ShellMode.Console])
   handle.dispose()
+})
+
+test('automatic Console handoff freezes the existing rows and retires F2 without a loader', () => {
+  let interrupted = false
+  const menu = mountFixture({
+    defaultMode: ShellMode.Console,
+    interrupt() {
+      interrupted = true
+    },
+  })
+  const { doc, handle, rows } = menu
+  const trigger = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  handle.dispose()
+  expectFrozenConsole(menu)
+  trigger.click()
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(false)
+  expect(interrupted).toBe(false)
+})
+
+test('Desktop keeps its own POST and manual starting indicator', () => {
+  const { doc, status, handle } = mountFixture({ interrupt() {} })
+  try {
+    expect(allText(status())).toBe('Starting Desktop...')
+    pressKey(doc, BootKey.Interrupt)
+    expect(allText(status())).toBe('')
+    pressKey(doc, BootKey.Enter)
+    expect(allText(status())).toContain('Starting Desktop...')
+    expect(status().classList.contains('sr-only')).toBe(false)
+    expect(status().findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
+  } finally {
+    handle.dispose()
+  }
 })
 
 test('the POST button keeps the browser from moving focus to the retired button', () => {
@@ -255,7 +307,7 @@ test('keyboard navigation moves focus and roving tabIndex while ignoring modifie
 test('digit shortcuts activate immediately and single-flight lock blocks concurrent boots', async () => {
   const started: { mode: ShellModeValue; sessionTouched: boolean }[] = []
   const pending = Promise.withResolvers<void>()
-  const { doc, root, rows, status, handle } = mountFixture({
+  const menu = mountFixture({
     defaultMode: ShellMode.Desktop,
     onBoot: async (mode, context) => {
       started.push({ mode, sessionTouched: context.sessionTouched })
@@ -263,14 +315,10 @@ test('digit shortcuts activate immediately and single-flight lock blocks concurr
     },
   })
 
+  const { doc, rows, handle } = menu
   pressKey(doc, BootKey.Two)
   expect(started).toEqual([{ mode: ShellMode.Console, sessionTouched: false }])
-  expect(root.dataset[BootDataset.Busy]).toBe('true')
-  expect(allText(status())).toContain('Starting /dev/console...')
-  expect(Reflect.get(rows[0]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[1]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[2]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[3]!, 'disabled')).toBe(true)
+  expectFrozenConsole(menu)
 
   pressKey(doc, BootKey.One)
   pressKey(doc, BootKey.Three)
@@ -347,16 +395,19 @@ test('only the latest failed selection can offer Reload after a retry', async ()
   const first = slowBootLoad('Missing target')
   const retry = slowBootLoad('Missing target')
   const attempts = [first, retry]
-  const { doc, rows, status, staleDetails, handle } = mountFixture({
+  const menu = mountFixture({
     onBoot: () => attempts.shift()!.fail(),
   })
+  const { doc, rows, status, staleDetails, handle } = menu
   pressKey(doc, BootKey.Two)
   await flushMicrotasks()
   expect(allText(status())).toContain('Boot failed: Missing target')
+  expect(status().classList.contains('sr-only')).toBe(false)
   expect(doc.activeElement).toBe(rows[1]!)
   expect(first.stop).not.toHaveBeenCalled()
   pressKey(doc, BootKey.Enter)
   expect(first.stop).toHaveBeenCalledTimes(1)
+  expectFrozenConsole(menu)
   await flushMicrotasks()
   first.answer(true)
   await flushMicrotasks()

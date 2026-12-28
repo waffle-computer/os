@@ -114,6 +114,33 @@ function local() {
   }
 }
 
+test('Console announces startup in the status slot and draws only session bytes', async () => {
+  const { session, change, writes } = local()
+  const gate = Promise.withResolvers<void>()
+  const page = start(session, { gate: gate.promise })
+  const { status } = page.slots
+  try {
+    expect(status.textContent).toBe('Opening terminal…')
+    expect(status.hasAttribute('data-booting')).toBe(true)
+    expect(page.host.visibleLines()).toBeEmpty()
+    page.type('pwd')
+    gate.resolve()
+    await page.started
+    expect(status.textContent).toBe('Booting')
+    expect(status.hasAttribute('data-booting')).toBe(true)
+    expect(writes).toBeEmpty()
+    expect(page.host.visibleLines()).toBeEmpty()
+    change(Phase.Ready, 1)
+    expect(writes).toEqual(['pwd'])
+    expect(status.hasAttribute('data-booting')).toBe(false)
+    await session.output!(encode('/home/user'))
+    expect(page.host.visibleLines()).toEqual(['/home/user'])
+  } finally {
+    gate.resolve()
+    await page.host.shutdown()
+  }
+})
+
 test('the Console keeps IME, paste and accepted input in order across a detached handoff', async () => {
   const { session, writes, replies, change, prompt, power } = local()
   const gate = Promise.withResolvers<void>()

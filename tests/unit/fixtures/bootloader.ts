@@ -1,5 +1,5 @@
-import { mock } from 'bun:test'
-import type { FirmwareInfo } from '../../../src/bootloader/contract'
+import { expect, mock } from 'bun:test'
+import { BootDataset, type FirmwareInfo } from '../../../src/bootloader/contract'
 import { FailedLoad } from '../../../src/session/load'
 import { FakeEvent, type FakeDocument, type FakeElement } from '../wm/fake-dom'
 
@@ -34,6 +34,14 @@ export function allText(node: FakeElement): string {
   if (node.textContent) parts.push(node.textContent)
   for (const child of node.children) parts.push(allText(child))
   return parts.join(' ')
+}
+
+export function expectConsoleAnnouncement(status: FakeElement) {
+  expect(status.attributes.get('aria-live')).toBe('polite')
+  expect(status.classList.contains('sr-only')).toBe(true)
+  expect(status.textContent).toBe('Starting /dev/console...')
+  expect(status.children).toBeEmpty()
+  expect(status.dataset[BootDataset.Error]).toBeUndefined()
 }
 
 export function pressKey(

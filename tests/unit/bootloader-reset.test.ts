@@ -24,6 +24,7 @@ import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,
+  expectConsoleAnnouncement,
   flushMicrotasks,
   pressKey,
   slowBootLoad,
@@ -93,6 +94,27 @@ class FakeBootSession implements BootSession {
 
 function findAction(root: FakeElement, action: string): FakeElement | null {
   return root.findFirst((el) => el.dataset[BootDataset.Action] === action)
+}
+
+function checkConsoleHandoff(root: FakeElement, doc: FakeDocument) {
+  const buttons = collectButtons(root)
+  const status = root.findFirst((el) => el.classList.contains('boot-status'))!
+  findAction(root, ResetAction.BootConsole)!.click()
+  expect(root.dataset[BootDataset.Busy]).toBe('true')
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
+  expect(allText(root)).toContain('WORKSPACE READY')
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).toBeNull()
+  expectConsoleAnnouncement(status)
+  expect(buttons).toHaveLength(3)
+  for (const button of buttons) {
+    expect(root.contains(button)).toBe(true)
+    expect(button.disabled).toBe(true)
+  }
+  expect(pressKey(doc, BootKey.Escape).defaultPrevented).toBe(false)
+  findAction(root, ResetAction.BootDesktop)!.click()
+  findAction(root, ResetAction.Back)!.click()
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
+  return status
 }
 
 function assertDigitsDisabled(doc: FakeDocument): void {
@@ -317,31 +339,28 @@ describe('Reset workspace sub-view', () => {
     handle.dispose()
   })
 
-  test('ResetDone boot button restores controls and shows inline error if navigation is refused', async () => {
-    const session = new FakeBootSession()
-    let failFirst = true
+  test('ResetDone holds the Console choice and restores controls if navigation is refused', async () => {
+    const navigation = Promise.withResolvers<void>()
     const bootModes: ShellModeValue[] = []
-
-    const { doc, root, handle } = mountMenuWithReset({
-      session,
-      onBoot: async (mode) => {
+    const { doc, root, handle } = await openAndConfirm(new FakeBootSession(), {
+      onBoot: (mode) => {
         bootModes.push(mode)
-        if (failFirst) {
-          failFirst = false
-          throw new Error('The page did not reload. Reload it yourself.')
-        }
+        return mode === ShellMode.Console ? navigation.promise : Promise.resolve()
       },
     })
 
-    pressKey(doc, BootKey.Four)
-    findAction(root, ResetAction.Confirm)!.click()
+    const status = checkConsoleHandoff(root, doc)
     await flushMicrotasks()
-
-    findAction(root, ResetAction.BootConsole)!.click()
-    await flushMicrotasks()
-
+    expect(allText(root)).toContain('OK: /home/user reset.')
     expect(bootModes).toEqual([ShellMode.Console])
+    navigation.reject(new Error('The page did not reload. Reload it yourself.'))
+    await flushMicrotasks()
+    expect(root.dataset[BootDataset.Busy]).toBeUndefined()
+    expect(status.classList.contains('sr-only')).toBe(false)
+    expect(status.dataset[BootDataset.Error]).toBe('true')
+    expect(allText(root)).not.toContain('Starting /dev/console...')
     expect(allText(root)).toContain('Boot failed: The page did not reload. Reload it yourself.')
+    expect(collectButtons(root).every((button) => !button.disabled)).toBe(true)
     expect(findAction(root, ResetAction.BootConsole)).not.toBeNull()
     expect(findAction(root, ResetAction.Back)).not.toBeNull()
 
@@ -349,6 +368,8 @@ describe('Reset workspace sub-view', () => {
     findAction(root, ResetAction.BootDesktop)!.click()
     await flushMicrotasks()
     expect(bootModes).toEqual([ShellMode.Console, ShellMode.Desktop])
+    expect(allText(root)).toContain('Starting Desktop...')
+    expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
 
     handle.dispose()
   })
@@ -408,6 +429,7 @@ describe('Reset workspace sub-view', () => {
     await flushMicrotasks()
 
     expect(session.eraseCalls).toEqual([{ boot: false }])
+    expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
     expect(pressKey(doc, BootKey.Escape).defaultPrevented).toBe(false)
     expect(findAction(root, ResetAction.Back)).toBeNull()
 
@@ -419,6 +441,8 @@ describe('Reset workspace sub-view', () => {
     expect(findAction(root, ResetAction.BootDesktop)).not.toBeNull()
     expect(findAction(root, ResetAction.BootConsole)).not.toBeNull()
     expect(findAction(root, ResetAction.Back)).not.toBeNull()
+    checkConsoleHandoff(root, doc)
+    expect(allText(root)).toContain('OK: Damaged workspace erased.')
 
     handle.dispose()
   })
