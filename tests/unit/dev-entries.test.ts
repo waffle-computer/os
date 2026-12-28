@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { resolve } from 'node:path'
-import { createServer, resolveConfig, type DevEnvironment } from 'vite'
+import { createServer, resolveConfig, type DevEnvironment, type Plugin } from 'vite'
 import { devEntries } from '../../scripts/worker-bundles'
 
 const RENDER = '/node_modules/ghostty-webgpu/dist/render/'
@@ -26,10 +26,10 @@ async function graph(client: DevEnvironment, roots: readonly string[]) {
   return { required, lazy }
 }
 
-async function withClient(check: (client: DevEnvironment) => Promise<void>) {
+async function withClient(check: (client: DevEnvironment) => Promise<void>, extra: Plugin[] = []) {
   const server = await createServer({
     configFile: false,
-    plugins: [devEntries()],
+    plugins: [devEntries()].concat(extra),
     server: {
       middlewareMode: true,
       watch: null,
@@ -82,4 +82,29 @@ test('production uses the original package roots', async () => {
   const plugin = devEntries()
   const config = await resolveConfig({ configFile: false, plugins: [plugin] }, 'build')
   expect(config.plugins.some((item) => item.name === plugin.name)).toBe(false)
+})
+
+test('Vite versions stay on the resolved IDs while reading the source from disk', async () => {
+  const version = '?v=abc123'
+  const seen = new Set<string>()
+  const versioned: Plugin = {
+    name: 'version-package-roots',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (importer?.endsWith(version)) seen.add(importer)
+      if (source !== 'ghostty-webgpu' && source !== '@waffle-os/runtime') return
+      const root = await this.resolve(source)
+      if (root) return { ...root, id: root.id + version }
+    },
+  }
+  await withClient(
+    async (client) => {
+      const view = await entry(client, 'ghostty-webgpu', 'src/terminal/terminal.ts?v=edit#latest')
+      const runtime = await entry(client, '@waffle-os/runtime', 'src/session/browser.ts#latest')
+      expect(runtime.names).toContain('createRuntime')
+      expect(view.names).toEqual(['Terminal'])
+      expect(Array.from(seen)).toContainEqual(expect.stringContaining('/dist/index.js' + version))
+    },
+    [versioned],
+  )
 })

@@ -62,6 +62,13 @@ const DEV_IMPORTERS = new Map([
 ])
 const DEV_ENTRY = '\0waffle-os:dev-entry:'
 
+/** Vite's dependency version belongs to the module ID, never to the filename on disk. */
+async function parseSource(id: string) {
+  const { parseSync } = await import('oxc-parser')
+  const file = id.replace(/[?#].*$/, '')
+  return parseSync(file, readFileSync(file, 'utf8'))
+}
+
 /** Vite serves these two package roots without tree shaking. Read their public re-exports,
  * keeping only the names the application imports. Never bypass an initializer. */
 export function devEntries(): Plugin {
@@ -76,8 +83,7 @@ export function devEntries(): Plugin {
       const root = await this.resolve(source, importer)
       if (root?.moduleSideEffects !== false)
         throw new Error('Expected a side-effect-free package entry for ' + source)
-      const { parseSync } = await import('oxc-parser')
-      const app = parseSync(importer, readFileSync(importer, 'utf8'))
+      const app = await parseSource(importer)
       const imports = app.module.staticImports
         .filter((item) => item.moduleRequest.value === source)
         .flatMap((item) => item.entries)
@@ -86,7 +92,7 @@ export function devEntries(): Plugin {
       if (!names.size || app.errors.length) throw new Error('Expected named imports in ' + importer)
       const id = DEV_ENTRY + source + ':' + Array.from(names).join(',')
       if (modules.has(id)) return id
-      const barrel = parseSync(root.id, readFileSync(root.id, 'utf8'))
+      const barrel = await parseSource(root.id)
       const exports = barrel.module.staticExports.flatMap((item) => item.entries)
       if (barrel.errors.length || !barrel.program.body.every(isReexport))
         throw new Error('Expected a re-export entry in ' + root.id)
