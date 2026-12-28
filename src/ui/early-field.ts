@@ -7,7 +7,6 @@ import {
 } from '../terminal/key-input'
 import { stroke } from '../terminal/keys'
 import { bindTyping, FieldEvent } from '../terminal/typing'
-import { STAND_IN } from '../wm'
 import { TypingQueue, type EarlyInput } from './early-input'
 
 const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
@@ -32,10 +31,10 @@ export interface FieldSuccessor {
 }
 
 /** An unseen text field that asks a soft keyboard for what Ghostty's own asks for. */
-function createField(doc: Document): HTMLTextAreaElement {
+function createField(doc: Document, standInAttribute?: string): HTMLTextAreaElement {
   const field = doc.createElement('textarea')
   field.className = 'sr-only'
-  field.setAttribute(STAND_IN, '')
+  if (standInAttribute) field.setAttribute(standInAttribute, '')
   field.setAttribute('aria-label', 'Terminal input')
   // The field is empty at each letter, which a keyboard would take for the start of a sentence.
   field.setAttribute('autocapitalize', 'off')
@@ -73,8 +72,9 @@ export class EarlyField {
     input: EarlyInput,
     inputEnabled?: () => boolean,
     acceptsEdit?: () => boolean,
+    standInAttribute?: string,
   ) {
-    const field = createField(mount.ownerDocument)
+    const field = createField(mount.ownerDocument, standInAttribute)
     this.#enabled = () => !this.#typing.signal.aborted && (inputEnabled?.() ?? true)
     this.#typing = bindTyping(field, () => this.#enabled() && (acceptsEdit?.() ?? true))
     const { signal } = this.#typing
