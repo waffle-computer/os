@@ -19,6 +19,12 @@ import {
 } from './boot-assets'
 import { doubleText, expectFramedMenu, expectPlainFrame, repeatResetPress } from './boot-layout'
 import { command, runShellCapture, screen } from './console'
+import {
+  chooseConsoleAfterReset,
+  expectConsoleAnnouncement,
+  expectFrozenConsoleMenu,
+  watchConsoleHandoff,
+} from './console-handoff'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -267,6 +273,7 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
     const target = page.waitForRequest('**' + assetEntry(PageLoad.Console))
     await page.keyboard.press('Enter')
     await Promise.all([shared.requested, target])
+    await expectFrozenConsoleMenu(page)
   } finally {
     shared.release()
   }
@@ -438,7 +445,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     await expect(boot).toHaveAttribute('data-boot-state', 'post')
     const frame = boot.locator('.boot-frame')
     await expectPlainFrame(page)
-    await expect(frame.locator('.boot-note[aria-live="polite"]')).toHaveText('Loading Console…')
+    await expectConsoleAnnouncement(page, { inline: true })
     const interrupt = frame.locator('[data-boot-trigger]')
     await expect(interrupt).toBeEnabled()
     if (touch) await tapDuringLoad(interrupt)
@@ -521,17 +528,28 @@ test('automatic Console shows POST under reduced motion and never fetches the de
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const requests = trackAssetPaths(page)
   const held = await holdAsset(page, sharedPage())
+  const target = await holdAsset(page, '**' + assetEntry(PageLoad.Console))
   try {
     await navigate(page, '/?shell=console', { waitUntil: 'commit' })
     await held.requested
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
     await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
-    await expect(frame).toContainText('Starting /dev/console')
+    await expect(frame.locator('[data-boot-trigger]')).toBeEnabled()
+    await expectConsoleAnnouncement(page)
+    const expectClean = await watchConsoleHandoff(page)
+    held.release()
+    await target.requested
+    await expectFrozenConsoleMenu(page)
+    await page.keyboard.press('F2')
+    await expectFrozenConsoleMenu(page)
+    target.release()
+    await ready(page)
+    await expectClean()
   } finally {
     held.release()
+    target.release()
   }
-  await ready(page)
   await expect(page.locator('#bootloader')).toBeHidden()
   expectNoDesktop(requests)
 })
@@ -722,7 +740,7 @@ test('Firmware Reset deletes /home/user files, keeps installed system programs i
   await confirmResetButton(page).click()
   await expect(bootloader).toContainText('OK: /home/user reset.', { timeout: 60_000 })
 
-  await page.getByRole('button', { name: /^Boot Console$/i }).click()
+  await chooseConsoleAfterReset(page)
   await ready(page)
   await expect(bootloader).toBeHidden()
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')

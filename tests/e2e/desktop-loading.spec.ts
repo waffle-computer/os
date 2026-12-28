@@ -1,7 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { PageLoad } from '../../scripts/update-contract'
 import { BootKey } from '../../src/bootloader/contract'
-import { ShellMode } from '../../src/shell-mode'
 import {
   DEFAULT_WALL,
   entry,
@@ -13,6 +12,13 @@ import {
   wallpaperGlob,
   watchWallpapers,
 } from './boot-assets'
+import {
+  expectBlankConsole,
+  expectConsoleAnnouncement,
+  expectFrozenConsoleMenu,
+  expectQuietConsole,
+  watchConsoleHandoff,
+} from './console-handoff'
 import { watchResources } from './console-resources'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -88,18 +94,59 @@ test('F2 and Console keep firmware and terminal progress free of Desktop assets'
   } finally {
     shared.release()
   }
+  const expectClean = await watchConsoleHandoff(page)
+  const target = await holdAsset(page, '**' + entry(PageLoad.Console))
   const terminal = await holdAsset(page, TERMINAL_WASM)
   try {
     await page.getByRole('button', { name: /Boot Console/ }).click()
+    await target.requested
+    await expectFrozenConsoleMenu(page)
+    target.release()
     await waitForAsset(page, terminal)
-    await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Console)
-    const progress = page.getByRole('status')
-    await expect(progress).toHaveText(OPENING)
-    await expect(progress).toHaveCSS('clip-path', 'none')
-    await expect(loading(page)).toHaveCount(0)
+    await expectQuietConsole(page, OPENING)
+    await expectBlankConsole(page)
+    await expectClean()
     expect(watched.desktopFiles()).toEqual([])
     expect(wallpapers).toEqual([])
   } finally {
+    target.release()
+    terminal.release()
+  }
+})
+
+test('automatic Console retires inline F2 to a blank screen when firmware is late', async ({
+  page,
+}) => {
+  const watched = await watchResources(page)
+  const wallpapers = watchWallpapers(page)
+  const firmware = await holdAsset(page, '**' + entry(PageLoad.Bootloader))
+  const shared = await holdAsset(page, '**' + entry(PageLoad.Page))
+  const target = await holdAsset(page, '**' + entry(PageLoad.Console))
+  const terminal = await holdAsset(page, TERMINAL_WASM)
+  try {
+    await navigate(page, '/?shell=console', { waitUntil: 'commit' })
+    await Promise.all([firmware.requested, shared.requested])
+    const boot = page.locator('#bootloader')
+    await expect(boot.locator('[data-boot-trigger]')).toBeEnabled()
+    await expectConsoleAnnouncement(page, { inline: true })
+    shared.release()
+    await target.requested
+    await expect(boot).toBeHidden()
+    await expect(boot.locator('.boot-frame')).toHaveCount(0)
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    await expect(page.locator('#panic')).toBeHidden()
+    await page.keyboard.press(BootKey.Interrupt)
+    firmware.release()
+    await expectBlankConsole(page)
+    target.release()
+    await waitForAsset(page, terminal)
+    await expectQuietConsole(page, OPENING)
+    expect(watched.desktopFiles()).toEqual([])
+    expect(wallpapers).toEqual([])
+  } finally {
+    firmware.release()
+    shared.release()
+    target.release()
     terminal.release()
   }
 })

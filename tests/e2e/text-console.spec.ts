@@ -4,9 +4,16 @@ import { BootKey, BootState } from '../../src/bootloader/contract'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { ShellMode } from '../../src/shell-mode'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
-import { entry } from './boot-assets'
+import { entry, watchWallpapers } from './boot-assets'
 import { command, installBinary, shellPid } from './console'
+import {
+  expectBlankConsole,
+  expectFrozenConsoleMenu,
+  expectQuietConsole,
+  watchConsoleHandoff,
+} from './console-handoff'
 import { watchResources } from './console-resources'
+import { TERMINAL_WASM } from './early'
 import { startFirstFilesSite } from './first-files-site'
 import { holdAsset } from './held-asset'
 import { navigate } from './navigation'
@@ -85,6 +92,41 @@ async function expectNoDisplay(page: Page) {
   await command(page, './wl-shm; echo connect=$?', 'connect=' + CONNECT_FAILED)
 }
 
+/** Type one command across the handoff from the early field to the actual Ghostty canvas. */
+async function bootFromKeyboard(page: Page) {
+  const expectClean = await watchConsoleHandoff(page)
+  const target = await holdAsset(page, '**' + entry(PageLoad.Console))
+  const terminal = await holdAsset(page, TERMINAL_WASM)
+  const session = await holdAsset(page, '**' + entry(PageLoad.Session))
+  try {
+    await page.keyboard.press(BootKey.ArrowDown)
+    await expect(consoleButton(page)).toBeFocused()
+    await page.keyboard.press(BootKey.Enter)
+    await target.requested
+    await expectFrozenConsoleMenu(page)
+    target.release()
+    await Promise.all([terminal.requested, session.requested])
+    await expectQuietConsole(page, 'Opening terminal…')
+    await page.keyboard.type('echo console-')
+    terminal.release()
+    await expectQuietConsole(page, 'Booting')
+    await expect(page.locator('#terminal .ghostty-webgpu')).toBeVisible()
+    // Check the real renderer before decoding the screenshot creates another 2D context.
+    expect(await page.evaluate(() => window.consoleObservations.graphics)).toContain('2d')
+    await page.keyboard.type('handoff')
+    await page.keyboard.press(BootKey.Enter)
+    await expectBlankConsole(page)
+  } finally {
+    target.release()
+    terminal.release()
+    session.release()
+  }
+  await ready(page)
+  await expect.poll(() => screen(page)).toContain('\nconsole-handoff\n')
+  expect((await screen(page)).match(/^console-handoff$/gm)).toHaveLength(1)
+  await expectClean()
+}
+
 test('a saved Console boots from the warm disk without loading window files', async ({ page }) => {
   expect(isWarmContext(page.context())).toBe(true)
   const watched = await watchResources(page)
@@ -109,11 +151,13 @@ test.describe('cold disk', () => {
   test('the menu boots Console without a first-file list', async ({ page, baseURL }) => {
     await using site = await startFirstFilesSite(baseURL!, { names: false })
     const watched = await watchResources(page, site.downloads)
+    const wallpapers = watchWallpapers(page)
     await navigate(page, site.origin + menu)
     await expect(consoleButton(page)).toBeVisible()
     await watched.expectFirmwareOnly()
-    await consoleButton(page).click()
+    await bootFromKeyboard(page)
     await exerciseConsole(page, watched)
+    expect(wallpapers).toEqual([])
   })
 
   test('F2 changes Desktop POST to Console before any window files are requested', async ({
