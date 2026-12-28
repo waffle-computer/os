@@ -878,7 +878,7 @@ test('the last child returns to an occupied desktop without typing in the shell 
 function display(mount: HTMLElement, port: TerminalPort) {
   const field = mount.ownerDocument.createElement('textarea')
   mount.append(field)
-  const terminal = view(port.inputEnabled)
+  const terminal = { ...view(port.inputEnabled), inputField: () => field }
   let enabled = true
   const active = () => enabled && terminal.inputEnabled()
   const typing = bindTyping(field, () => active() && (port.acceptsEdit?.() ?? true))

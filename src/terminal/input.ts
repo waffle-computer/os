@@ -67,6 +67,8 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
   return {
     keys,
     inputEnabled: admitted,
+    /** A temporary input collector can borrow the guarded field without moving focus. */
+    inputField: () => terminal.textarea!,
     retireRoute() {
       route = Route.Retiring
       keys.reset()

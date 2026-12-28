@@ -32,6 +32,8 @@ class ConsoleStage implements Stage<ConsoleParts> {
   #view?: View
   #field?: EarlyField
   #first?: EarlyInput
+  /** A primary mirror can still be writing keyboard modes until the session drains it. */
+  #resetPending = false
   #bootId?: number
   #shell: ShellReadiness = ShellReadiness.Starting
 
@@ -103,12 +105,15 @@ class ConsoleStage implements Stage<ConsoleParts> {
         styles,
         signal,
         inputEnabled: () => this.context.enabled() && Boolean(this.#source()),
-        attached: () => Boolean(this.#source()),
+        attached: () => (!this.#resetPending || this.#mirrors.following) && Boolean(this.#source()),
         resize: (cols, rows) => this.context.session()?.resize(cols, rows),
         writeInput: (bytes) => this.#writeInput(bytes),
         canReply: () => {
           const session = this.context.session()
-          return Boolean(session?.attached && session.state.phase !== Phase.Following)
+          return (
+            !this.#resetPending &&
+            Boolean(session?.attached && session.state.phase !== Phase.Following)
+          )
         },
         writeReply: (bytes) => this.context.session()?.writeReply(bytes) ?? Promise.resolve(),
         controlChanged: () => this.context.controlChanged(),
@@ -165,7 +170,16 @@ class ConsoleStage implements Stage<ConsoleParts> {
   }
 
   clear(): void {
-    this.#view?.clear()
+    const view = this.#view
+    if (!view) return
+    const reset = () => {
+      view.clear()
+      this.#resetPending = false
+    }
+    if (!this.#field) return reset()
+    this.#field.handTo(view, reset)
+    this.#field = undefined
+    this.#renderKeys()
   }
 
   visibleLines(): readonly string[] {
@@ -175,7 +189,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
 
   keyTarget(): KeyTarget | undefined {
     if (this.#mirrors.following) return this.#mirrors.keyTarget()
-    if (this.#source()) return this.#view ?? this.#field
+    if (this.#source()) return this.#field ?? this.#view
   }
 
   restoreFocus(): void {
@@ -194,11 +208,16 @@ class ConsoleStage implements Stage<ConsoleParts> {
   awaitFirst(): void {
     if (this.#first) return
     this.#first = new EarlyInput()
-    if (this.#view) this.#view.setInputEnabled(this.context.enabled())
-    else
-      this.#field = new EarlyField(this.context.roots.terminal, this.#first, () =>
-        this.context.enabled(),
+    if (!this.#view || this.#resetPending) {
+      this.#field = new EarlyField(
+        this.context.roots.terminal,
+        this.#first,
+        () => this.context.enabled(),
+        undefined,
+        this.#view?.inputField(),
       )
+    }
+    this.#view?.setInputEnabled(this.context.enabled())
     this.#changed(ShellReadiness.Starting)
   }
 
@@ -231,6 +250,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
 
   follow(mirrors: MirrorSet | undefined): void {
     this.#discard()
+    if (mirrors?.console) this.#resetPending = true
     this.#mirrors.follow(this.#view!, mirrors)
   }
 

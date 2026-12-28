@@ -46,10 +46,19 @@ function createField(doc: Document, standInAttribute?: string): HTMLTextAreaElem
   return field
 }
 
+/** The view keeps its typing guard and owns blur. We own only the temporary listeners. */
+function borrowField() {
+  const capture = new AbortController()
+  return { signal: capture.signal, dispose: () => capture.abort(), retire: undefined }
+}
+
+function holdEdit(event: Event): void {
+  event.stopImmediatePropagation()
+}
+
 /**
- * Takes the keyboard in a terminal's place until its view opens: an unseen text field. It keeps
- * the keys, pastes and text as they come, in order, and the view encodes them as if they had been
- * typed there. The field holds no text for long: what lands in it is taken out at once.
+ * Takes keys, pastes and text in order until the view can encode them. During a parser reset
+ * it borrows the live textarea. Before the view opens it creates its own stand-in.
  */
 export class EarlyField {
   /** The touch-key row's keys, while there is no view. */
@@ -63,7 +72,8 @@ export class EarlyField {
   readonly #typed = new TypingQueue<TypedInput>()
   readonly #encoder = new TextEncoder()
   readonly #enabled: () => boolean
-  readonly #typing: ReturnType<typeof bindTyping>
+  readonly #typing: ReturnType<typeof bindTyping | typeof borrowField>
+  readonly #borrowed: boolean
   #removed = false
   #composing = false
 
@@ -72,21 +82,35 @@ export class EarlyField {
     input: EarlyInput,
     inputEnabled?: () => boolean,
     acceptsEdit?: () => boolean,
-    standInAttribute?: string,
+    fieldOrAttribute?: HTMLTextAreaElement | string,
   ) {
-    const field = createField(mount.ownerDocument, standInAttribute)
+    const borrowed = typeof fieldOrAttribute === 'object'
+    const field = borrowed ? fieldOrAttribute : createField(mount.ownerDocument, fieldOrAttribute)
+    this.#borrowed = borrowed
     this.#enabled = () => !this.#typing.signal.aborted && (inputEnabled?.() ?? true)
-    this.#typing = bindTyping(field, () => this.#enabled() && (acceptsEdit?.() ?? true))
-    const { signal } = this.#typing
-    field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event), { signal })
-    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event), { signal })
-    field.addEventListener(FieldEvent.Input, (event) => this.#inserted(event as InputEvent), {
-      signal,
-    })
-    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true), { signal })
-    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false), { signal })
-    field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event), { signal })
-    mount.append(field)
+    this.#typing = borrowed
+      ? borrowField()
+      : bindTyping(field, () => this.#enabled() && (acceptsEdit?.() ?? true))
+    const options = { signal: this.#typing.signal, capture: borrowed }
+    field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event), options)
+    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event), options)
+    field.addEventListener(
+      FieldEvent.Input,
+      (event) => this.#inserted(event as InputEvent),
+      options,
+    )
+    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true), options)
+    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false), options)
+    field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event), options)
+    if (borrowed) {
+      // A soft keyboard can retain text that the previous terminal already received.
+      if (field.value) field.value = ''
+      // After the live typing guard but before Ghostty's native handlers. Leave browser edits
+      // enabled so printable keys and compositions still produce input.
+      for (const event of Object.values(FieldEvent)) {
+        if (event !== FieldEvent.Blur) field.addEventListener(event, holdEdit, options)
+      }
+    } else mount.append(field)
     this.#field = field
     this.#input = input
   }
@@ -117,16 +141,17 @@ export class EarlyField {
     if (this.#typing.signal.aborted) return
     this.#composing = false
     this.#field.value = ''
-    this.#typing.retire()
+    this.#typing.retire?.()
   }
 
-  /** The view opened in the field's place: it takes the typing, and the keyboard if the field had it. */
-  handTo(view: FieldSuccessor): void {
+  /** Settle the last edit before a reset clears the textarea. Encode only after that reset. */
+  handTo(view: FieldSuccessor, beforeEncoding?: () => void): void {
     // Focus leaving the field commits a word still being composed there, which is typed first.
     if (this.#removed) return
     if (this.#enabled() && this.#field.ownerDocument.activeElement === this.#field) view.focus()
     if (this.#removed) return
     if (this.#enabled()) this.#compose(false)
+    beforeEncoding?.()
     for (const input of this.#typed.take()) view.type(input)
     this.remove()
   }
@@ -135,7 +160,7 @@ export class EarlyField {
     this.#removed = true
     if (this.#typing.signal.aborted) return
     this.#typing.dispose()
-    this.#field.remove()
+    if (!this.#borrowed) this.#field.remove()
   }
 
   #key(event: KeyboardEvent): void {

@@ -4,7 +4,7 @@ import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
-import { command, rendered } from './console'
+import { command, paste, rendered } from './console'
 import { openDesktop } from './desktop'
 import { openSystemMenu } from './desktop-controls'
 import { softType } from './early'
@@ -209,6 +209,31 @@ async function holdPromotion(other: Page, endAtPromotion = false) {
     endAtPromotion ? Phase.Booting : undefined,
   )
 }
+
+test('promotion cancels a command typed under the previous shell’s Kitty keyboard mode', async ({
+  page,
+}) => {
+  await open(page)
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  await command(other, "printf '\\033[>31u\\033[?1hkitty\\n'", 'kitty')
+  const gate = await holdPromotion(other)
+  try {
+    await page.close()
+    await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
+    await expect(other.locator('#console textarea')).toBeFocused()
+    await other.keyboard.type('echo stale')
+    await other.keyboard.press('Enter')
+    await other.keyboard.press('Control+c')
+    await other.keyboard.type('echo ')
+    await paste(other, 'fresh')
+    await other.keyboard.press('Enter')
+  } finally {
+    await gate.evaluate((g) => g.resume())
+  }
+  await expect.poll(() => screen(other)).toContain('~ $ echo fresh\nfresh\n~ $')
+  expect(await screen(other)).not.toContain('stale')
+})
 
 test('promotion ends a live composition before admitting early console typing', async ({
   page,
