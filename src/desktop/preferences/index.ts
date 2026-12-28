@@ -11,19 +11,24 @@ import {
   type LoadImage,
 } from './images'
 import {
+  browserStorage,
   controls,
-  remember,
+  CUSTOM,
+  edit,
   restore,
+  sameSelection,
+  type Selection,
   type Controls,
   type Preferences,
   type StoragePort,
 } from './state'
+import { publishChoice, type StoredImage } from './publication'
 
 export { themes, type Theme, type Wallpaper } from '../themes'
 export { ranges, type Preferences } from './state'
 
 interface Options {
-  readonly storage?: StoragePort
+  readonly storage?: StoragePort | null
   readonly images?: ImageStore
   readonly load?: LoadImage
 }
@@ -37,7 +42,7 @@ interface PendingWallpaper {
 }
 
 export class Settings {
-  readonly #storage?: StoragePort
+  readonly #storage: StoragePort | null
   readonly #images: ImageStore
   readonly #load?: LoadImage
   readonly #lifetime = new AbortController()
@@ -48,22 +53,26 @@ export class Settings {
   #restoring?: PendingWallpaper
   #choice?: PendingWallpaper
   #current: Preferences
+  #observedLayout: LayoutModeValue
   #restoreSelected: boolean
   #pendingCustom?: Wallpaper
-  #writing = Promise.resolve()
+  readonly #initial: Selection
+  #source?: StoredImage
   readonly #release = Promise.withResolvers<void>()
   /** The initial background is applied, all usable images failed, or this attachment ended. */
   readonly ready: Promise<void>
 
-  constructor({ storage, images = localImage, load }: Options = {}) {
+  constructor({ storage = browserStorage(), images = localImage, load }: Options = {}) {
     this.#storage = storage
     this.#images = images
     const decoder = load ?? (typeof Image === 'undefined' ? undefined : decode)
     if (decoder)
       this.#load = (url, signal) => imageAttempt(signal, (active) => decoder(url, active))
-    const { current, selectedCustom } = restore(storage)
+    const { current, selection } = restore(storage)
     this.#current = current
-    this.#restoreSelected = selectedCustom
+    this.#observedLayout = current.layout
+    this.#initial = selection
+    this.#restoreSelected = selection.wall === CUSTOM
     this.ready = Promise.race([this.#start(), this.#release.promise])
   }
 
@@ -89,13 +98,25 @@ export class Settings {
   }
 
   update(values: Partial<Controls>): void {
-    this.#commit(controls(values, this.#current))
+    const changes = { ...values }
+    void edit(
+      this.#storage,
+      this.#lifetime.signal,
+      (latest) => controls(changes, latest),
+      () => this.#commit(controls(changes, this.#current)),
+    )
   }
 
   /** Only a published WM frame confirms a new layout, including keyboard changes. */
   observeLayout(layout: LayoutModeValue): void {
-    if (layout !== this.#current.layout && Object.values(LayoutMode).includes(layout))
-      this.#commit({ layout })
+    if (layout === this.#observedLayout || !Object.values(LayoutMode).includes(layout)) return
+    this.#observedLayout = layout
+    void edit(
+      this.#storage,
+      this.#lifetime.signal,
+      () => ({ layout }),
+      () => this.#commit({ layout }),
+    )
   }
 
   async chooseTheme(theme: Theme): Promise<void> {
@@ -130,17 +151,8 @@ export class Settings {
     this.#listeners.clear()
     const custom = this.#current.custom ?? this.#pendingCustom
     this.#pendingCustom = undefined
+    this.#source = undefined
     if (custom) URL.revokeObjectURL(custom.url)
-  }
-
-  #saveImage(file: File, signal: AbortSignal) {
-    // A slow write must finish before a newer image can replace it.
-    const write = this.#writing.then(() => {
-      signal.throwIfAborted()
-      return this.#images.write(file)
-    })
-    this.#writing = write.catch(() => {})
-    return write
   }
 
   async #select(theme: Theme, wall: Wallpaper, file?: File) {
@@ -148,7 +160,6 @@ export class Settings {
     if (wall === this.#choice?.wall) return this.#choice.done
     this.#choice?.controller.abort()
     this.#choice = undefined
-    if (wall === this.#displayed) return this.#show(wall)
     const choice = this.#request(theme, wall, file)
     this.#choice = choice
     try {
@@ -170,10 +181,20 @@ export class Settings {
   }
 
   async #choose(signal: AbortSignal, theme: Theme, wall: Wallpaper, file?: File) {
+    const { selection } = restore(this.#storage)
     try {
       if (file && !this.#load) throw new Error('An image decoder is required')
-      await this.#load?.(wall.url, signal)
-      if (file && !signal.aborted) await this.#saveImage(file, signal)
+      if (wall !== this.#displayed) await this.#load?.(wall.url, signal)
+      if (signal.aborted) return
+      // Another tab may have retired this gallery entry. Re-publish its bytes under a fresh ID.
+      const stale = wall === this.#current.custom && this.#source?.id !== selection.image
+      const blob = file ?? (stale ? this.#source?.blob : undefined)
+      const source = await publishChoice(this.#storage, this.#images, signal, selection, {
+        theme,
+        wall,
+        blob,
+      })
+      if (source && !signal.aborted) this.#source = source
     } catch (error) {
       if (!signal.aborted) throw error
     }
@@ -201,19 +222,25 @@ export class Settings {
   async #restoreImage() {
     let wall: Wallpaper
     try {
+      const id = this.#initial.image
+      if (!id) return
       const blob = this.#restoreSelected
-        ? await imageAttempt(this.#lifetime.signal, () => this.#images.read())
-        : await this.#images.read()
+        ? await imageAttempt(this.#lifetime.signal, () => this.#images.read(id))
+        : await this.#images.read(id)
       if (!blob || !this.#load || this.#lifetime.signal.aborted || this.#current.custom) return
       wall = customImage(blob)
+      this.#source = { id, blob }
       if (this.#restoreSelected) {
         this.#pendingCustom = wall
         await this.#load(wall.url, this.#startup.signal)
         if (!this.#pendingCustom) return
       }
     } catch (error) {
-      if (this.#pendingCustom) URL.revokeObjectURL(this.#pendingCustom.url)
-      this.#pendingCustom = undefined
+      if (this.#pendingCustom) {
+        URL.revokeObjectURL(this.#pendingCustom.url)
+        this.#source = undefined
+        this.#pendingCustom = undefined
+      }
       return error
     }
     this.#pendingCustom = undefined
@@ -247,11 +274,14 @@ export class Settings {
     }
     if (signal.aborted) return
     // A timeout leaves the preference intact unless the picker explicitly chose the fallback.
-    this.#show(wall, temporary && this.#choice?.wall !== wall)
-  }
-
-  #show(wall: Wallpaper, temporary = false) {
-    if (!temporary && (this.#restoreSelected || wall !== this.#current.wall)) {
+    const explicit = this.#choice?.wall === wall
+    if (explicit || (!temporary && (this.#restoreSelected || wall !== this.#current.wall))) {
+      const theme = this.#current.theme.key
+      await edit(this.#storage, signal, (latest) => {
+        if (!explicit && (this.#choice || !sameSelection(latest, this.#initial))) return
+        return { theme, wall: wall.key }
+      })
+      if (signal.aborted) return
       this.#restoreSelected = false
       return this.#commit({ wall })
     }
@@ -268,7 +298,6 @@ export class Settings {
     if (this.#lifetime.signal.aborted) return
     this.#current = Object.freeze({ ...this.#current, ...changes })
     if (changes.wall) this.#displayed = changes.wall
-    remember(this.#storage, this.#current, this.#restoreSelected)
     this.#apply()
     for (const listener of this.#listeners) listener(this.#current)
   }

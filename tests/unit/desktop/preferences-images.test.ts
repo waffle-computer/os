@@ -6,11 +6,14 @@ const [tokyo, forest] = themes
 
 function fixture() {
   let saved: string | null = null
-  let image: Blob | undefined
+  const entries = new Map<string, Blob>()
   const images = {
-    read: () => Promise.resolve(image),
-    async write(blob: Blob) {
-      image = blob
+    read: (id: string) => Promise.resolve(entries.get(id)),
+    async write(blob: Blob, id: string) {
+      entries.set(id, blob)
+    },
+    async remove(id: string) {
+      entries.delete(id)
     },
   }
   const storage = {
@@ -20,7 +23,8 @@ function fixture() {
     },
   }
   const load = () => Promise.resolve()
-  return { storage, images, load }
+  const current = () => (saved === null ? undefined : entries.get(JSON.parse(saved).image))
+  return { storage, images, load, current, entries }
 }
 
 function photo() {
@@ -93,7 +97,7 @@ test('a file must be a supported, decodable image before it can become a wallpap
   expect(attempted).toStartWith('blob:')
   expect(resolveObjectURL(attempted)).toBeUndefined()
   expect(settings.snapshot().wall).toBe(tokyo.wallpapers[0])
-  expect(await options.images.read()).toBeUndefined()
+  expect(options.current()).toBeUndefined()
   settings.dispose()
 })
 
@@ -114,7 +118,7 @@ test('superseded image decoding neither writes the file nor leaks its object URL
   await Promise.all([uploading, choice])
   expect(resolveObjectURL(url)).toBeUndefined()
   expect(settings.snapshot().custom).toBeUndefined()
-  expect(await options.images.read()).toBeUndefined()
+  expect(options.current()).toBeUndefined()
   settings.dispose()
 })
 
@@ -139,12 +143,12 @@ test('a newer upload stays selected after a slow write finishes', async () => {
   const first = photo()
   const second = photo()
   const write = options.images.write
-  options.images.write = async (blob) => {
+  options.images.write = async (blob, id) => {
     if (blob === first) {
       started.resolve()
       await gate.promise
     }
-    await write(blob)
+    await write(blob, id)
   }
   const settings = new Settings(options)
   const pending = settings.addWallpaper(first)
@@ -152,7 +156,7 @@ test('a newer upload stays selected after a slow write finishes', async () => {
   const newer = settings.addWallpaper(second)
   gate.resolve()
   await Promise.all([pending, newer])
-  expect(await options.images.read()).toBe(second)
+  expect(options.current()).toBe(second)
   expect(settings.snapshot().wall).toBe(settings.snapshot().custom!)
   settings.dispose()
 })
@@ -167,12 +171,12 @@ test('reselecting the current image while a replacement writes keeps the origina
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   const write = options.images.write
-  options.images.write = async (blob) => {
+  options.images.write = async (blob, id) => {
     if (blob === next) {
       started.resolve()
       await finish.promise
     }
-    await write(blob)
+    await write(blob, id)
   }
   try {
     await settings.addWallpaper(first)
@@ -216,4 +220,147 @@ test('updating the font in another tab preserves a newer theme', async () => {
   } finally {
     restored.dispose()
   }
+})
+
+function holdWrite(options: ReturnType<typeof fixture>, held: Blob) {
+  const started = Promise.withResolvers<string>()
+  const release = Promise.withResolvers<void>()
+  const removed = Promise.withResolvers<void>()
+  const { write, remove } = options.images
+  options.images.write = async (blob, id) => {
+    if (blob === held) {
+      started.resolve(id)
+      await release.promise
+    }
+    await write(blob, id)
+  }
+  options.images.remove = async (id) => {
+    const candidate = options.entries.get(id)
+    await remove(id)
+    if (candidate === held) removed.resolve()
+  }
+  return { started: started.promise, release: release.resolve, removed: removed.promise }
+}
+
+test.each([true, false])(
+  'a late write cannot replace a newer tab or delete its image (disposed=%p)',
+  async (dispose) => {
+    const options = fixture()
+    const first = new Settings(options)
+    await first.addWallpaper(photo())
+    const pending = photo()
+    const hold = holdWrite(options, pending)
+    const upload = first.addWallpaper(pending)
+    const id = await hold.started
+    if (dispose) {
+      first.dispose()
+      await upload
+    }
+    const replacement = new Settings(options)
+    await replacement.ready
+    const winner = new File([Bun.file(new URL(forest!.wallpapers[0].thumbnail))], 'winner.webp', {
+      type: 'image/webp',
+    })
+    await replacement.addWallpaper(winner)
+    const saved = options.storage.getItem()
+    expect(options.current()).toBe(winner)
+    hold.release()
+    if (!dispose) await expect(upload).rejects.toThrow('Could not save')
+    await hold.removed
+    expect(options.storage.getItem()).toBe(saved)
+    expect(options.entries.has(id)).toBe(false)
+    expect(Array.from(options.entries.values())).toEqual([winner])
+    first.dispose()
+    replacement.dispose()
+    const reopened = new Settings(options)
+    await reopened.ready
+    expect(await resolveObjectURL(reopened.snapshot().wall.url)?.bytes()).toEqual(
+      await winner.bytes(),
+    )
+    reopened.dispose()
+  },
+)
+
+test('a tab reselecting an old photo publishes fresh bytes without reviving a retired ID', async () => {
+  const options = fixture()
+  const a = new Settings(options)
+  const first = photo()
+  await a.addWallpaper(first)
+  const original = a.snapshot().wall
+  const [retired] = options.entries.keys()
+  const b = new Settings(options)
+  await b.ready
+  await b.addWallpaper(photo())
+  expect(options.entries.has(retired!)).toBe(false)
+  await a.chooseWallpaper(original)
+  expect(options.current()).toBe(first)
+  expect(options.entries.has(retired!)).toBe(false)
+  expect(options.entries.size).toBe(1)
+  a.dispose()
+  b.dispose()
+})
+
+test('a denied pointer write discards only the staged image and leaves the live selection intact', async () => {
+  const options = fixture()
+  const settings = new Settings(options)
+  const first = photo()
+  await settings.addWallpaper(first)
+  const previous = settings.snapshot()
+  const saved = options.storage.getItem()
+  options.storage.setItem = () => {
+    throw new Error('Quota')
+  }
+  await expect(settings.addWallpaper(photo())).rejects.toThrow('Could not save')
+  expect(settings.snapshot()).toBe(previous)
+  expect(options.storage.getItem()).toBe(saved)
+  expect(options.current()).toBe(first)
+  expect(options.entries.size).toBe(1)
+  settings.dispose()
+})
+
+test('cleanup denial cannot roll back a published version or block the next upload', async () => {
+  const options = fixture()
+  options.images.remove = () => Promise.reject(new Error('Denied'))
+  const settings = new Settings(options)
+  await settings.addWallpaper(photo())
+  const winner = new File([Bun.file(new URL(forest!.wallpapers[0].thumbnail))], 'winner.webp', {
+    type: 'image/webp',
+  })
+  await settings.addWallpaper(winner)
+  expect(options.current()).toBe(winner)
+  settings.dispose()
+  const reopened = new Settings(options)
+  await reopened.ready
+  expect(await resolveObjectURL(reopened.snapshot().wall.url)?.bytes()).toEqual(
+    await winner.bytes(),
+  )
+  reopened.dispose()
+})
+
+test('a late custom restore or fallback cannot republish the previous tab’s appearance', async () => {
+  const options = fixture()
+  const first = new Settings(options)
+  await first.addWallpaper(photo())
+  const pending = Promise.withResolvers<Blob | undefined>()
+  const second = new Settings({
+    ...options,
+    images: { ...options.images, read: () => pending.promise },
+  })
+  await first.chooseTheme(forest!)
+  await first.chooseWallpaper(forest!.wallpapers[1]!)
+  const saved = options.storage.getItem()
+  pending.resolve(undefined)
+  await second.ready
+  expect(options.storage.getItem()).toBe(saved)
+  second.update({ font: 22 })
+  const reloaded = new Settings(options)
+  await reloaded.ready
+  expect(reloaded.snapshot()).toMatchObject({
+    theme: forest,
+    wall: forest!.wallpapers[1],
+    font: 22,
+  })
+  first.dispose()
+  second.dispose()
+  reloaded.dispose()
 })

@@ -2,22 +2,27 @@ import type { Wallpaper } from '../themes'
 import { CUSTOM } from './state'
 
 export interface ImageStore {
-  read(): Promise<Blob | undefined>
-  write(image: Blob): Promise<void>
+  read(id: string): Promise<Blob | undefined>
+  write(image: Blob, id: string): Promise<void>
+  remove(id: string): Promise<void>
 }
 
 // Keep the blob out of synchronous localStorage. Never persist a blob URL.
 const CACHE = 'waffle.desktop.wallpaper'
-const IMAGE = '/waffle/desktop/wallpaper'
+const IMAGE = '/waffle/desktop/wallpaper/'
 
 export const localImage: ImageStore = {
-  async read() {
-    const entry = await caches.match(IMAGE, { cacheName: CACHE })
+  async read(id) {
+    const entry = await caches.match(IMAGE + id, { cacheName: CACHE })
     return entry?.blob()
   },
-  async write(image) {
+  async write(image, id) {
     const store = await caches.open(CACHE)
-    await store.put(IMAGE, new Response(image))
+    await store.put(IMAGE + id, new Response(image))
+  },
+  async remove(id) {
+    const store = await caches.open(CACHE)
+    await store.delete(IMAGE + id)
   },
 }
 

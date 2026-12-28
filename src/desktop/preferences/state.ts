@@ -42,20 +42,27 @@ export function controls(input: Partial<Controls>, fallback: Controls): Controls
   }
 }
 
-function read(storage?: StoragePort) {
+export function browserStorage() {
   try {
-    const json = (storage ?? localStorage).getItem(KEY)
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function parse(json: string | null) {
+  try {
     const data: unknown = json && JSON.parse(json)
     if (data && typeof data === 'object' && !Array.isArray(data))
       return data as Record<string, unknown>
   } catch {
-    // Sandboxed pages and browsers with storage disabled use session defaults.
+    // A malformed record starts with the desktop defaults.
   }
   return {}
 }
 
-export function restore(storage?: StoragePort) {
-  const saved = read(storage)
+function validated(json: string | null) {
+  const saved = parse(json)
   const theme = themes.find((item) => item.key === saved.theme) ?? themes[0]
   const wall = theme.wallpapers.find((item) => item.key === saved.wall) ?? theme.wallpapers[0]
   const layout =
@@ -67,32 +74,58 @@ export function restore(storage?: StoragePort) {
     clock24: true,
     motion: !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   })
-  return {
-    current: Object.freeze({ ...values, layout, theme, wall }),
-    selectedCustom: saved.wall === CUSTOM,
+  const image =
+    typeof saved.image === 'string' && IMAGE_ID.test(saved.image) ? saved.image : undefined
+  const selection = { theme: theme.key, wall: saved.wall === CUSTOM ? CUSTOM : wall.key, image }
+  return { current: Object.freeze({ ...values, layout, theme, wall }), selection }
+}
+
+const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+export function restore(storage: StoragePort | null) {
+  try {
+    return validated(storage?.getItem(KEY) ?? null)
+  } catch {
+    return validated(null)
   }
 }
 
-export function remember(
-  storage: StoragePort | undefined,
-  prefs: Preferences,
-  selectedCustom: boolean,
-) {
-  const { theme, wall, layout } = prefs
-  const json = JSON.stringify({
-    opacity: prefs.opacity,
-    blur: prefs.blur,
-    clock24: prefs.clock24,
-    font: prefs.font,
-    motion: prefs.motion,
-    layout,
-    theme: theme.key,
-    wall: selectedCustom ? CUSTOM : wall.key,
-  })
+export type Selection = ReturnType<typeof restore>['selection']
+
+export function sameSelection(a: Selection, b: Selection) {
+  return a.theme === b.theme && a.wall === b.wall && a.image === b.image
+}
+
+interface Saved extends Controls, Selection {
+  readonly layout: LayoutModeValue
+}
+
+// Keep the shared lock only for the synchronous read, merge and write. The live view
+// belongs to its own tab. It picks up another tab's appearance on the next attachment.
+export async function edit(
+  storage: StoragePort | null,
+  signal: AbortSignal,
+  change: (latest: Saved) => Partial<Saved> | undefined,
+  settled?: () => void,
+): Promise<Selection | undefined> {
+  function publish() {
+    if (!storage || signal.aborted) return
+    const { current, selection } = validated(storage.getItem(KEY))
+    const latest = { ...current, ...selection }
+    const patch = change(latest)
+    if (!patch) return
+    storage.setItem(KEY, JSON.stringify({ ...latest, ...patch }))
+    return selection
+  }
   try {
-    const target = storage ?? localStorage
-    target.setItem(KEY, json)
+    if (!storage || signal.aborted) return
+    const locks = globalThis.navigator?.locks
+    if (locks) return await locks.request(KEY, { signal }, publish)
+    return publish()
   } catch {
-    // Settings still apply to the current desktop if the browser denies writes.
+    // Sandboxed pages and browsers with storage disabled retain local controls.
+    return
+  } finally {
+    if (!signal.aborted) settled?.()
   }
 }

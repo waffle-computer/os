@@ -24,7 +24,8 @@ function start(
   load?: LoadImage,
   read: () => Promise<Blob | undefined> = async () => undefined,
 ) {
-  let saved = JSON.stringify({ theme: tokyo.key, wall, layout: LayoutMode.Scrolling })
+  const image = crypto.randomUUID()
+  let saved = JSON.stringify({ theme: tokyo.key, wall, layout: LayoutMode.Scrolling, image })
   const requests: string[] = []
   const storage = {
     getItem: () => saved,
@@ -34,7 +35,7 @@ function start(
   }
   const settings = new Settings({
     storage,
-    images: { read, async write() {} },
+    images: { read, async write() {}, async remove() {} },
     async load(url, signal) {
       requests.push(url)
       await load?.(url, signal)
@@ -498,7 +499,7 @@ test.each([CUSTOM, selected!.key])(
     const requests: string[] = []
     const next = new Settings({
       storage: app.storage,
-      images: { read: async () => photo(), async write() {} },
+      images: { read: async () => photo(), async write() {}, async remove() {} },
       async load(url) {
         requests.push(url)
       },
