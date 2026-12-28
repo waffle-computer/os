@@ -24,6 +24,7 @@ const DELETIONS: Readonly<Record<string, string>> = {
   deleteContentBackward: 'Backspace',
   deleteContentForward: 'Delete',
 }
+const DELETE_KEYS = new Set(Object.values(DELETIONS))
 /** More bytes than any key sends. */
 const KEY_SIZE = 16
 
@@ -65,10 +66,12 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
   const options = { signal: listeners.signal, capture: true }
   let view: FieldSuccessor | undefined
   let active = false
+  let deleting: string | undefined
   let ended: { text: string; timer: ReturnType<typeof setTimeout> } | undefined
 
   function settle() {
     active = false
+    deleting = undefined
     clearTimeout(ended?.timer)
     ended = undefined
     if (view) listeners.abort()
@@ -79,15 +82,18 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
     if (!view) active = true
   }
 
-  function end(event: CompositionEvent) {
-    if (!active) return
-    holdEdit(event)
+  function finish(text: string) {
     active = false
-    // The textarea can still contain the draft. An empty result means cancellation.
-    const text = event.data
     field.value = ''
     ended = { text, timer: setTimeout(settle) }
     if (text) (view ?? early).type({ type: InputKind.Composition, text })
+  }
+
+  function end(event: CompositionEvent) {
+    if (!active) return
+    holdEdit(event)
+    // The textarea can still contain the draft. An empty result means cancellation.
+    finish(event.data)
   }
 
   function input(event: InputEvent) {
@@ -111,7 +117,15 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
   }
 
   function key(event: KeyboardEvent) {
+    if (active && event.isComposing && DELETE_KEYS.has(event.code)) deleting = event.code
     if (!isComposing(event)) newEdit()
+  }
+
+  function release(event: KeyboardEvent) {
+    if (event.code !== deleting) return
+    deleting = undefined
+    // Chromium can end the edit on keyup alone. A partial deletion stays composing.
+    if (active && !event.isComposing) finish(field.value)
   }
 
   function beforeInput(event: InputEvent) {
@@ -124,6 +138,7 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
   field.addEventListener(FieldEvent.BeforeInput, beforeInput, options)
   field.addEventListener(FieldEvent.Input, (event) => input(event as InputEvent), options)
   field.addEventListener(FieldEvent.KeyDown, key, options)
+  field.addEventListener(FieldEvent.KeyUp, release, options)
   field.addEventListener(FieldEvent.Paste, newEdit, options)
 
   return {

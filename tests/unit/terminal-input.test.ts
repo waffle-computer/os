@@ -639,6 +639,58 @@ async function borrowedIme(armCtrl = false) {
 
 const accepted = ['input ready', 'input \r']
 
+type BorrowedIme = Awaited<ReturnType<typeof borrowedIme>>
+
+/** Chromium can end the edit on the key release without sending compositionend. */
+function deletePreedit(ime: BorrowedIme, key: string, remaining: string, isComposing: boolean) {
+  const { textarea } = ime
+  textarea.dispatchEvent(
+    new FakeEvent('keydown', { key: 'Process', code: key, keyCode: 229, isComposing: true }),
+  )
+  const inputType = key === 'Delete' ? 'deleteContentForward' : 'deleteContentBackward'
+  textarea.dispatchEvent(Object.assign(new FakeEvent('beforeinput'), { inputType }))
+  ime.edit(remaining)
+  textarea.dispatchEvent(new FakeEvent('keyup', { key, code: key, isComposing }))
+}
+
+function typeLine(ime: BorrowedIme) {
+  const { textarea } = ime
+  const x = { key: 'x', code: 'KeyX' }
+  if (textarea.dispatchEvent(new FakeEvent('keydown', x))) ime.edit('x', TextInput, false)
+  textarea.dispatchEvent(new FakeEvent('keyup', x))
+  const enter = { key: 'Enter', code: 'Enter' }
+  textarea.dispatchEvent(new FakeEvent('keydown', enter))
+  textarea.dispatchEvent(new FakeEvent('keyup', enter))
+}
+
+test.each(['Delete', 'Backspace'])(
+  '%s ends borrowed preedit without swallowing x or Enter',
+  async (key) => {
+    using ime = await borrowedIme()
+    deletePreedit(ime, key, '', false)
+    typeLine(ime)
+    ime.reset()
+    expect(ime.calls).toEqual(accepted.concat('input x', 'input \r'))
+  },
+)
+
+test('a partial Delete that is still composing leaves the draft with the IME', async () => {
+  using ime = await borrowedIme()
+  deletePreedit(ime, 'Delete', 'i', true)
+  ime.end('你')
+  ime.reset()
+  expect(ime.calls).toEqual(accepted.concat('input 你'))
+})
+
+test('a Backspace release that ends the edit keeps its remaining space once', async () => {
+  using ime = await borrowedIme()
+  ime.edit('x ')
+  deletePreedit(ime, 'Backspace', ' ', false)
+  typeLine(ime)
+  ime.reset()
+  expect(ime.calls).toEqual(accepted.concat('input  ', 'input x', 'input \r'))
+})
+
 for (const when of Object.values(Reset)) {
   test.each(commitOrders)(`borrowed IME ${when}: $outcome`, async ({ update, result, tail }) => {
     using ime = await borrowedIme(true)
