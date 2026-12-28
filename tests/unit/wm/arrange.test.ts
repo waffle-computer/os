@@ -9,7 +9,6 @@ import {
   Refusal,
   Region,
   ResizeEdge,
-  ShellMode,
   SplitAxis,
   WindowStateKey,
   WmCommandKind,
@@ -475,11 +474,11 @@ describe('When nothing can be arranged', () => {
     expect(run(h, step('a', Left)).kind).toBe(ArrangeResultKind.Moved)
   })
 
-  test('Console mode has no arrangement', () => {
+  test('arrangement commands cannot move or restore a minimized window', () => {
     const h = open(LayoutMode.Scrolling, 'a', 'b')
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
+    h.engine.run([{ kind: WmCommandKind.ToggleState, id: 'a', state: WindowStateKey.Minimized }])
     for (const command of every('a', 'b')) {
-      expect(run(h, command)).toEqual(refused(Refusal.WrongLayout))
+      expect(run(h, command)).toEqual(refused(Refusal.Closed))
     }
   })
 

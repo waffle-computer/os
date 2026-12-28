@@ -6,7 +6,6 @@ import {
   MAIN_OUTPUT,
   Refusal,
   ResizeEdge,
-  ShellMode,
   SplitAxis,
   WindowStateKey,
   WmCommandKind as Command,
@@ -197,11 +196,8 @@ test('effective title, client size and visibility agree on tiny tiles and across
   check(0)
   run(full, { kind: Command.SetViewport, output, viewport: MOBILE_VIEWPORT })
   check(0)
-  run(
-    { kind: Command.SetViewport, output, viewport: DEFAULT_VIEWPORT },
-    { kind: Command.SetShell, shell: ShellMode.Console },
-  )
+  run(full, { kind: Command.SetViewport, output, viewport: DEFAULT_VIEWPORT })
   check(0)
-  run({ kind: Command.SetShell, shell: ShellMode.Desktop })
+  run(full)
   check(TITLE)
 })

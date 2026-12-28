@@ -4,7 +4,6 @@ import {
   DEFAULT_VIEWPORT,
   LayerKind,
   MAIN_OUTPUT,
-  ShellMode,
   parseSnapshot,
   WindowKind,
   WmCommandKind as Cmd,
@@ -108,23 +107,17 @@ test('only a focus command for the current client requests DOM focus', () => {
   ])
 })
 
-test('only an unobstructed step to the console requests keyboard focus', () => {
+test('only a step that leaves its target focused requests keyboard focus', () => {
   const log: string[] = []
   const wm = engine(log)
   const add = { kind: Cmd.AddWindow, windowKind: WindowKind.Wayland, id: 'gui' }
   const step = { kind: Cmd.FocusAdjacent, delta: 1 } as const
-  wm.run([{ kind: Cmd.SetShell, shell: ShellMode.Console }, add])
+  const other = { ...add, id: 'other' }
+  wm.run([other, add])
   wm.run([step])
   wm.run([step])
-  wm.run([{ kind: Cmd.RemoveWindow, id: add.id }])
-  wm.run([add])
-  wm.run([
-    step,
-    { ...add, id: 'other' },
-    { kind: Cmd.RemoveWindow, id: 'other' },
-    { kind: Cmd.RemoveWindow, id: add.id },
-  ])
-  wm.run([add])
+  wm.run([step, { kind: Cmd.RemoveWindow, id: other.id }, { kind: Cmd.RemoveWindow, id: add.id }])
+  wm.run([other, add])
   const layer = {
     id: 'blocking',
     kind: LayerKind.Confirm,
@@ -138,10 +131,8 @@ test('only an unobstructed step to the console requests keyboard focus', () => {
   expect(wm.layers).toContain(layer)
   expect(log.filter((entry) => entry.startsWith('focus '))).toEqual([
     'focus gui false',
-    'focus null true',
+    'focus other true',
     'focus gui true',
-    'focus null false',
-    'focus gui false',
     'focus null false',
     'focus gui false',
     'focus null false',

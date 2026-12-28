@@ -7,7 +7,7 @@ import {
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
-  ShellMode,
+  WindowStateFlag,
   WmCommandKind,
   type WmCommand,
 } from '../../../src/wm'
@@ -23,7 +23,7 @@ import {
 const SIZE = { width: 400, height: 300 }
 const OPEN_OVERVIEW: WmCommand = { kind: WmCommandKind.OpenLayer, layer: OVERVIEW_LAYER }
 function phone(...windows: WmCommand[]): EngineHarness {
-  const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
+  const h = createEngine({ viewport: MOBILE_VIEWPORT })
   h.engine.run(windows)
   clearLog(h.log)
   return h
@@ -58,12 +58,10 @@ describe('Single-app presentation', () => {
     expect(view(h, 'wl-1').borderless).toBe(true)
   })
 
-  test('a narrow window with a fine pointer, Console mode, or a wide phone keep their presentation', () => {
+  test('a narrow window with a fine pointer and a wide phone both show desktop windows', () => {
     const narrow = createEngine({ viewport: { ...MOBILE_VIEWPORT, coarsePointer: false } })
     expect(output(narrow).presentation).toBe(Presentation.Windows)
     expect(output(narrow).formFactor).toBe(FormFactor.Desktop)
-    const kiosk = createEngine({ shell: ShellMode.Console, viewport: MOBILE_VIEWPORT })
-    expect(output(kiosk).presentation).not.toBe(Presentation.Single)
     const wide = createEngine({ viewport: { ...DEFAULT_VIEWPORT, coarsePointer: true } })
     expect(output(wide).presentation).toBe(Presentation.Windows)
     expect(output(wide).appRect).toBeNull()
@@ -71,7 +69,7 @@ describe('Single-app presentation', () => {
 
   test('a pointer that turns coarse on an unchanged size makes the output a phone', () => {
     const fine = { ...MOBILE_VIEWPORT, coarsePointer: false }
-    const h = createEngine({ shell: ShellMode.Desktop, viewport: fine })
+    const h = createEngine({ viewport: fine })
     h.engine.run([addTerminal('t1'), addTerminal('t2')])
     expect(output(h).presentation).toBe(Presentation.Windows)
     h.engine.run([
@@ -86,13 +84,31 @@ describe('Single-app presentation', () => {
   })
 
   test('hidden windows are configured at the app size and told they are maximized', () => {
-    const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
+    const h = createEngine({ viewport: MOBILE_VIEWPORT })
     h.engine.run([addWayland('wl-1', SIZE), addWayland('wl-2', SIZE)])
     const app = output(h).appRect!
     const sizes = new Map(h.log.configures.map((call) => [call.id, call]))
     for (const id of ['wl-1', 'wl-2']) {
       expect(sizes.get(id)).toMatchObject({ width: app.width, height: app.height })
+      expect(sizes.get(id)!.states).toContain(WindowStateFlag.Maximized)
     }
+    expect(sizes.get('wl-1')!.states).not.toContain(WindowStateFlag.Activated)
+    expect(sizes.get('wl-2')!.states).toContain(WindowStateFlag.Activated)
+  })
+
+  test('a client mapped behind the front app waits for focus and closes back to it', () => {
+    const h = phone(addWayland('front', SIZE))
+    h.engine.run([addWayland('back', SIZE, { focus: false })])
+    expect(visibleIds(h)).toEqual(['front'])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'back' }])
+    expect(visibleIds(h)).toEqual(['back'])
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'back' }])
+    expect(visibleIds(h)).toEqual(['front'])
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'front' }])
+    expect(visibleIds(h)).toEqual([])
+    h.engine.run([addWayland('new', SIZE)])
+    expect(visibleIds(h)).toEqual(['new'])
+    expect(h.log.focusChanged).toEqual(['back', 'front', null, 'new'])
   })
 })
 
@@ -147,9 +163,14 @@ describe('Overview', () => {
     expect(wide.engine.layers).toEqual([])
     expect(visibleIds(wide)).toEqual(['t1'])
 
-    const kiosk = phone(addTerminal('t1'))
-    kiosk.engine.run([OPEN_OVERVIEW, { kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    expect(kiosk.engine.layers).toEqual([])
+    const fine = phone(addTerminal('t1'))
+    const viewport = { ...MOBILE_VIEWPORT, coarsePointer: false }
+    fine.engine.run([
+      OPEN_OVERVIEW,
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport },
+    ])
+    expect(fine.engine.layers).toEqual([])
+    expect(fine.engine.focusedId).toBe('t1')
   })
 })
 
@@ -170,9 +191,9 @@ describe('Touch keys', () => {
     expect(h.engine.frame.get().keysVisible).toBe(true)
   })
 
-  test('show for the console in Console mode until an app is presented', () => {
-    const h = createEngine({ shell: ShellMode.Console, viewport: MOBILE_VIEWPORT })
-    expect(h.engine.frame.get().keysVisible).toBe(true)
+  test('stay hidden on an empty phone and while its only app is a Wayland client', () => {
+    const h = phone()
+    expect(h.engine.frame.get().keysVisible).toBe(false)
     h.engine.run([addWayland('wl-1', SIZE)])
     expect(h.engine.frame.get().keysVisible).toBe(false)
   })

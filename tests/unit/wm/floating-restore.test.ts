@@ -5,7 +5,6 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   ResizeEdge,
-  ShellMode,
   WindowStateKey,
   WmCommandKind,
   type AddWindowCommand,
@@ -111,11 +110,6 @@ describe('A window that comes back to Floating', () => {
       name: 'full screen',
       away: toggle(WindowStateKey.Fullscreen),
       back: toggle(WindowStateKey.Fullscreen),
-    },
-    {
-      name: 'Console mode',
-      away: { kind: WmCommandKind.SetShell, shell: ShellMode.Console },
-      back: { kind: WmCommandKind.SetShell, shell: ShellMode.Desktop },
     },
     {
       name: 'a phone viewport',

@@ -19,7 +19,6 @@ import {
   type LayerEntry,
   type PlaceCommand,
   type LayoutModeValue,
-  type ShellModeValue,
   type ViewportMetrics,
   type WindowStateFlagValue,
   type WmCommand,
@@ -112,7 +111,6 @@ export interface EngineHarness {
 export interface EngineHarnessInit {
   readonly viewport?: ViewportMetrics
   readonly layout?: LayoutModeValue
-  readonly shell?: ShellModeValue
 }
 
 export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
@@ -158,7 +156,7 @@ export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
         note('arranged')
       },
     },
-    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout, shell: init.shell },
+    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout },
   )
   Object.assign(harness, { engine })
   return harness

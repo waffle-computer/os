@@ -8,7 +8,6 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   Region,
-  ShellMode,
   SplitAxis,
   WindowStateKey,
   WM_CATALOGUE,
@@ -162,13 +161,10 @@ describe('Arrange shortcuts', () => {
     expect(h.log.reports).toHaveLength(1)
   })
 
-  test('they are the app’s keys in Console mode, and do nothing with no window', () => {
-    const h = open(LayoutMode.Scrolling, 'a', 'b')
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    for (const [code] of codes) expect(press(h, code).defaultPrevented).toBe(false)
+  test('arrangement keys stay reserved with no window to move', () => {
     const empty = open(LayoutMode.Scrolling)
     for (const [code] of codes) expect(press(empty, code).defaultPrevented).toBe(true)
-    expect(h.log.reports.concat(empty.log.reports)).toEqual([])
+    expect(empty.log.reports).toEqual([])
   })
 })
 
@@ -239,8 +235,6 @@ describe('Announcements', () => {
       { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
     ])
     expect(says(columns, step('zsh', 'up'))).toBe('Not available on a phone')
-    columns.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    expect(says(columns, step('zsh', 'left'))).toBe('Not available in Console mode')
   })
 
   test('one region says them all, whoever sent the command', () => {

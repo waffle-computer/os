@@ -5,7 +5,6 @@ import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WmCommandKind,
   WmShortcut,
   type CatalogueEntry,
@@ -98,7 +97,7 @@ test('a withdrawn mount cannot receive a command, even before its engine window 
   expectStale(menu)
 })
 
-test('output commands work on empty desktops and respect the presentation and shell', () => {
+test('output commands work on empty desktops and stop when the presentation ends', () => {
   const h = createViews()
   const doc = h.doc as unknown as Document
   const execute = (id: CatalogueEntry['id']) => h.views.executeCommand(doc, id, null)
@@ -110,9 +109,8 @@ test('output commands work on empty desktops and respect the presentation and sh
   h.views.setNewTerminalAvailable(true)
   h.mount(addTerminal('a'))
   expect(execute(WmShortcut.CloseFocused)).toBe(false)
-  h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-  expect(execute(WmShortcut.NewTerminal)).toBe(false)
   h.presentation.abort()
+  expect(execute(WmShortcut.NewTerminal)).toBe(false)
   expect(execute(WmShortcut.FocusNext)).toBe(false)
   expect(h.newTerminals).toBe(1)
   expect(h.log.closes).toEqual([])

@@ -4,7 +4,6 @@ import {
   DEFAULT_WORKSPACE,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowStateFlag,
   WmCommandKind,
   type WmFrame,
@@ -292,18 +291,16 @@ describe('stationary cold Wayland admission', () => {
     expect(engine.prepareCold({ ...CONTROL, output: 'other' })).toBeNull()
   })
 
-  test('committing a prepared cold window preserves disabled console availability', () => {
+  test('focus steps on an empty desktop keep a prepared window valid', () => {
     const { engine } = createEngine()
     const prepared = engine.prepareCold(CONTROL)!
-    engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available: false }])
+    const step = { kind: WmCommandKind.FocusAdjacent, delta: 1 } as const
+    engine.run([step])
     expect(prepared.current()).toBe(true)
     prepared.commit()
-    engine.run([
-      { kind: WmCommandKind.SetShell, shell: ShellMode.Console },
-      { kind: WmCommandKind.FocusAdjacent, delta: 1 },
-    ])
+    engine.run([step])
     engine.frame.flush()
-    expect(engine.frame.get().consoleFocused).toBe(false)
+    expect(engine.frame.get().keysVisible).toBe(false)
     expect(engine.focusedId).toBe(CONTROL.id)
   })
 

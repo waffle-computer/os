@@ -4,7 +4,6 @@ import {
   LayoutConst,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowStateFlag,
   WindowStateKey,
   WmCommandKind,
@@ -16,109 +15,17 @@ import {
   clearLog,
   createEngine,
   MOBILE_VIEWPORT,
-  placeAt,
   type EngineHarness,
 } from './harness'
 
 const SIZE = { width: 400, height: 300 }
 const WORK = { x: 0, y: 0, width: 1280, height: 720 }
-const next: WmCommand = { kind: WmCommandKind.FocusAdjacent, delta: 1 }
-const prev: WmCommand = { kind: WmCommandKind.FocusAdjacent, delta: -1 }
 
-function consoleEngine(...ids: string[]): EngineHarness {
-  const h = createEngine({ shell: ShellMode.Console })
-  h.engine.run(ids.map((id) => addWayland(id, SIZE)))
-  clearLog(h.log)
-  return h
-}
-
-/** Which window is presented (`null`: the console is in front). */
-function presented(h: EngineHarness): string | null {
-  const frame = h.engine.frame.get()
-  const visible = Array.from(frame.windows.values()).filter((view) => view.visible)
-  expect(visible.length).toBeLessThanOrEqual(1)
-  if (frame.consoleFocused) {
-    expect(visible).toEqual([])
-    expect(frame.focusedId).toBeNull()
-    return null
-  }
-  expect(visible[0]?.id).toBe(frame.focusedId!)
-  return frame.focusedId
-}
-
-describe('Console mode (kiosk)', () => {
-  test('the console is in front until a client maps, then the client fills the stage', () => {
-    const h = createEngine({ shell: ShellMode.Console })
-    expect(h.engine.frame.get().consoleFocused).toBe(true)
-    h.engine.run([addWayland('wl-1', SIZE)])
-    expect(presented(h)).toBe('wl-1')
-    const view = h.engine.frame.get().windows.get('wl-1')!
-    expect(view.rect).toEqual(WORK)
-    expect(view.borderless).toBe(true)
-    expect(h.log.configures.at(-1)).toMatchObject({
-      id: 'wl-1',
-      width: WORK.width,
-      height: WORK.height,
-      states: [WindowStateFlag.Maximized, WindowStateFlag.Activated],
-    })
-  })
-
-  test('focus steps cycle over the console and clients in open order without oscillating', () => {
-    const h = consoleEngine('wl-1', 'wl-2', 'wl-3')
-    expect(presented(h)).toBe('wl-3')
-    const forward = Array.from({ length: 4 }, () => {
-      h.engine.run([next])
-      return presented(h)
-    })
-    expect(forward).toEqual([null, 'wl-1', 'wl-2', 'wl-3'])
-    h.engine.run([next])
-    const backward = Array.from({ length: 4 }, () => {
-      h.engine.run([prev])
-      return presented(h)
-    })
-    expect(backward).toEqual(['wl-3', 'wl-2', 'wl-1', null])
-    // The console coming to the front is a focus change to no window.
-    expect(h.log.focusChanged.at(-1)).toBeNull()
-  })
-
-  test('closing the presented client shows the next most recent one, then the console', () => {
-    const h = consoleEngine('wl-1', 'wl-2')
-    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'wl-2' }])
-    expect(presented(h)).toBe('wl-1')
-    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'wl-1' }])
-    expect(presented(h)).toBeNull()
-    // A client that maps after the console came back is presented again.
-    h.engine.run([addWayland('wl-3', SIZE)])
-    expect(presented(h)).toBe('wl-3')
-  })
-
-  test('focusing a client from the console presents it; an unfocused map does not', () => {
-    const h = consoleEngine('wl-1')
-    h.engine.run([next])
-    expect(presented(h)).toBeNull()
-    h.engine.run([addWayland('wl-2', SIZE, { focus: false })])
-    expect(presented(h)).toBeNull()
-    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-2' }])
-    expect(presented(h)).toBe('wl-2')
-  })
-
-  test('the kiosk ignores the layout and moves no window', () => {
-    const h = consoleEngine('wl-1', 'wl-2')
-    h.engine.run([
-      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
-    ])
-    expect(presented(h)).toBe('wl-2')
-    expect(h.engine.frame.get().windows.get('wl-2')!.rect).toEqual(WORK)
-    h.engine.run([placeAt('wl-2', 40, 40)])
-    expect(h.engine.frame.get().windows.get('wl-2')!.rect).toEqual(WORK)
-  })
-})
-
-describe('Desktop mode windows', () => {
+describe('Desktop windows', () => {
   const zOf = (h: EngineHarness, id: string) => h.engine.frame.get().windows.get(id)!.zIndex
 
   test('every window raises when it takes focus, terminals included', () => {
-    const h = createEngine({ shell: ShellMode.Desktop })
+    const h = createEngine()
     const ids = ['terminal-1', 'terminal-2', 'wl-1']
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2'), addWayland('wl-1', SIZE)])
     for (const id of ['terminal-1', 'wl-1', 'terminal-2', 'terminal-1']) {
@@ -130,7 +37,7 @@ describe('Desktop mode windows', () => {
   })
 
   test('the first window opens centered with chrome; the next cascade from the topmost', () => {
-    const h = createEngine({ shell: ShellMode.Desktop })
+    const h = createEngine()
     h.engine.run([addTerminal('terminal-1')])
     const first = h.engine.frame.get().windows.get('terminal-1')!
     expect(first.borderless).toBe(false)
@@ -148,7 +55,7 @@ describe('Desktop mode windows', () => {
   })
 
   test('a lone terminal can be set full screen and back like any window', () => {
-    const h = createEngine({ shell: ShellMode.Desktop })
+    const h = createEngine()
     h.engine.run([addTerminal('terminal-1')])
     const rectOf = () => h.engine.frame.get().windows.get('terminal-1')!.rect
     const placed = rectOf()
@@ -194,7 +101,7 @@ describe('maximize and full screen in every layout', () => {
   }
 
   function threeWindows(): EngineHarness {
-    const h = createEngine({ shell: ShellMode.Desktop })
+    const h = createEngine()
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2'), addWayland('wl-1', SIZE)])
     return h
   }
@@ -326,7 +233,7 @@ describe('maximize and full screen in every layout', () => {
   })
 
   test('on a phone, a layer holding keyboard focus keeps the front app', () => {
-    const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
+    const h = createEngine({ viewport: MOBILE_VIEWPORT })
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'terminal-1' }])
     const before = stacking(h)
@@ -338,7 +245,7 @@ describe('maximize and full screen in every layout', () => {
   })
 
   test('on a phone, maximize and full screen change nothing and report nothing', () => {
-    const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
+    const h = createEngine({ viewport: MOBILE_VIEWPORT })
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
     const output = () => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
     const app = output().appRect!

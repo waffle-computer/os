@@ -7,7 +7,6 @@ import {
   MAIN_OUTPUT,
   Refusal,
   ResizeEdge,
-  ShellMode,
   SplitAxis,
   WindowStateFlag,
   WindowStateKey,
@@ -337,15 +336,16 @@ describe('Hidden clients', () => {
     h.abort.abort()
   })
 
-  test('the console returns when only hidden clients remain and yields to a restored one', () => {
-    const h = createEngine({ shell: ShellMode.Console })
+  test('touch keys follow restored terminals when only hidden clients remain', () => {
+    const h = createEngine()
     h.engine.run([addTerminal('a'), create('two'), addTerminal('b')])
     h.engine.run([minimize('b')])
-    expect(h.engine.frame.get()).toMatchObject({ consoleFocused: true, focusedId: null })
+    expect(h.engine.frame.get()).toMatchObject({ keysVisible: false, focusedId: null })
     h.engine.run([select(DEFAULT_WORKSPACE)])
     expect(h.engine.focusedId).toBe('a')
+    expect(h.engine.frame.get().keysVisible).toBe(true)
     h.engine.run([select('two'), { kind: Cmd.Focus, id: 'b' }])
-    expect(h.engine.focusedId).toBe('b')
+    expect(h.engine.frame.get()).toMatchObject({ keysVisible: true, focusedId: 'b' })
   })
 
   test('the phone deck releases hidden frames and only presents selected, unminimized cards', () => {

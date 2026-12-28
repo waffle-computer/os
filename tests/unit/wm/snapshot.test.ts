@@ -4,7 +4,6 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   parseSnapshot,
-  ShellMode,
   SplitAxis,
   WindowKind,
   WindowStateKey,
@@ -117,7 +116,6 @@ describe('parseSnapshot on untrusted input', () => {
   })
   const valid = {
     version: WM_SNAPSHOT_VERSION,
-    shell: ShellMode.Desktop,
     outputs: [{ ...output(null), layout: LayoutMode.Floating }],
     windows: [
       {
@@ -142,7 +140,6 @@ describe('parseSnapshot on untrusted input', () => {
       [],
       {},
       { ...valid, version: WM_SNAPSHOT_VERSION + 1 },
-      { ...valid, shell: 'kiosk' },
     ]
     for (const input of rejected) expect(parseSnapshot(input)).toBeNull()
   })
@@ -213,10 +210,17 @@ describe('parseSnapshot on untrusted input', () => {
     expect(many.outputs[0]!.workspaces).toHaveLength(64)
   })
 
-  test('ignores a field that an older page saved, whatever it holds', () => {
-    const valid = arrange().engine.serialize()
+  test('restore ignores shell preferences and keeps desktop windows visible', () => {
+    const saved = arrange().engine.serialize()
+    expect(saved).not.toHaveProperty('shell')
+    const snapshot = { ...saved, shell: 'console' }
     for (const consoleOpen of [true, false, null, 'open'])
-      expect(parseSnapshot({ ...valid, consoleOpen })).toEqual(valid)
+      expect(parseSnapshot({ ...snapshot, consoleOpen })).toEqual(saved)
+    const { engine } = createEngine()
+    engine.run([{ kind: WmCommandKind.Restore, snapshot }])
+    engine.run(populate('b-'))
+    expect(engine.serialize()).toEqual(saved)
+    for (const win of engine.frame.get().windows.values()) expect(win.visible).toBe(true)
   })
 
   test('bounds list sizes and split-tree depth', () => {

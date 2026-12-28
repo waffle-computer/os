@@ -8,7 +8,6 @@ import {
   MAIN_OUTPUT,
   Refusal,
   Region,
-  ShellMode,
   WindowStateKey,
   WmCommandKind,
   type DirectionValue,
@@ -268,7 +267,7 @@ describe('Which windows can be dragged', () => {
     }
   })
 
-  test('none on a phone, in Console mode or once it is closed', () => {
+  test('dragging resumes for surviving windows when leaving a phone viewport', () => {
     const h = open(LayoutMode.Floating)
     h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c' }])
     expect(draggables(h)).toBe('abd')
@@ -279,11 +278,8 @@ describe('Which windows can be dragged', () => {
     })
     h.engine.run([setViewport(MOBILE_VIEWPORT)])
     expect(draggables(h)).toBe('')
-    h.engine.run([
-      setViewport(DEFAULT_VIEWPORT),
-      { kind: WmCommandKind.SetShell, shell: ShellMode.Console },
-    ])
-    expect(draggables(h)).toBe('')
+    h.engine.run([setViewport(DEFAULT_VIEWPORT)])
+    expect(draggables(h)).toBe('abd')
   })
 
   test('a place in pixels is only for windows that float', () => {
