@@ -5,15 +5,6 @@
 @import './taskbar.css';
 @source './';
 
-.waffle-desktop,
-.desktop-boot {
-  --sans: 'Geist Variable', system-ui, sans-serif;
-  font: 14px/1.42 var(--sans);
-  letter-spacing: -0.012em;
-  overflow: hidden;
-  -webkit-user-select: none;
-  user-select: none;
-}
 .waffle-desktop {
   --touch: 44px;
   --terminal-width: 750px;
@@ -25,6 +16,7 @@
   --settings-width: 850px;
   --settings-height: 560px;
   --radius: 11px;
+  --sans: 'Geist Variable', system-ui, sans-serif;
   --mono: 'JetBrains Mono Variable', monospace;
   --bg: var(--background);
   --fg: color-mix(in srgb, var(--bright_foreground) 40%, white);
@@ -38,13 +30,18 @@
   --strong: color-mix(in srgb, var(--dark_background) 93%, transparent);
   --paper: color-mix(in srgb, var(--bg) var(--opacity), transparent);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  font: 14px/1.42 var(--sans);
   color: var(--fg);
+  letter-spacing: -0.012em;
   background:
     linear-gradient(#090b1a34, #0d102133),
     var(--wall) center/cover;
   isolation: isolate;
   position: relative;
+  overflow: hidden;
   container-type: inline-size;
+  -webkit-user-select: none;
+  user-select: none;
   -webkit-tap-highlight-color: transparent;
   & *,
   & *:before,

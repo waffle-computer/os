@@ -297,7 +297,7 @@ export class LiveDesktop implements ShellUi {
     if (this.#state.live || this.#state.following || this.#boot) return
     this.#boot = new AbortController()
     try {
-      this.showBoot(this.ctx.stage, this.#settings, this.#status[0], this.#boot.signal)
+      this.showBoot(this.ctx.stage, this.#settings.snapshot().motion, this.#boot.signal)
     } catch (error) {
       this.#hideBoot()
       this.ctx.fail(error)

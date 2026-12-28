@@ -1,10 +1,66 @@
-/* Keep the bundled status available to assistive technology while the clock shows its text. */
+/* Leave the host status in the accessibility tree while the splash covers the log. */
 #desktop-stage:has(> .desktop-boot) ~ #boot-progress[data-booting] {
   clip-path: inset(50%);
   width: 1px;
   height: 1px;
   padding: 0;
   border: 0;
+}
+
+.desktop-boot {
+  --mark-size: clamp(46px, 7.15vw, 54px);
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+  background: #0d0f14;
+  color-scheme: dark;
+  color: white;
+
+  & .waffle-mark {
+    position: absolute;
+    width: var(--mark-size);
+    height: var(--mark-size);
+    left: 50%;
+    top: 48%;
+    transform: translate(-50%, -50%);
+  }
+
+  & .boot-track {
+    position: absolute;
+    left: 50%;
+    top: calc(48% + var(--mark-size) / 2 + 32px);
+    transform: translateX(-50%);
+    width: 132px;
+    height: 3px;
+    background: rgb(255 255 255 / 24%);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  & .boot-indicator {
+    display: block;
+    width: 36px;
+    height: 100%;
+    border-radius: inherit;
+    background: currentColor;
+    transform: translateX(48px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-boot[data-motion='true'] .boot-indicator {
+    animation: wos-sweep 1.4s ease-in-out infinite alternate;
+  }
+}
+@keyframes wos-sweep {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(96px);
+  }
 }
 
 /* PageHost keeps prompts above the stage and touch keys directly beneath it. */
