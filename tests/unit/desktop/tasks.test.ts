@@ -1,8 +1,11 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { InterfaceName, XdgToplevelEvent, XdgToplevelRequest } from '../../../src/compositor'
 import { Workspaces } from '../../../src/desktop/actions'
 import { App, pinned, type AppName } from '../../../src/desktop/contracts'
-import { activateTask, taskHint, taskKey, tasks } from '../../../src/desktop/tasks'
+import { releaseFocus } from '../../../src/desktop/lifetime'
+import { activateTask, pressTask, taskHint, taskKey, tasks } from '../../../src/desktop/tasks'
+import { ShellReadiness } from '../../../src/session/shell-startup'
+import { SessionStart } from '../../../src/ui/session-start'
 import {
   DEFAULT_VIEWPORT,
   LayoutMode,
@@ -28,9 +31,127 @@ import {
   unmap,
   WIDE,
 } from '../compositor/worker-client'
+import { joining } from '../fixture'
+import { encode, View } from '../fixtures/terminal-view'
+import { nextMacrotask } from '../ui/desktop-test-helpers'
+import { FakeEvent, type FakeDocument } from '../wm/fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT } from '../wm/harness'
+import { desktop } from './live-harness'
 
 const size = { width: 320, height: 240 }
+
+async function followConsole(h: ReturnType<typeof desktop>) {
+  const { presence, opened } = await joining(h.app)
+  const view = new View()
+  presence.view = view
+  const open = SessionStart.prototype.open
+  using startup = spyOn(SessionStart.prototype, 'open')
+  startup.mockImplementation(function (this: SessionStart) {
+    return open.call(this, async () => h.app.session)
+  })
+  await h.host.start()
+  const grant = view.terminal('console')
+  view.publish({ console: grant.id, extras: [] })
+  view.grant(grant)
+  presence.follow()
+  await opened
+  grant.push()
+  await h.view.mounted
+  await nextMacrotask()
+  expect(h.context().terminals.shell).toBe(ShellReadiness.Ready)
+  return grant
+}
+
+/** Only the Solid elements are stand-ins. The host owns selection, the close button and typing. */
+function settingsTask(h: ReturnType<typeof desktop>) {
+  const { wm, spaces } = h.views[0]!
+  const doc = h.context().main.ownerDocument as unknown as FakeDocument
+  const task = doc.createElement('button')
+  task.className = 'task'
+  h.context().main.append(task as unknown as HTMLElement)
+  const root = doc.createElement('div')
+  root.className = 'desktop-client'
+  const shortcuts = doc.createElement('button')
+  shortcuts.textContent = 'Shortcuts'
+  root.append(shortcuts)
+  const mount = root as unknown as HTMLElement
+  const id = 'settings'
+  h.focus.mockImplementation(() => root.focus())
+  h.close.mockImplementation((closing) => {
+    wm.engine.afterRun(() => {
+      releaseFocus(mount)
+      wm.removeWindow(closing, mount)
+    })
+  })
+  const settings = tasks(spaces, () => true).find((item) => item.app === App.Settings)!
+  task.addEventListener('mousedown', pressTask)
+  task.addEventListener('click', () => {
+    activateTask(
+      spaces,
+      settings,
+      (appId) => {
+        wm.views.registerMount(id, mount)
+        spaces.run({ kind: Op.AddWindow, id, appId, windowKind: WindowKind.App, committed: size })
+      },
+      false,
+    )
+  })
+  function close() {
+    const frame = doc.body.findFirst((element) => element.dataset.windowId === id)!
+    const button = frame.findFirst(
+      (element) => element.attributes.get('aria-label') === 'Close window',
+    )!
+    button.click()
+    expect(wm.engine.get(id)).toBeUndefined()
+  }
+  return { doc, task, root, shortcuts, close }
+}
+
+test.each(['window', 'Shortcuts'])(
+  'closing Settings with focus on the %s returns typing to the follower',
+  async (target) => {
+    const h = desktop()
+    try {
+      const grant = await followConsole(h)
+      const { doc, task, root, shortcuts, close } = settingsTask(h)
+      const field = doc.activeElement!
+      expect(field.tagName).toBe('TEXTAREA')
+      if (task.dispatchEvent(new FakeEvent('mousedown'))) task.focus()
+      task.click()
+      expect(doc.activeElement?.className).toBe(root.className)
+      expect(h.views[0]!.services.progress?.()).toBe('')
+      if (target === 'Shortcuts') shortcuts.focus()
+      field.value = 'inactive'
+      expect(field.dispatchEvent(new FakeEvent('input'))).toBe(false)
+      close()
+      expect(h.context().wm.engine.focusedId).toBe('terminal-1')
+      expect(doc.activeElement === field).toBe(true)
+      field.value = 'x'
+      field.dispatchEvent(new FakeEvent('input'))
+      await nextMacrotask()
+      expect(grant.writes).toEqual([encode('x')])
+    } finally {
+      await h.shutdown()
+    }
+  },
+)
+
+test('a keyboard user on the Settings task keeps focus when the window closes', async () => {
+  const h = desktop()
+  try {
+    const grant = await followConsole(h)
+    const { doc, task, close } = settingsTask(h)
+    task.focus()
+    task.click()
+    expect(doc.activeElement === task).toBe(true)
+    close()
+    expect(h.context().wm.engine.focusedId).toBe('terminal-1')
+    expect(doc.activeElement === task).toBe(true)
+    expect(grant.writes).toBeEmpty()
+  } finally {
+    await h.shutdown()
+  }
+})
 
 function controls(engine: WmEngine, views: WmViews, signal: AbortSignal) {
   const spaces = new Workspaces(

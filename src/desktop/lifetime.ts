@@ -6,3 +6,10 @@ export function onRelease(signal: AbortSignal, dispose: () => void) {
   }
   signal.addEventListener('abort', dispose, { once: true })
 }
+
+/** A hidden panel or a fading client can still own the keyboard during the next focus decision. */
+export function releaseFocus(root: HTMLElement) {
+  const active = root.ownerDocument.activeElement
+  if (!active || !root.contains(active)) return
+  if ('blur' in active && typeof active.blur === 'function') active.blur()
+}

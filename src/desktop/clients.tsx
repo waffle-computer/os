@@ -12,6 +12,7 @@ import {
 import { FilesApp, focusFiles, type BindFileItem } from './files'
 import { SettingsApp, SettingsPage, type SettingsPageValue } from './settings'
 import { shortcuts } from './keys'
+import { releaseFocus } from './lifetime'
 import type { Workspaces } from './actions'
 import { ClientFailure } from './client-failure'
 
@@ -195,12 +196,13 @@ export class Clients {
   }
 
   closeRequested(id: string) {
-    const { wm } = this.#options
+    const { wm, signal } = this.#options
     const client = this.#mounts.get(id)
     if (!client) return
     this.#mounts.delete(id)
     wm.engine.afterRun(() => {
       try {
+        if (!signal.aborted && wm.views.mountOf(id) === client.root) releaseFocus(client.root)
         wm.removeWindow(id, client.root)
       } finally {
         client.dispose()

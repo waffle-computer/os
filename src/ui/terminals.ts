@@ -223,28 +223,26 @@ export class Terminals {
     if (!session) return
     const following = session.state.phase === Phase.Following
     if (!following && !isLive(session, this.#bootId)) return
-    const shell = following ? this.#mirrorReadiness() : this.#shellInView()
+    if (following) this.#selectMirror()
+    const shell = this.#shellInView(following)
     if (shell === this.#shell) return
     this.#shell = shell
     this.#options.shellChanged(shell)
   }
 
-  #shellInView(): ShellReadiness {
+  #shellInView(following: boolean): ShellReadiness {
     const term = this.#windowInView(this.#options.wm.engine.focusedId)
-    if (!term) return ShellReadiness.Ended
+    if (!term || (following && !this.#currentMirror(term))) return ShellReadiness.Ended
     return term.port?.io.readiness ?? ShellReadiness.Starting
   }
 
-  #mirrorReadiness(): ShellReadiness {
-    const focus = this.#focused(this.#options.wm.engine.focusedId)
-    const view = focus?.view
-    if (this.#selected !== view) {
-      this.#replayFocus?.abort()
-      this.#selected?.keys.reset()
-      this.#selected = view
-    }
-    if (!focus || !this.#currentMirror(focus)) return ShellReadiness.Ended
-    return focus.port?.io.readiness ?? ShellReadiness.Starting
+  /** Status follows the last terminal in view. Only a focused mirror can keep its keys. */
+  #selectMirror(): void {
+    const view = this.#focused(this.#options.wm.engine.focusedId)?.view
+    if (this.#selected === view) return
+    this.#replayFocus?.abort()
+    this.#selected?.keys.reset()
+    this.#selected = view
   }
 
   #currentMirror(term: TerminalWindow): boolean {

@@ -37,6 +37,13 @@ export function taskKey(task: Task) {
   return task.windows[0].target.key
 }
 
+const PRIMARY_BUTTON = 0
+
+/** Let the window manager transfer focus on activation. Keyboard navigation still owns the button. */
+export function pressTask(event: Pick<MouseEvent, 'button' | 'preventDefault'>) {
+  if (event.button === PRIMARY_BUTTON) event.preventDefault()
+}
+
 export function taskHint(spaces: Workspaces, task: Task) {
   if (task.windows.length > 1) return task.windows.length + ' windows'
   const view = task.windows[0]?.view

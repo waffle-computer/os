@@ -11,7 +11,7 @@ import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
 import { WaffleMark } from './mark'
 import { taskIcon } from './icons'
-import { activateTask, taskHint, taskKey, tasks, type Task } from './tasks'
+import { activateTask, pressTask, taskHint, taskKey, tasks, type Task } from './tasks'
 import { openContext } from './context-menu'
 import search from './icons/search.svg'
 
@@ -148,6 +148,7 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
         onContextMenu={(event: MouseEvent) => openContext(props.desktop, event, props.task)}
         data-running={props.task.windows.length ? 'true' : undefined}
         aria-current={active() ? 'true' : undefined}
+        onMouseDown={pressTask}
         onClick={activate}
       >
         <img src={taskIcon(props.task.app)} alt='' draggable='false' />

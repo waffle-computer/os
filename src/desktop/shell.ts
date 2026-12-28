@@ -3,7 +3,7 @@ import { LayerKind, OVERVIEW_LAYER, WindowKind, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
-import { onRelease } from './lifetime'
+import { onRelease, releaseFocus } from './lifetime'
 import { bindDesktopKeys, Shortcut } from './keys'
 import { menuItems } from './menu-items'
 import { CommandGroup, type Command } from './commands/list'
@@ -239,9 +239,7 @@ export class Desktop {
     const ownsFocus = this.#ownsFocus()
     this.#context = undefined
     this.#commands = undefined
-    // Hiding the layer alone can leave its button focused until the next render.
-    const active = this.doc.activeElement as HTMLElement | null
-    if (this.#layer.contains(active) && typeof active?.blur === 'function') active.blur()
+    releaseFocus(this.#layer)
     this.#layer.hidden = true
     for (const node of this.#suspended) node.inert = false
     this.#suspended.clear()

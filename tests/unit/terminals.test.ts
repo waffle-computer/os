@@ -23,7 +23,7 @@ import { DesktopOutputs } from '../../src/ui/shell/outputs'
 import type { ShellWm, TerminalWindowOptions } from '../../src/ui/shell/wm'
 import { createSecondaryDesktop, stubDesktopWindowApis } from './ui/desktop-test-helpers'
 import type { Terminals as TerminalsType } from '../../src/ui/terminals'
-import { DismissReason, LayerKind, MAIN_OUTPUT, WmCommandKind } from '../../src/wm'
+import { DismissReason, LayerKind, MAIN_OUTPUT, WindowKind, WmCommandKind } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
 import { changed, follower, reply } from './fixtures/terminal-view'
 import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
@@ -1012,6 +1012,60 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     },
   }
 }
+
+test('Settings leaves the mirror ready but cannot type for it or hide replay and withdrawal', async () => {
+  const h = await mirrorHost(false)
+  const { desktop, grant, remote, engine, screens } = h
+  const first = screens[0]!
+  const next = remote.terminal('next')
+  const input = { bytes: encode('x'), origin: 'input' } as const
+  try {
+    grant.push()
+    await first.shown.promise
+    first.release.resolve()
+    await settled()
+    expect(h.shell()).toBe(Ready)
+    const keys = first.terminal.keys
+    keys.reset.mockClear()
+    desktop.mount({ kind: WmCommandKind.AddWindow, id: 'settings', windowKind: WindowKind.App })
+    h.terminals!.checkShell()
+    expect(keys.reset).toHaveBeenCalledTimes(1)
+    expect(h.shell()).toBe(Ready)
+    expect(h.keyTarget()).toBeUndefined()
+    expect(first.terminal.inputEnabled()).toBe(false)
+    first.route(input)
+
+    remote.publish({ console: null, extras: [grant.id, next.id] })
+    remote.grant(grant, next)
+    await settled()
+    const second = screens[1]!
+    next.push()
+    await second.shown.promise
+    expect(h.shell()).toBe(Ready)
+    remote.grant(next)
+    await settled()
+    expect(engine.focusedId).toBe('settings')
+    expect(h.shell()).toBe(Starting)
+    expect(h.keyTarget()).toBeUndefined()
+    first.route(input)
+    second.route(input)
+    second.release.resolve()
+    await settled()
+    expect(h.shell()).toBe(Ready)
+    expect(h.keyTarget()).toBeUndefined()
+    second.route(input)
+    remote.grant()
+    await settled()
+    expect(h.shell()).toBe(Ended)
+    expect(grant.writes).toBeEmpty()
+    expect(next.writes).toBeEmpty()
+  } finally {
+    for (const screen of screens) screen.release.resolve()
+    h.leave()
+    desktop.abort.abort()
+    await h.session.close()
+  }
+})
 
 function mirrorPopup(h: Awaited<ReturnType<typeof mirrorHost>>) {
   const { desktop, engine, outputs, doc } = h
