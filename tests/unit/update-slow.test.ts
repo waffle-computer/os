@@ -16,7 +16,7 @@ beforeEach(() => {
     window: new EventTarget(),
     location: { origin },
   })
-  markBuiltPage(PageLoad.Console, [file])
+  markBuiltPage(PageLoad.TextTerminal, [file])
   jest.useFakeTimers()
 })
 
@@ -42,7 +42,7 @@ async function slowCheck() {
   )
   const error = new AssetLoadError(new Error('HTTP 404'), [Promise.resolve(origin + file)])
   const failure = await requiredLoad(
-    PageLoad.Console,
+    PageLoad.TextTerminal,
     () => Promise.reject(error),
     owner.signal,
   ).catch((cause: unknown) => cause)

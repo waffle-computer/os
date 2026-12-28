@@ -14,9 +14,12 @@ export function requiredAssets(dist: string, owner: Owner): readonly string[] {
 
 /** The order in which a boot runs its loads. Only the boot menu needs the bootloader. */
 const LOAD_ORDER: readonly Owner[] = [
+  PageLoad.Page,
+  PageLoad.Console,
   PageLoad.Desktop,
   PageLoad.Presentation,
-  PageLoad.Console,
+  PageLoad.TextTerminal,
+  PageLoad.DesktopTerminal,
   PageLoad.Session,
   SystemLoad.Network,
   SystemLoad.Boot,
@@ -35,9 +38,9 @@ export function loaderAssets(dist: string, path: string): readonly string[] {
  */
 export function networkDependency(dist: string): string {
   const [entry, ...dependencies] = requiredAssets(dist, SystemLoad.Network)
-  const page = [PageLoad.Bootloader, PageLoad.Desktop, PageLoad.Presentation].flatMap((owner) =>
-    requiredAssets(dist, owner),
-  )
+  const page = LOAD_ORDER.slice(0, LOAD_ORDER.indexOf(PageLoad.Session))
+    .concat(PageLoad.Bootloader)
+    .flatMap((owner) => requiredAssets(dist, owner))
   const dependency = dependencies.find((path) => path.endsWith('.js') && !page.includes(path))
   if (!dependency) throw new Error(`The network's entry ${entry} imports no file of its own`)
   return dependency

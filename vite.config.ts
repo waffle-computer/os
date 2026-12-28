@@ -4,7 +4,8 @@ import { cacheControl } from './scripts/preview-server.ts'
 import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/release-pin.ts'
 import { updateRecovery } from './scripts/update.ts'
 import { programImage } from './scripts/program-assets.ts'
-import { PRESENTATION_ENTRY } from './scripts/bundle-graph.ts'
+import { checkSources, WorkerGraph } from './scripts/console-graph.ts'
+import { workerBundles, ghosttyDev } from './scripts/worker-bundles.ts'
 import solid from '@solidjs/vite-plugin'
 import tailwind from '@tailwindcss/vite'
 import { waffle } from '@waffle-os/runtime/vite'
@@ -18,12 +19,12 @@ const GHOSTTY_PACKAGE = 'ghostty-webgpu'
 const INLINE_STYLES = {
   'wos-tokens': 'src/tokens.css',
   'wos-actions': 'src/bootloader/wos/critical-actions.css',
+  'wos-page': 'src/bootloader/wos/critical-page.css',
 } as const
 const NON_PAGE = /\/(?:tests|desktop-preview|node_modules\/(?:react|react-dom|vue|svelte))\//
-const PRESENTATION =
-  /\/(?:src\/desktop|node_modules\/(?:@solidjs|solid-js|@kobalte|@lucide\/solid))\//
+const workers = new WorkerGraph()
 
-/** Only the page's dynamic presentation import may reach the desktop and Solid. */
+/** The two Desktop imports run in parallel. Only the presentation may reach Solid. */
 function checkPageImports(): Plugin {
   return {
     name: 'check-page-imports',
@@ -33,16 +34,7 @@ function checkPageImports(): Plugin {
       if (!entry) return
       const unexpected = modules.find((id) => NON_PAGE.test(id))
       if (unexpected) this.error('Unexpected page dependency: ' + unexpected)
-      const page = new Set([entry])
-      for (const id of page) {
-        if (PRESENTATION.test(id)) this.error('Desktop dependency outside its target: ' + id)
-        const info = this.getModuleInfo(id)
-        if (!info) continue
-        for (const path of info.importedIds) page.add(path)
-        for (const path of info.dynamicallyImportedIds) {
-          if (id !== entry || !path.endsWith(PRESENTATION_ENTRY)) page.add(path)
-        }
-      }
+      checkSources(entry, (id) => this.getModuleInfo(id))
     },
   }
 }
@@ -119,14 +111,16 @@ const previewCache: Connect.NextHandleFunction = (request, response, next) => {
 
 export default defineConfig({
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
+  worker: { plugins: () => [workerBundles((bundle) => workers.record(bundle))] },
   plugins: [
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
+    ghosttyDev(),
     solid({ diagnostics: false }),
     tailwind(),
     inlineStyles,
     firmwareInfo(),
     programImage(),
-    updateRecovery(),
+    updateRecovery(workers),
     checkPageImports(),
     {
       name: 'waffle-site-servers',

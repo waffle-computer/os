@@ -21,32 +21,11 @@
 .wos-console[hidden] {
   display: none;
 }
-[data-shell='desktop'] .wos-console {
-  z-index: 2;
-}
-/* Reversed, a scroller stays at its newest line until the user scrolls away from it. */
-.wos-system-log {
-  display: flex;
-  flex-direction: column-reverse;
-  width: 100%;
-  height: 100%;
-  overflow: hidden auto;
-  overscroll-behavior: contain;
-  color: var(--wos-log-foreground);
-  line-height: normal;
-  font-variant-ligatures: none;
-}
-.wos-system-log > pre {
-  margin: 0 0 auto;
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-user-select: text;
-  user-select: text;
-}
-.wos-system-log ::selection {
-  color: var(--wos-log-selected-foreground);
-  background: var(--wos-log-selected-background);
+
+/* Keep every grant at the same measured size, including while a different grant is selected. */
+[data-shell='console'] .wos-console > .wos-terminal-mount {
+  position: absolute;
+  inset: 0;
 }
 
 /* No terminal to type into, or none in reach under the overview. */
@@ -62,13 +41,4 @@
 [data-wos-touch][inert],
 [data-wos-touch][data-covered] {
   visibility: hidden;
-}
-
-.wos-terminal-mount.is-staging {
-  position: absolute;
-  inset: 0;
-}
-.wos-terminal-mount.is-covered {
-  visibility: hidden;
-  pointer-events: none;
 }

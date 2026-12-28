@@ -4,12 +4,16 @@ export interface EarlyProgram {
   readonly sha256: string
 }
 
-/** What the first prompt needs besides the desktop, in the order a start asks for it. */
+/** What the first prompt needs besides the page and its target. */
 export interface EarlyFiles {
   /** What a terminal needs. */
   readonly terminal: readonly string[]
-  /** What the first of its GPU renderers needs besides. Which one that is depends on the browser. */
-  readonly renderers: Readonly<Record<string, readonly string[]>>
+  /** Only a committed Desktop boot chooses a GPU backend or asks for the display. */
+  readonly desktop: {
+    readonly pixels: readonly string[]
+    readonly display: readonly string[]
+    readonly renderers: Readonly<Record<string, readonly string[]>>
+  }
   /** Files that the terminal downloads through the page. */
   readonly downloads: readonly string[]
   /**

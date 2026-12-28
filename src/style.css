@@ -1,28 +1,6 @@
-@import './tokens.css';
-@import './wm/wm.css';
-@import './wm/defaults.css';
 @import './ui/shell.css';
 @import './ui/defaults.css';
 
-:root {
-  background: var(--theme-background);
-  color: var(--theme-text);
-  -webkit-tap-highlight-color: transparent;
-  -webkit-text-size-adjust: 100%;
-}
-html,
-body {
-  overscroll-behavior: none;
-  margin: 0;
-}
-main,
-#panic {
-  position: fixed;
-  inset: 0 0 auto;
-  box-sizing: border-box;
-  width: 100vw;
-  height: 100dvh;
-}
 main {
   display: flex;
   flex-direction: column;
@@ -34,13 +12,6 @@ main {
   width: 100%;
   overflow: hidden;
   background: var(--theme-background);
-}
-#terminal,
-.wos-terminal-mount,
-#panic {
-  box-sizing: border-box;
-  padding: max(8px, env(safe-area-inset-top)) var(--right) max(8px, env(safe-area-inset-bottom))
-    var(--left);
 }
 #terminal {
   background: var(--wos-terminal-background, var(--theme-background));
@@ -54,21 +25,6 @@ main {
   min-height: 0;
   overflow: hidden;
 }
-#panic {
-  margin: 0;
-  overflow: auto;
-  background: var(--theme-background);
-  font: 16px/1.5 var(--font-family-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
 @media (any-pointer: coarse) {
   #terminal,
   .wos-terminal-mount {
@@ -78,56 +34,6 @@ main {
   main[data-keys='hidden'] #desktop-stage {
     padding-bottom: env(safe-area-inset-bottom);
   }
-}
-/* A phone's cards reach over the keys, which move with them. */
-main[data-form-factor='mobile'] #desktop-stage {
-  overflow: visible;
-}
-.wayland-surface-host {
-  position: relative;
-  isolation: isolate;
-  line-height: 0;
-  outline: none;
-}
-.wayland-canvas {
-  display: block;
-}
-.wayland-subsurface-canvas {
-  position: absolute;
-  display: block;
-}
-.wos-popup-layer {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 200;
-}
-.wayland-popup {
-  position: absolute;
-  pointer-events: auto;
-  background: var(--theme-background-modal);
-  border-radius: 6px;
-  /* The line is a shadow, because a border would move the popup off its place. */
-  box-shadow:
-    0 0 0 1px var(--theme-border),
-    0 12px 28px rgb(0 0 0 / 50%);
-  overflow: hidden;
-}
-.wayland-popup[hidden] {
-  display: none;
-}
-.wos-ime-input {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
-  z-index: 210;
-  resize: none;
 }
 .wos-confirm-bar {
   position: relative;
@@ -173,68 +79,9 @@ main[data-shell='console'] .wos-confirm-bar {
   gap: 6px;
   margin-left: auto;
 }
-.wos-btn {
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--theme-border);
-  border-radius: 7px;
-  background: var(--theme-background-input);
-  color: var(--theme-text);
-  font:
-    500 13px/1 system-ui,
-    sans-serif;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: transform 140ms var(--ease-out);
-}
-.wos-btn.is-primary {
-  border-color: var(--gold);
-  background: var(--gold);
-  color: var(--theme-focused-text);
-}
-.wos-btn.is-danger {
-  border-color: var(--theme-status-error);
-  background: var(--theme-status-error);
-  color: var(--theme-background);
-}
-.wos-btn:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-.wos-btn:active {
-  transform: scale(0.97);
-}
-@media (hover: hover) and (pointer: fine) {
-  .wos-btn:hover {
-    background: var(--theme-button-foreground);
-    color: var(--theme-text-strong);
-  }
-  .wos-btn.is-primary:hover {
-    background: var(--theme-focused-hover);
-    color: var(--theme-focused-text);
-  }
-  .wos-btn.is-danger:hover {
-    background: var(--theme-status-error-hover);
-    color: var(--theme-background);
-  }
-}
-@media (any-pointer: coarse) {
-  .wos-btn {
-    min-height: 44px;
-    padding: 0 14px;
-  }
-}
 @media (prefers-reduced-motion: no-preference) {
   .wos-confirm-bar:not([hidden]) {
     animation: wos-fade-in 160ms var(--ease-out);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .wos-btn {
-    transition: none;
-  }
-  .wos-btn:active {
-    transform: none;
   }
 }
 @keyframes wos-fade-in {

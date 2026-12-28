@@ -1,0 +1,100 @@
+:root {
+  background: var(--theme-background);
+  color: var(--theme-text);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+html,
+body {
+  overscroll-behavior: none;
+  margin: 0;
+}
+main,
+#panic {
+  position: fixed;
+  inset: 0 0 auto;
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100dvh;
+}
+#terminal,
+.wos-terminal-mount,
+#panic {
+  box-sizing: border-box;
+  padding: max(8px, env(safe-area-inset-top)) var(--right) max(8px, env(safe-area-inset-bottom))
+    var(--left);
+}
+#panic {
+  margin: 0;
+  overflow: auto;
+  background: var(--theme-background);
+  font: 16px/1.5 var(--font-family-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.wos-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--theme-border);
+  border-radius: 7px;
+  background: var(--theme-background-input);
+  color: var(--theme-text);
+  font:
+    500 13px/1 system-ui,
+    sans-serif;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 140ms var(--ease-out);
+}
+.wos-btn.is-primary {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--theme-focused-text);
+}
+.wos-btn.is-danger {
+  border-color: var(--theme-status-error);
+  background: var(--theme-status-error);
+  color: var(--theme-background);
+}
+.wos-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.wos-btn:active {
+  transform: scale(0.97);
+}
+@media (hover: hover) and (pointer: fine) {
+  .wos-btn:hover {
+    background: var(--theme-button-foreground);
+    color: var(--theme-text-strong);
+  }
+  .wos-btn.is-primary:hover {
+    background: var(--theme-focused-hover);
+    color: var(--theme-focused-text);
+  }
+  .wos-btn.is-danger:hover {
+    background: var(--theme-status-error-hover);
+    color: var(--theme-background);
+  }
+}
+@media (any-pointer: coarse) {
+  .wos-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wos-btn {
+    transition: none;
+  }
+  .wos-btn:active {
+    transform: none;
+  }
+}
