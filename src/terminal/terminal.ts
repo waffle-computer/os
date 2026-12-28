@@ -58,7 +58,7 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
     show: () => picture?.show(),
     geometry: () => terminal.geometry(),
     clear: () => {
-      input.keys.reset()
+      // Retiring input clears Ctrl. A parser reset may already have the next shell's latch.
       terminal.reset()
     },
     async write(bytes: Uint8Array) {

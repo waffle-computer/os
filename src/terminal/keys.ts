@@ -7,6 +7,8 @@ import {
 } from 'ghostty-webgpu'
 import { APPLE } from './platform'
 
+export type { TerminalInputEvent }
+
 const COMPOSING_KEY_CODE = 229
 const COMPOSING_KEYS = /^(Dead|Process)$/
 const ALT_GRAPH = 'AltGraph'
@@ -100,6 +102,18 @@ export function connectKeys(
     armed = value
     changed(value)
   }
+  /** Consume the same latch whether the stroke will be encoded now or after a reset. */
+  function takeControl(input: TerminalInputEvent): TerminalKeyInput | undefined {
+    if (!armed) return
+    const key = eligible(input)
+    if (!key) return
+    // key() re-enters this input owner before dispatching to the line editor.
+    set(false)
+    return {
+      ...key,
+      modifiers: { ...key.modifiers, control: key.modifiers?.control ?? UNKNOWN },
+    }
+  }
   const connection = terminal.connectInput((input) => {
     if (!enabled()) return Decision.Claim
     const jump = promptJump(input)
@@ -107,18 +121,13 @@ export function connectKeys(
       terminal.scrollByPrompt(jump)
       return Decision.Claim
     }
-    if (!armed) return Decision.Pass
-    const key = eligible(input)
+    const key = takeControl(input)
     if (!key) return Decision.Pass
-    // key() re-enters this input owner before dispatching to the line editor.
-    set(false)
-    terminal.key({
-      ...key,
-      modifiers: { ...key.modifiers, control: key.modifiers?.control ?? UNKNOWN },
-    })
+    terminal.key(key)
     return Decision.Claim
   })
   return {
+    takeControl,
     get controlArmed() {
       return armed
     },

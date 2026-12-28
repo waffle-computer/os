@@ -1,5 +1,10 @@
 import { expect, spyOn, test } from 'bun:test'
-import type { Terminal, TerminalDataEvent, TerminalKeyInput } from 'ghostty-webgpu'
+import type {
+  Terminal,
+  TerminalDataEvent,
+  TerminalInputHandler,
+  TerminalKeyInput,
+} from 'ghostty-webgpu'
 import { TerminalSession } from 'ghostty-webgpu/core'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
@@ -361,15 +366,64 @@ test('promotion disarms Ctrl while keeping an idle console focused', async () =>
   }
 })
 
+test('borrowed Ctrl skips paste and IME, applies to touch and physical strokes, and retires with the client', async () => {
+  const { view, session, terminal, calls } = await consoleInput()
+  const field = new EarlyField(
+    terminal.element as unknown as HTMLElement,
+    new EarlyInput(),
+    undefined,
+    undefined,
+    view,
+  )
+  try {
+    const { textarea } = terminal
+    field.keys.toggleControl()
+    textarea.dispatchEvent(
+      Object.assign(new FakeEvent('paste'), {
+        clipboardData: { getData: () => 'c' },
+      }),
+    )
+    textarea.dispatchEvent(new FakeEvent('compositionstart'))
+    textarea.value = 'c'
+    textarea.dispatchEvent(new FakeEvent('compositionend'))
+    expect(view.keys.controlArmed).toBe(true)
+    field.keys.press('KeyD', false, 'd')
+    expect(view.keys.controlArmed).toBe(false)
+    field.keys.toggleControl()
+    const press = new FakeEvent('keydown', { code: 'KeyB', key: 'b' })
+    expect(textarea.dispatchEvent(press)).toBe(false)
+    expect(view.keys.controlArmed).toBe(false)
+    expect(calls).toBeEmpty()
+    field.handTo(view)
+    expect(calls).toEqual(['input c', 'input c', 'input \x04', 'input \x02'])
+    view.setInputEnabled(false)
+    view.setInputEnabled(true)
+    field.keys.toggleControl()
+    expect(view.keys.controlArmed).toBe(false)
+  } finally {
+    field.remove()
+    view.dispose()
+    session.dispose()
+  }
+})
+
 /** Replace only the renderer. Both key presses and queued edits pass through Ghostty's VT. */
 function useParser(parser: TerminalSession) {
   setFakeTerminalOpener(async (mount, port) => {
-    const terminal = host(parser, mount.ownerDocument as unknown as FakeDocument)
+    let claim!: TerminalInputHandler
+    const terminal = {
+      ...host(parser, mount.ownerDocument as unknown as FakeDocument),
+      connectInput(handler: TerminalInputHandler) {
+        claim = handler
+        return { dispose() {} }
+      },
+    }
     const { textarea } = terminal
     mount.append(textarea as unknown as HTMLTextAreaElement)
     const input = connectInput(terminal as unknown as Terminal, port)
     textarea.addEventListener('input', () => {
-      parser.sendInput(textarea.value)
+      const data = textarea.value
+      if (claim({ type: 'text', data }) === 'pass') parser.sendInput(data)
       textarea.value = ''
     })
     textarea.addEventListener('keydown', (event) => parser.key(stroke(event.code)))
@@ -394,70 +448,91 @@ function useParser(parser: TerminalSession) {
   })
 }
 
-test('promotion cancels a queued command and types a fresh one outside the old Kitty mode', async () => {
-  const { session, view, presence, opened, boots, platform } = await follower()
-  const parser = await TerminalSession.create()
-  const leader = view.terminal('console')
-  view.publish({ console: leader.id, extras: [] })
-  view.grant(leader)
-  presence.follow()
-  await opened
-  const probing = Promise.withResolvers<void>()
-  const proceed = Promise.withResolvers<void>()
-  const probe = platform.probeRuntimeSupport
-  platform.probeRuntimeSupport = async () => {
-    probing.resolve()
-    await proceed.promise
-    return probe()
-  }
-  useParser(parser)
-  const page = consolePage(session)
-  try {
-    page.attach()
-    await page.start()
-    page.primary.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
-    leader.push(bytes('\x1b[>31u\x1b[?1h\x1b[?2004h'))
-    await session.console.ready
-    const input = page.primary.querySelector('textarea')!
-    const doc = input.ownerDocument
-    expect(doc.activeElement).toBe(input)
-    const press = (label: string) =>
-      page.row.findFirst((item) => item.textContent === label)!.click()
-    using typed = spyOn(session, 'writeInput')
-    const ready = changed(session, () => session.state.phase === Phase.Ready)
-    presence.rejoin()
-    await probing.promise
-    expect(doc.activeElement).toBe(input)
-    page.type('echo stale\r')
-    press('Ctrl-C')
-    // An outgoing keyboard release can still arrive from the old parser.
-    parser.sendInput('old release')
-    press('↑')
-    page.type('echo ')
-    input.dispatchEvent(
-      Object.assign(new FakeEvent('paste'), {
-        clipboardData: { getData: () => 'fresh' },
-      }),
-    )
-    input.dispatchEvent(new FakeEvent('compositionstart'))
-    input.value = '新'
-    input.dispatchEvent(new FakeEvent('compositionend'))
-    input.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', code: 'Enter' }))
-    expect(typed).not.toHaveBeenCalled()
-    proceed.resolve()
-    await ready
-    const tty = boots[0]!.consoleHandle
-    expect(session.console.readiness).toBe(ShellReadiness.Starting)
-    tty.pushOutput(bytes(LINE_EDITOR_READS))
-    await session.console.ready
-    await session.writeInput(bytes('barrier'))
-    const sent = ['\x1b[A', 'echo ', 'fresh', '新', '\r', 'barrier']
-    expect(tty.writes).toEqual(sent.map(bytes))
-    expect(typed.mock.calls.map(([chunk]) => chunk)).toEqual(['\x03'].concat(sent).map(bytes))
-    expect(leader.writes).toBeEmpty()
-  } finally {
-    proceed.resolve()
-    setFakeTerminalOpener()
-    await page[Symbol.asyncDispose]().finally(() => parser.dispose())
-  }
-})
+test.each(['Ctrl-C', 'Ctrl then c'])(
+  'promotion cancels a queued command with %s and types a fresh one outside the old Kitty mode',
+  async (cancel) => {
+    const { session, view, presence, opened, boots, platform } = await follower()
+    const parser = await TerminalSession.create()
+    const leader = view.terminal('console')
+    view.publish({ console: leader.id, extras: [] })
+    view.grant(leader)
+    presence.follow()
+    await opened
+    const probing = Promise.withResolvers<void>()
+    const proceed = Promise.withResolvers<void>()
+    const probe = platform.probeRuntimeSupport
+    platform.probeRuntimeSupport = async () => {
+      probing.resolve()
+      await proceed.promise
+      return probe()
+    }
+    useParser(parser)
+    const page = consolePage(session)
+    try {
+      page.attach()
+      await page.start()
+      page.primary.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+      leader.push(bytes('\x1b[>31u\x1b[?1h\x1b[?2004h'))
+      await session.console.ready
+      const input = page.primary.querySelector('textarea')!
+      const doc = input.ownerDocument
+      expect(doc.activeElement).toBe(input)
+      const button = (label: string) =>
+        page.row.findFirst((item) => item.textContent === label) as unknown as HTMLButtonElement
+      const ctrl = button('Ctrl')
+      ctrl.click()
+      expect(ctrl.ariaPressed).toBe('true')
+      using typed = spyOn(session, 'writeInput')
+      const ready = changed(session, () => session.state.phase === Phase.Ready)
+      presence.rejoin()
+      await probing.promise
+      expect(doc.activeElement).toBe(input)
+      expect(ctrl.ariaPressed).toBe('false')
+      page.type('echo stale\r')
+      if (cancel === 'Ctrl-C') button('Ctrl-C').click()
+      else {
+        ctrl.click()
+        expect(ctrl.ariaPressed).toBe('true')
+        page.type('c')
+        expect(ctrl.ariaPressed).toBe('false')
+      }
+      // An outgoing keyboard release can still arrive from the old parser.
+      parser.sendInput('old release')
+      button('↑').click()
+      page.type('echo ')
+      input.dispatchEvent(
+        Object.assign(new FakeEvent('paste'), {
+          clipboardData: { getData: () => 'fresh' },
+        }),
+      )
+      input.dispatchEvent(new FakeEvent('compositionstart'))
+      input.value = '新'
+      input.dispatchEvent(new FakeEvent('compositionend'))
+      input.dispatchEvent(new FakeEvent('keydown', { key: 'Enter', code: 'Enter' }))
+      expect(typed).not.toHaveBeenCalled()
+      // A fresh latch belongs to this local boot even when the parser resets between taps.
+      ctrl.click()
+      expect(ctrl.ariaPressed).toBe('true')
+      proceed.resolve()
+      await ready
+      const tty = boots[0]!.consoleHandle
+      expect(session.console.readiness).toBe(ShellReadiness.Starting)
+      tty.pushOutput(bytes(LINE_EDITOR_READS))
+      await session.console.ready
+      expect(doc.activeElement).toBe(input)
+      expect(ctrl.ariaPressed).toBe('true')
+      page.type('a')
+      expect(ctrl.ariaPressed).toBe('false')
+      page.type('c')
+      await session.writeInput(bytes('barrier'))
+      const sent = ['\x1b[A', 'echo ', 'fresh', '新', '\r', '\x01', 'c', 'barrier']
+      expect(tty.writes).toEqual(sent.map(bytes))
+      expect(typed.mock.calls.map(([chunk]) => chunk)).toEqual(['\x03'].concat(sent).map(bytes))
+      expect(leader.writes).toBeEmpty()
+    } finally {
+      proceed.resolve()
+      setFakeTerminalOpener()
+      await page[Symbol.asyncDispose]().finally(() => parser.dispose())
+    }
+  },
+)

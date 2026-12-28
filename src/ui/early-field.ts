@@ -5,8 +5,10 @@ import {
   macEdit,
   type TypedInput,
 } from '../terminal/key-input'
-import { stroke } from '../terminal/keys'
+import { stroke, type TerminalInputEvent } from '../terminal/keys'
+import type { View } from '../terminal/terminal'
 import { bindTyping, FieldEvent } from '../terminal/typing'
+import type { KeyTarget } from './accessory'
 import { TypingQueue, type EarlyInput } from './early-input'
 
 const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
@@ -61,19 +63,14 @@ function holdEdit(event: Event): void {
  * it borrows the live textarea. Before the view opens it creates its own stand-in.
  */
 export class EarlyField {
-  /** The touch-key row's keys, while there is no view. */
-  readonly keys = {
-    press: (code: string, control?: boolean, text?: string) => this.#press(code, control, text),
-    controlArmed: false,
-    toggleControl: () => {},
-  }
+  readonly keys: KeyTarget['keys']
   readonly #field: HTMLTextAreaElement
   readonly #input: EarlyInput
   readonly #typed = new TypingQueue<TypedInput>()
   readonly #encoder = new TextEncoder()
   readonly #enabled: () => boolean
   readonly #typing: ReturnType<typeof bindTyping | typeof borrowField>
-  readonly #borrowed: boolean
+  readonly #borrowedKeys?: View['keys']
   #removed = false
   #composing = false
 
@@ -82,11 +79,23 @@ export class EarlyField {
     input: EarlyInput,
     inputEnabled?: () => boolean,
     acceptsEdit?: () => boolean,
-    fieldOrAttribute?: HTMLTextAreaElement | string,
+    viewOrAttribute?: Pick<View, 'inputField' | 'keys'> | string,
   ) {
-    const borrowed = typeof fieldOrAttribute === 'object'
-    const field = borrowed ? fieldOrAttribute : createField(mount.ownerDocument, fieldOrAttribute)
-    this.#borrowed = borrowed
+    const borrowed = typeof viewOrAttribute === 'object'
+    const field = borrowed
+      ? viewOrAttribute.inputField()
+      : createField(mount.ownerDocument, viewOrAttribute)
+    const keys = borrowed ? viewOrAttribute.keys : undefined
+    this.#borrowedKeys = keys
+    this.keys = {
+      press: (code, control, text) => this.#press(code, control, text),
+      get controlArmed() {
+        return keys?.controlArmed ?? false
+      },
+      toggleControl: () => {
+        if (this.#enabled()) keys?.toggleControl()
+      },
+    }
     this.#enabled = () => !this.#typing.signal.aborted && (inputEnabled?.() ?? true)
     this.#typing = borrowed
       ? borrowField()
@@ -160,11 +169,20 @@ export class EarlyField {
     this.#removed = true
     if (this.#typing.signal.aborted) return
     this.#typing.dispose()
-    if (!this.#borrowed) this.#field.remove()
+    if (!this.#borrowedKeys) this.#field.remove()
+  }
+
+  #claimControl(input: TerminalInputEvent): boolean {
+    if (!this.#borrowedKeys?.controlArmed) return false
+    const key = this.#borrowedKeys.takeControl(input)
+    if (!key) return false
+    this.type({ type: InputKind.Key, input: key })
+    return true
   }
 
   #key(event: KeyboardEvent): void {
     if (event.defaultPrevented) return
+    if (this.#claimControl({ type: InputKind.Key, event })) return event.preventDefault()
     // Holding the shortcut down pastes once.
     if (event.repeat && isPasteShortcut(event)) event.preventDefault()
     const edit = macEdit(event)
@@ -181,8 +199,8 @@ export class EarlyField {
 
   #press(code: string, control = false, text?: string): void {
     if (!this.#enabled()) return
-    const input = stroke(code, control, text)
-    this.type({ type: InputKind.Key, input })
+    const key = { type: InputKind.Key, input: stroke(code, control, text) } as const
+    if (!this.#claimControl(key)) this.type(key)
   }
 
   #delete(event: InputEvent): void {
@@ -197,8 +215,8 @@ export class EarlyField {
   }
 
   #compose(composing: boolean): void {
-    this.#composing = composing
     if (!composing) this.#flush()
+    this.#composing = composing
   }
 
   #paste(event: ClipboardEvent): void {
@@ -216,8 +234,12 @@ export class EarlyField {
     const text = this.#field.value
     this.#field.value = ''
     if (!text) return
-    if (text === NEWLINE && LINE_BREAKS.has(inputType)) this.#press(ENTER)
-    else this.#addText(PASTES.has(inputType) ? InputKind.Paste : InputKind.Text, text)
+    if (text === NEWLINE && LINE_BREAKS.has(inputType)) return this.#press(ENTER)
+    if (PASTES.has(inputType)) return this.#addText(InputKind.Paste, text)
+    // A committed composition is text, even when it contains one ASCII letter.
+    const plain = !this.#composing && !inputType.includes('Composition')
+    if (plain && this.#claimControl({ type: InputKind.Text, data: text })) return
+    this.#addText(InputKind.Text, text)
   }
 
   #addText(type: typeof InputKind.Paste | typeof InputKind.Text, data: string): void {

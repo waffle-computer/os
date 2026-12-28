@@ -214,7 +214,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
         this.#first,
         () => this.context.enabled(),
         undefined,
-        this.#view?.inputField(),
+        this.#view,
       )
     }
     this.#view?.setInputEnabled(this.context.enabled())

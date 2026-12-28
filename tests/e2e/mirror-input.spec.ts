@@ -210,9 +210,7 @@ async function holdPromotion(other: Page, endAtPromotion = false) {
   )
 }
 
-test('promotion cancels a command typed under the previous shell’s Kitty keyboard mode', async ({
-  page,
-}) => {
+async function cancelDuringPromotion(page: Page, cancel: (other: Page) => Promise<void>) {
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
@@ -224,7 +222,7 @@ test('promotion cancels a command typed under the previous shell’s Kitty keybo
     await expect(other.locator('#console textarea')).toBeFocused()
     await other.keyboard.type('echo stale')
     await other.keyboard.press('Enter')
-    await other.keyboard.press('Control+c')
+    await cancel(other)
     await other.keyboard.type('echo ')
     await paste(other, 'fresh')
     await other.keyboard.press('Enter')
@@ -233,6 +231,29 @@ test('promotion cancels a command typed under the previous shell’s Kitty keybo
   }
   await expect.poll(() => screen(other)).toContain('~ $ echo fresh\nfresh\n~ $')
   expect(await screen(other)).not.toContain('stale')
+  await command(other, 'echo continued', 'continued')
+}
+
+test('promotion cancels a command typed under the previous shell’s Kitty keyboard mode', async ({
+  page,
+}) => {
+  await cancelDuringPromotion(page, (other) => other.keyboard.press('Control+c'))
+})
+
+test.describe('touch Ctrl during promotion', () => {
+  test.use({ hasTouch: true })
+
+  test('the latch cancels queued typing with a soft c and releases before fresh input', async ({
+    page,
+  }) => {
+    await cancelDuringPromotion(page, async (other) => {
+      const ctrl = other.getByRole('button', { name: 'Ctrl', exact: true })
+      await ctrl.tap()
+      await expect(ctrl).toHaveAttribute('aria-pressed', 'true')
+      await softType(other, 'c')
+      await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
+    })
+  })
 })
 
 test('promotion ends a live composition before admitting early console typing', async ({
