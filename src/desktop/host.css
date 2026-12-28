@@ -1,10 +1,20 @@
-/* Leave the host status in the accessibility tree while the splash covers the log. */
-#desktop-stage:has(> .desktop-boot) ~ #boot-progress[data-booting] {
-  clip-path: inset(50%);
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
+main:has(> .desktop-boot) {
+  /* Leave the host status in the accessibility tree while the splash covers the log. */
+  & > #boot-progress[data-booting] {
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+  }
+
+  /* The first shell may already have focus. Keep its field live and the chrome out of reach. */
+  & :is(.wos-win-bar, .wos-home-handle, .wos-popup-layer, [data-wos-touch]) {
+    visibility: hidden;
+  }
+  & .wos-wm * {
+    pointer-events: none !important;
+  }
 }
 
 .desktop-boot {

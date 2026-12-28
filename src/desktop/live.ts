@@ -13,7 +13,14 @@ import { PowerMode, type PowerModeValue } from '../ui/stage'
 import type { SecondaryDesktopDocument } from '../ui/desktop-document'
 import type { ShellAvailability } from '../ui/shell/parts'
 import { resolveClipboard } from '../clipboard'
-import { MAIN_OUTPUT, OVERVIEW_LAYER, WindowKind, type LayerEntry, type WmFrame } from '../wm'
+import {
+  MAIN_OUTPUT,
+  OVERVIEW_LAYER,
+  WindowKind,
+  WM_CATALOGUE,
+  type LayerEntry,
+  type WmFrame,
+} from '../wm'
 import { Panel, type DesktopHost } from './contracts'
 import { browserDesktops, type BrowserDesktops } from './browser-desktops'
 import { cardPicker } from './card-picker'
@@ -31,6 +38,30 @@ type Controls = Pick<
   readonly clients: Pick<Desktop['clients'], 'closeRequested' | 'focus'>
 }
 type Mount = (...args: Parameters<typeof mountControls>) => Controls
+
+// Match the setup limit for secondary desktops. The stylesheet already supplies a system fallback.
+export const FONT_LOAD_LIMIT_MS = 15_000
+const DESKTOP_FONT = '14px "Geist Variable"'
+const suspendWindowKeys = WM_CATALOGUE.flatMap(({ id, keys }) =>
+  keys ? [{ keys, unbind: id }] : [],
+)
+
+async function desktopFont({ main, signal }: ShellUiContext) {
+  const { fonts } = main.ownerDocument
+  if (!fonts) return
+  const fallback = Promise.withResolvers<void>()
+  const stop = () => fallback.resolve()
+  const timer = setTimeout(stop, FONT_LOAD_LIMIT_MS)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await Promise.race([fonts.load(DESKTOP_FONT, 'Waffle'), fallback.promise])
+  } catch {
+    // A failed font request leaves the system font in use.
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
 
 async function connectFiles(
   session: Session,
@@ -71,6 +102,7 @@ export class LiveDesktop implements ShellUi {
   readonly #shell = createSignal<ShellReadiness>(ShellReadiness.Starting)
   readonly #clipboard = createSignal(false)
   readonly #settings: Settings
+  #assetsReady = false
   #boot?: AbortController
   #state = STOPPED
   readonly #controls = new Map<string, Controls>()
@@ -90,6 +122,17 @@ export class LiveDesktop implements ShellUi {
       this.#settings.dispose()
       console.hidden = hidden
     })
+    void Promise.all([this.#settings.ready, desktopFont(ctx)]).then(
+      () => {
+        if (signal.aborted) return
+        this.#assetsReady = true
+        // Admission already ran. Only the current live state can reveal controls.
+        if (this.#state.live) this.#transition(this.#state)
+      },
+      (error: unknown) => {
+        if (!signal.aborted) ctx.fail(error)
+      },
+    )
     followFormFactor(ctx)
     this.status(ctx.status ?? '')
     this.shellChanged(ctx.readiness ?? ShellReadiness.Starting)
@@ -130,6 +173,7 @@ export class LiveDesktop implements ShellUi {
     if (state.live && !state.following && !session) state = STOPPED
     const previous = this.#state
     this.#state = state
+    if (state.live && !this.#assetsReady) return this.#cover()
     if (this.#controls.has(MAIN_OUTPUT) && state.live && state.following && previous.following)
       return
     this.#retire()
@@ -178,6 +222,15 @@ export class LiveDesktop implements ShellUi {
 
   #dismissPanels() {
     for (const controls of this.#controls.values()) controls.dismiss(false)
+  }
+
+  #cover() {
+    if (this.#boot) return
+    this.#boot = new AbortController()
+    const { signal } = this.#boot
+    // Keep the host and the terminal's single typing route active behind the splash.
+    onRelease(signal, this.ctx.wm.keys.addKeymap(suspendWindowKeys))
+    this.showBoot(this.ctx.main, this.#settings.snapshot().motion, signal)
   }
 
   #hideBoot() {
@@ -293,11 +346,10 @@ export class LiveDesktop implements ShellUi {
   status(text: string, booting = false) {
     if (this.ctx.signal.aborted) return
     this.#status[1](text)
+    if (this.#state.live || this.#state.following) return
     if (!booting) return this.#hideBoot()
-    if (this.#state.live || this.#state.following || this.#boot) return
-    this.#boot = new AbortController()
     try {
-      this.showBoot(this.ctx.stage, this.#settings.snapshot().motion, this.#boot.signal)
+      this.#cover()
     } catch (error) {
       this.#hideBoot()
       this.ctx.fail(error)

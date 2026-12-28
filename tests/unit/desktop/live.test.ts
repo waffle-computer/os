@@ -13,20 +13,26 @@ import {
   WmShortcut,
 } from '../../../src/wm'
 import { encode } from '../fixtures/terminal-view'
-import { desktop } from './live-harness'
+import { FakeEvent, type FakeDocument } from '../wm/fake-dom'
+import { desktop, holdWallpaper } from './live-harness'
 
-test('the live presentation takes one first shell, keeps queued input and adds terminals through the page', async () => {
+test('the shell takes early typing once while the wallpaper still holds back the desktop controls', async () => {
   using present = spyOn(ShellWm.prototype, 'present')
+  const wallpaper = holdWallpaper()
   const h = desktop()
+  const { wm, terminals, main } = h.context()
+  using admit = spyOn(terminals, 'openFirst')
   try {
     await h.start()
-    const { wm, services, signal } = h.views[0]!
     expect(present).toHaveBeenCalledTimes(1)
+    expect(admit).toHaveBeenCalledTimes(1)
+    expect(wallpaper.decode).toHaveBeenCalledTimes(1)
+    expect(h.views).toHaveLength(0)
+    expect(h.mode().coversSystemLog).toBe(true)
+    expect(main.dataset.theme).toBeUndefined()
     expect(h.page.roots.console.hidden).toBe(true)
-    expect(services.openEditor).toBeUndefined()
-    expect(services.programs?.()).toEqual([])
-    expect(services.files()?.state.entries).toEqual([])
-    expect(services.canOpenTerminal()).toBe(true)
+    expect(h.mode().toggleOverview()).toBe(false)
+    h.mode().newTerminal()
     expect(h.app.boots).toHaveLength(1)
     const boot = h.app.boots[0]!
     expect(boot.extraHandles).toHaveLength(1)
@@ -43,8 +49,14 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(matchesApp({ kind: WindowKind.Wayland, appId: App.Terminal }, App.Terminal)).toBe(false)
     expect(matchesApp({ kind: WindowKind.Wayland, appId: App.Files }, App.Files)).toBe(false)
     expect(tty.writes).toEqual([])
-    expect(services.progress?.()).toBe(h.page.status.textContent)
-    expect(services.progress?.()).toBe('Starting shell…')
+    expect(h.page.status.textContent).toBe('Starting shell…')
+    const doc = main.ownerDocument as unknown as FakeDocument
+    const field = doc.activeElement!
+    expect(field.tagName).toBe('TEXTAREA')
+    const close = { altKey: true, shiftKey: true, key: 'Q', code: 'KeyQ' }
+    field.dispatchEvent(new FakeEvent('keydown', close))
+    field.dispatchEvent(new FakeEvent('keyup', close))
+    expect(wm.engine.focusedId).toBe(terminal.id)
 
     const delivered = Promise.withResolvers<void>()
     const send = tty.terminal.write.bind(tty.terminal)
@@ -69,8 +81,24 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     await delivered.promise
     expect(write).toHaveBeenCalledTimes(1)
     expect(tty.writes).toEqual([encode('early input')])
-    expect(services.progress?.()).toBe('')
     expect(h.page.status.textContent).toStartWith('Ready · ')
+    expect(h.mode().coversSystemLog).toBe(true)
+    expect(h.views).toHaveLength(0)
+    wallpaper.release()
+    await h.view.mounted
+    const { services, signal, pending } = h.views[0]!
+    await Promise.all(pending)
+    expect(h.mode().coversSystemLog).toBe(false)
+    expect(doc.activeElement).toBe(field)
+    expect(wm.views.mountOf(terminal.id)).toBe(mount)
+    expect(admit).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(main.style.getPropertyValue('--wall')).toContain(services.settings.snapshot().wall.url)
+    expect(services.openEditor).toBeUndefined()
+    expect(services.programs?.()).toEqual([])
+    expect(services.files()?.state.entries).toEqual([])
+    expect(services.canOpenTerminal()).toBe(true)
+    expect(services.progress?.()).toBe('')
 
     h.view.dispose()
     expect(signal.aborted).toBe(true)
@@ -78,7 +106,7 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(wm.views.mountOf(terminal.id)).toBe(mount)
     services.newTerminal()
     expect(boot.extraHandles).toHaveLength(1)
-    h.attach()
+    await h.attach().mounted
     const next = h.views[1]!
     expect(next.wm).toBe(wm)
     expect(present).toHaveBeenCalledTimes(2)
@@ -96,6 +124,7 @@ test('the live presentation takes one first shell, keeps queued input and adds t
     expect(h.mode().toggleOverview()).toBe(false)
     expect(h.failure).not.toHaveBeenCalled()
   } finally {
+    wallpaper.release()
     await h.shutdown()
   }
 })
@@ -108,7 +137,7 @@ test('view swaps preserve the selected layout and a single workspace after the o
     for (const space of spaces.current().workspaces.slice(1)) spaces.remove(space.id)
     wm.setLayout(LayoutMode.Scrolling)
     h.view.dispose()
-    h.attach()
+    await h.attach().mounted
     const next = h.views[1]!
     await Promise.all(next.pending)
     expect(next.spaces.current().workspaces).toHaveLength(1)
@@ -140,7 +169,7 @@ test('a live view restores the selected empty desktop and both terminals on thei
     const terminals = [first, second].map((id) => ({ id, mount: wm.views.mountOf(id) }))
 
     h.view.dispose()
-    h.attach()
+    await h.attach().mounted
     const next = h.views[1]!
     await Promise.all(next.pending)
     expect(next.spaces.current()).toMatchObject({
@@ -313,7 +342,7 @@ test('a late Home cannot publish into the replacement view or start a watch', as
     const previous = h.views[0]!
     expect(previous.services.files()).toBeUndefined()
     h.view.dispose()
-    h.attach()
+    await h.attach().mounted
     const current = h.views[1]!
     await Promise.all(current.pending)
     const model = current.services.files()
@@ -349,7 +378,7 @@ test('only a current phone presentation can change the live picker and persist i
     expect(desktopSnapshot()?.overviewOpen).toBe(true)
     h.view.dispose()
     cards.choose(CardLook.Overlap)
-    h.attach()
+    await h.attach().mounted
     await Promise.all(h.views[1]!.pending)
     expect(h.views[1]!.services.cards.current()).toBe(CardLook.SideBySide)
     expect(h.onCardLookChange.mock.calls).toEqual([[CardLook.SideBySide]])

@@ -11,8 +11,8 @@ import './styles.css'
 const SECONDARY_BUTTON = 2
 
 /** The host keeps the log's input field and the single accessible status. */
-export function mountBoot(stage: HTMLElement, motion: boolean, signal: AbortSignal) {
-  const root = stage.ownerDocument.createElement('div')
+export function mountBoot(main: HTMLElement, motion: boolean, signal: AbortSignal) {
+  const root = main.ownerDocument.createElement('div')
   root.className = 'desktop-boot'
   root.setAttribute('aria-hidden', 'true')
   root.dataset.motion = String(motion)
@@ -29,7 +29,7 @@ export function mountBoot(stage: HTMLElement, motion: boolean, signal: AbortSign
   )
   onRelease(signal, dispose)
   onRelease(signal, () => root.remove())
-  stage.append(root)
+  main.append(root)
 }
 
 function Controls(props: { desktop: Desktop }) {

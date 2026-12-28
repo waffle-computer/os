@@ -1,7 +1,10 @@
-import { expect, mock, spyOn, test } from 'bun:test'
+import { expect, jest, mock, spyOn, test } from 'bun:test'
+import { FONT_LOAD_LIMIT_MS } from '../../../src/desktop/live'
 import { Settings } from '../../../src/desktop/preferences'
+import { NOTICE } from '../../../src/ui/recovery'
 import { installPageGlobals } from '../fixtures/page-globals'
-import { desktop } from './live-harness'
+import { nextMacrotask } from '../ui/desktop-test-helpers'
+import { desktop, holdWallpaper } from './live-harness'
 
 test('the dark splash honors saved motion and prepares the wallpaper once for the live desktop', async () => {
   const decode = mock(async () => {})
@@ -15,7 +18,7 @@ test('the dark splash honors saved motion and prepares the wallpaper once for th
   })
   const h = desktop()
   const mode = h.mode()
-  const { terminals, main, stage, console, wm } = h.context()
+  const { terminals, main, console, wm } = h.context()
   const openFirst = terminals.openFirst.bind(terminals)
   const handoffs: { covered: boolean; hidden: boolean }[] = []
   using admit = spyOn(terminals, 'openFirst').mockImplementation(() => {
@@ -26,7 +29,7 @@ test('the dark splash honors saved motion and prepares the wallpaper once for th
     expect(mode.coversSystemLog).toBe(false)
     const starting = h.start()
     const [surface, motion, signal] = h.mountBoot.mock.calls[0]!
-    expect(surface).toBe(stage)
+    expect(surface).toBe(main)
     expect(motion).toBe(false)
     expect(decode).toHaveBeenCalledTimes(1)
     expect(main.dataset.theme).toBeUndefined()
@@ -50,7 +53,7 @@ test('the dark splash honors saved motion and prepares the wallpaper once for th
   }
 })
 
-test('waits, stops and both follower states dismiss loading independently of the status text', async () => {
+test('waits, stops and a missing mirror dismiss loading independently of the status text', async () => {
   const h = desktop()
   const mode = h.mode()
   const text = 'Opening workspace…'
@@ -76,7 +79,10 @@ test('waits, stops and both follower states dismiss loading independently of the
     expect(mode.coversSystemLog).toBe(false)
     mode.following({ extras: [] })
     mode.status(text, true)
-    expect(h.mountBoot).toHaveBeenCalledTimes(3)
+    expect(mode.coversSystemLog).toBe(true)
+    await h.view.mounted
+    expect(mode.coversSystemLog).toBe(false)
+    expect(h.mountBoot).toHaveBeenCalledTimes(4)
     const { settings } = h.views[0]!.services
     using dispose = spyOn(settings, 'dispose')
     mode.stopped()
@@ -141,6 +147,105 @@ test('a failed loading view retires before reporting and a fresh attachment can 
     expect(h.mode().coversSystemLog).toBe(false)
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
   } finally {
+    await h.shutdown()
+  }
+})
+
+test('the desktop waits for the Latin font and keeps host notices usable until fallback', async () => {
+  const font = Promise.withResolvers<FontFace[]>()
+  const load = mock(() => font.promise)
+  const h = desktop(load)
+  try {
+    expect(load).toHaveBeenCalledWith('14px "Geist Variable"', 'Waffle')
+    await h.start()
+    expect(h.mode().coversSystemLog).toBe(true)
+    expect(h.views).toHaveLength(0)
+    h.app.session.onSaveError!('Disk full')
+    expect(h.page.banner()).toBe(NOTICE)
+    h.page.button()!.click()
+    expect(h.page.banner()).toBeUndefined()
+    font.reject(new Error('Missing font'))
+    await h.view.mounted
+    await Promise.all(h.views[0]!.pending)
+    expect(h.mode().coversSystemLog).toBe(false)
+    expect(h.failure).not.toHaveBeenCalled()
+    expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
+  } finally {
+    await h.shutdown()
+  }
+})
+
+test('a stalled font falls back only after its deadline and still needs the selected image', async () => {
+  jest.useFakeTimers()
+  const wallpaper = holdWallpaper()
+  const font = Promise.withResolvers<FontFace[]>()
+  const h = desktop(() => font.promise)
+  try {
+    const mode = h.mode()
+    mode.following({ extras: [] })
+    jest.advanceTimersByTime(FONT_LOAD_LIMIT_MS)
+    await Promise.resolve()
+    expect(mode.coversSystemLog).toBe(true)
+    expect(h.views).toHaveLength(0)
+    wallpaper.release()
+    await h.view.mounted
+    expect(mode.coversSystemLog).toBe(false)
+    expect(h.views).toHaveLength(1)
+  } finally {
+    jest.useRealTimers()
+    wallpaper.release()
+    await h.shutdown()
+  }
+})
+
+test('a late decode after reattachment cannot reveal the replacement or admit a second shell', async () => {
+  const previous = holdWallpaper()
+  const h = desktop()
+  const current = holdWallpaper()
+  try {
+    await h.start()
+    expect(h.mode().coversSystemLog).toBe(true)
+    h.view.dispose()
+    expect(previous.cancel).toHaveBeenCalledTimes(1)
+    const replacement = h.attach()
+    expect(current.decode).toHaveBeenCalledTimes(1)
+    previous.release()
+    await nextMacrotask()
+    expect(h.views).toHaveLength(0)
+    expect(h.mode().coversSystemLog).toBe(true)
+    current.release()
+    await replacement.mounted
+    await Promise.all(h.views[0]!.pending)
+    expect(h.mode().coversSystemLog).toBe(false)
+    expect(h.views).toHaveLength(1)
+    expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
+  } finally {
+    previous.release()
+    current.release()
+    await h.shutdown()
+  }
+})
+
+test('stopping during decode prevents a late reveal and leaves the next attempt in control', async () => {
+  const wallpaper = holdWallpaper()
+  const h = desktop()
+  try {
+    const mode = h.mode()
+    mode.following({ extras: [] })
+    expect(mode.coversSystemLog).toBe(true)
+    mode.stopped()
+    expect(mode.coversSystemLog).toBe(false)
+    mode.status('Opening workspace', true)
+    wallpaper.release()
+    await nextMacrotask()
+    expect(h.views).toHaveLength(0)
+    expect(mode.coversSystemLog).toBe(true)
+    mode.following({ extras: [] })
+    await h.view.mounted
+    expect(mode.coversSystemLog).toBe(false)
+    expect(h.views).toHaveLength(1)
+  } finally {
+    wallpaper.release()
     await h.shutdown()
   }
 })

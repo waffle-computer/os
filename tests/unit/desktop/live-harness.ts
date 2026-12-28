@@ -13,6 +13,7 @@ import { SessionStart } from '../../../src/ui/session-start'
 import type { DesktopPresentation, ShellUiContext } from '../../../src/ui/shell/ui'
 import type { CardLookValue } from '../../../src/wm'
 import { fixture } from '../fixture'
+import { installPageGlobals } from '../fixtures/page-globals'
 import {
   desktopPage,
   openControlledFakeTerminal,
@@ -32,11 +33,26 @@ interface Installed {
   readonly pending: Promise<unknown>[]
 }
 
+/** Use the real Settings loader and control only the result of browser image decoding. */
+export function holdWallpaper() {
+  const gate = Promise.withResolvers<void>()
+  const decode = mock(() => gate.promise)
+  const cancel = mock(() => {})
+  installPageGlobals({
+    Image: class {
+      decode = decode
+      removeAttribute = cancel
+    },
+  })
+  return { release: gate.resolve, cancel, decode }
+}
+
 /** Run PageHost, ShellBinding, ShellWm, Terminals and Session. Only the renderers are absent. */
-export function desktop() {
+export function desktop(loadFont?: FontFaceSet['load']) {
   const app = fixture()
   const page = desktopPage()
   const { roots, slots } = page
+  if (loadFont) Object.assign(roots.main.ownerDocument, { fonts: { load: loadFont } })
   Object.assign(roots.main.style, { getPropertyPriority: () => '' })
   const views: Installed[] = []
   const onCardLookChange = mock((_look: CardLookValue) => {})
@@ -49,6 +65,7 @@ export function desktop() {
   let reject = false
   let context: ShellUiContext
   let mode: LiveDesktop
+  let mounted: ReturnType<typeof Promise.withResolvers<void>>
   const mountBoot = mock<ConstructorParameters<typeof LiveDesktop>[2]>(() => {})
   const mount: ConstructorParameters<typeof LiveDesktop>[1] = (
     main,
@@ -65,6 +82,7 @@ export function desktop() {
     Object.assign(main.style, { getPropertyPriority: () => '' })
     const pending: Promise<unknown>[] = []
     views.push({ services, signal, wm, spaces, pending })
+    if (spaces.primary) mounted.resolve()
     onRelease(signal, services.settings.bind(main, services.setTerminalAppearance))
     if (reject) throw new Error('Interrupted controls')
     if (spaces.primary) spaces.initialize(services.settings.snapshot().layout)
@@ -90,7 +108,10 @@ export function desktop() {
   }
   const target = desktopTarget(presentation, { onCardLookChange })
   const host = createShellHost({ roots, target, pageKeys: true, onPresentationError: failure })
-  const attach = () => host.attach(slots, target.defaults)
+  const attach = () => {
+    mounted = Promise.withResolvers<void>()
+    return { ...host.attach(slots, target.defaults), mounted: mounted.promise }
+  }
   const view = attach()
 
   async function start(wayland?: WaylandRuntimePort) {
@@ -113,7 +134,7 @@ export function desktop() {
     await boot.mock.results[0]!.value
     expect(compositor).toHaveBeenCalledTimes(1)
     expect(app.session.state.phase).toBe(Phase.Ready)
-    await Promise.all(views[0]!.pending)
+    if (views[0]) await Promise.all(views[0].pending)
   }
   return {
     app,
