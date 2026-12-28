@@ -162,7 +162,12 @@ export class LocalTerminals {
     console.onFailed = (error, startup) => {
       failure = { error, errno: startup?.errno, file: startup?.file }
     }
-    console.onExited = () => this.host.onPrimaryExited?.(failure)
+    console.onExited = () => {
+      // Automatic power-off revokes every grant. Let viewers take the last answer first.
+      void shared.settled.then(() => {
+        if (!this.over.signal.aborted) notifySafely(() => this.host.onPrimaryExited?.(failure))
+      })
+    }
     this.attachTerminal(console)
     this.nameShell(console)
     return io
@@ -263,7 +268,6 @@ export class LocalTerminals {
 
   private shellGone(entry: TrackedTerminal): void {
     if (this.over.signal.aborted || entry.closed) return
-    this.retireTerminal(entry)
     this.finishTerminalDrain(entry)
   }
 
@@ -277,6 +281,7 @@ export class LocalTerminals {
     this.terminals.set(entry.key, entry)
     io.onError = (error) => this.handleTerminalOutputError(entry, error)
     io.onEnd = () => {
+      this.shares.finish(entry.shared, this.shareTerminals)
       this.shareTerminals()
       this.unbindReply(entry)
     }
@@ -336,6 +341,8 @@ export class LocalTerminals {
   }
 
   private finishTerminalDrain(entry: TrackedTerminal, failure?: ShellFailure): void {
+    this.shares.finish(entry.shared, this.shareTerminals)
+    this.retireTerminal(entry)
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.retired) return
@@ -369,7 +376,6 @@ export class LocalTerminals {
     this.terminalClosures.exited(key)
     if (!entry) return
     entry.handshakeDone = true
-    this.retireTerminal(entry)
     this.finishTerminalDrain(entry, failure)
   }
 
@@ -399,7 +405,6 @@ export class LocalTerminals {
       if (entry.pid !== undefined && !entry.primary) this.watchShell(entry, entry.pid)
       if (entry.handshakeDone || entry.closed || entry === sought) continue
       entry.handshakeDone = true
-      this.retireTerminal(entry)
       this.finishTerminalDrain(entry, reason ? { error: reason } : undefined)
     }
   }

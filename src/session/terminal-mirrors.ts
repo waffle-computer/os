@@ -1,5 +1,7 @@
 import {
+  Errno,
   PresenceRole,
+  VfsErrnoError,
   type JsonValue,
   type RemoteTerminal,
   type RuntimeView,
@@ -38,10 +40,11 @@ interface Source {
 
 interface Binding {
   readonly remote: RemoteTerminal
-  readonly format: string
+  readonly source: Source
   offer?: MirroredTerminalOffer
   console?: { readonly display: MirrorDisplay; readonly signal: ShellSignal }
   io?: TerminalIo
+  draining?: boolean
   closing?: Promise<void>
 }
 
@@ -83,7 +86,7 @@ function targets({ membership, view, leader, dismissed }: Source, windowed: bool
     const remote = grants.get(id)
     if (remote && !remote.readOnly) wanted.set(remote, !windowed && id === published.console)
   }
-  return wanted
+  return { wanted, grants, console: windowed ? null : published.console }
 }
 
 /** Owns only the local ends of a follower's grants. Presence owns the view itself. */
@@ -130,7 +133,6 @@ export class TerminalMirrors {
       this.source = undefined
       if (prior.view.onStateChange === prior.changed) prior.view.onStateChange = undefined
       if (prior.view.onTerminalsChange === prior.changed) prior.view.onTerminalsChange = undefined
-      for (const binding of this.live.values()) void this.retire(binding)
     }
     if (membership && view) {
       const changed = () => {
@@ -147,24 +149,16 @@ export class TerminalMirrors {
     // Aborting a parser can synchronously replace grants and publish a newer snapshot.
     const revision = ++this.revision
     const source = this.source
-    const wanted = source && targets(source, this.windowed())
+    const next = source && targets(source, this.windowed())
     for (const binding of this.live.values()) {
-      const primary = wanted?.get(binding.remote)
-      if (
-        primary !== Boolean(binding.console) ||
-        (primary && binding.console?.display !== this.primary.output)
-      )
-        void this.retire(binding)
+      if (!this.retain(binding, next)) void this.retire(binding)
       if (revision !== this.revision) return
     }
     let console: ShellSignal | undefined
     const extras: MirroredTerminalOffer[] = []
-    for (const [remote, primary] of wanted ?? []) {
+    for (const [remote, primary] of next?.wanted ?? []) {
       if (!source || this.retired.has(remote)) continue
-      const binding = this.live.get(remote) ?? {
-        remote,
-        format: source.membership.terminalFormat,
-      }
+      const binding = this.live.get(remote) ?? { remote, source }
       if (source.dismissed.has(remote.id)) {
         void this.retire(binding)
         if (revision !== this.revision) return
@@ -183,6 +177,24 @@ export class TerminalMirrors {
       return
     this.snapshot = console || extras.length ? { console, extras } : undefined
     this.changed()
+  }
+
+  /** A removed grant can still have a final answer. Keep its mount until the reader settles. */
+  private retain(binding: Binding, next: ReturnType<typeof targets>): boolean {
+    const { remote, source, io } = binding
+    if (!next || source !== this.source) return false
+    if (binding.console && binding.console.display !== this.primary.output) return false
+    const primary = Boolean(binding.console)
+    if (!binding.draining && next.wanted.get(remote) === primary) return true
+    // A replacement or explicit presentation change can overtake an unfinished read.
+    if (!io || next.grants.has(remote.id)) return false
+    if (primary && next.console && next.console !== remote.id) return false
+    next.wanted.set(remote, primary)
+    if (!binding.draining) {
+      binding.draining = true
+      void io.drainMirror()
+    }
+    return true
   }
 
   private attachConsole(binding: Binding): ShellSignal | undefined {
@@ -224,16 +236,29 @@ export class TerminalMirrors {
     binding.io = io
     io.onEnd = () => this.ended(binding)
     io.onError = (error) => this.ended(binding, { error })
-    return io.attachMirror(binding.remote, display, binding.format, () => {
-      if (this.live.get(binding.remote) === binding) changed()
-    })
+    return io.attachMirror(
+      binding.remote,
+      display,
+      binding.source.membership.terminalFormat,
+      () => {
+        if (this.live.get(binding.remote) === binding) changed()
+      },
+    )
   }
 
   private ended(binding: Binding, failure?: { error: unknown }): void {
     if (this.live.get(binding.remote) !== binding) return
     void this.retire(binding)
     this.refresh()
-    if (failure) this.failed(failure.error)
+    if (!failure) return
+    const { error } = failure
+    if (
+      binding.draining &&
+      error instanceof VfsErrnoError &&
+      (error.errno === Errno.EACCES || error.errno === Errno.EPIPE)
+    )
+      return
+    this.failed(error)
   }
 
   private dismiss(binding: Binding): Promise<void> {

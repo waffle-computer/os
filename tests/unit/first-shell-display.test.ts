@@ -252,6 +252,66 @@ test('a Desktop log follows live changes and keeps its final sink during drain',
   }
 })
 
+test('an exiting console stays published across a new grant until its output settles', async () => {
+  using control = spyOn(HostControlServer, 'bind')
+  await using live = await leader()
+  const { session, boot } = live
+  const report = control.mock.calls[0]![1].onLifecycleEvent
+  const printing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const exited = Promise.withResolvers<void>()
+  const seen: Uint8Array[] = []
+  session.output = {
+    write(bytes) {
+      seen.push(bytes)
+      if (seen.length !== 2) return
+      printing.resolve()
+      return release.promise
+    },
+  }
+  session.onPrimaryExited = () => exited.resolve()
+  try {
+    const handle = boot.consoleHandle
+    handle.pushOutput(replay)
+    await session.console.ready
+    const primary = live.grants()[0]!.terminal
+    const final = encode('last')
+    handle.pushOutput(QUERY)
+    await printing.promise
+    handle.pushOutput(final)
+    report({
+      event: LifecycleEvent.TtyExited,
+      tty: '/dev/console',
+      generation: handle.generation,
+      pid: 4,
+      status: 0,
+    })
+    expect(live.grants().map(({ terminal }) => terminal.id)).toEqual([primary.id])
+    const port = await session.openExtraTerminal(geometry, {
+      output: firstDisplay().display,
+      onExited() {},
+    })
+    const extra = boot.extraHandles[0]!
+    report({
+      event: LifecycleEvent.TtyStarted,
+      tty: extra.slavePath,
+      generation: extra.generation,
+      pid: 5,
+    })
+    extra.pushOutput(replay)
+    await port!.io.ready
+    const after = live.grants()
+    expect(after).toHaveLength(2)
+    expect(after[0]!.terminal).toBe(primary)
+    release.resolve()
+    await exited.promise
+    expect(seen).toEqual([replay, QUERY, final])
+    expect(live.grants()).toEqual([after[1]!])
+  } finally {
+    release.resolve()
+  }
+})
+
 test('Console and an extra PTY checkpoint their own accepted bytes and effective grids', async () => {
   using shared = spyOn(workspaces, 'shareTerminal')
   const primary = firstDisplay()
