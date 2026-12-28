@@ -1,5 +1,4 @@
 import { touchKeyText } from '../terminal/key-input'
-import { LayerKind, MAIN_OUTPUT, type CardFooter, type WmFrame } from '../wm'
 import { Controls } from './shell/controls'
 
 export interface TouchKeysView {
@@ -150,15 +149,16 @@ export interface TouchKeysMountOptions {
   readonly defer?: boolean
 }
 
-/**
- * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
- * frame has a terminal to type into, and stays in place but out of reach while the overview
- * covers the windows, so opening the overview never resizes them. The overview's cards show it
- * under their terminals, where it moves with them. It also stays while `held`: an app in front is
- * about to say whether the on-screen keyboard is for it, which resizes the windows as well, and both
- * belong in one resize.
- */
-export class TouchKeys implements CardFooter {
+export interface TouchKeysState {
+  /** A local terminal can take typing. */
+  readonly available: boolean
+  /** Preserve an already visible row while waiting for the next keyboard resize. */
+  readonly held: boolean
+  /** Reserve the row's space but prevent interaction. */
+  readonly suspended: boolean
+}
+
+export class TouchKeys {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl = new Set<HTMLButtonElement>()
@@ -344,15 +344,13 @@ export class TouchKeys implements CardFooter {
     this.#row.toggleAttribute(COVERED, covered)
   }
 
-  render(frame: WmFrame, held: boolean): void {
-    const local = !frame.focusedId || frame.windows.get(frame.focusedId)?.output === MAIN_OUTPUT
-    this.#available = local && frame.keysVisible
+  render({ available, held, suspended }: TouchKeysState): void {
+    this.#available = available
     this.syncControl()
-    const shown = this.#available || (local && held && !this.#row.hidden)
+    const shown = available || (held && !this.#row.hidden)
     if (this.#row.hidden === shown) this.#row.hidden = !shown
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state
-    const suspended = frame.layers.some((layer) => layer.kind === LayerKind.Overview)
     if (this.#row.inert !== suspended) this.#row.inert = suspended
   }
 }

@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { TouchKeys, type KeyTarget, type TouchKeysBuilder } from '../../src/ui/accessory'
-import { defaultTouchKeys } from '../../src/ui/defaults'
-import { LayerKind, type LayerKindValue, type WmFrame } from '../../src/wm'
+import { defaultTouchKeys } from '../../src/ui/shared-defaults'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 function createTouchKeysFixture() {
@@ -27,10 +26,7 @@ function createTouchKeysFixture() {
 function touchKeys(build: TouchKeysBuilder = defaultTouchKeys) {
   const { keys, row, owner, state } = createTouchKeysFixture()
   keys.mount(build)
-  const render = (...kinds: LayerKindValue[]) => {
-    const layers = kinds.map((kind) => ({ kind }))
-    keys.render({ keysVisible: true, layers } as unknown as WmFrame, false)
-  }
+  const render = (suspended = false) => keys.render({ available: true, held: false, suspended })
   const inUse = () => !row.hasAttribute('data-covered') && !row.inert
   return { keys, render, inUse, row, owner, state }
 }
@@ -48,15 +44,25 @@ function client(armed: boolean, focus = () => {}) {
 }
 
 test('the row gives way to the picker’s cards, and comes back with the app', () => {
-  const { keys, render, inUse } = touchKeys()
+  const { keys, render, inUse, state, row } = touchKeys()
+  const target = client(false)
+  state.target = target
+  const button = row.querySelector('button')!
   render()
   expect(inUse()).toBe(true)
-  render(LayerKind.Overview)
+  render(true)
+  button.click()
+  expect(row.hidden).toBe(false)
+  expect(target.sent).toBeEmpty()
   keys.cover(true)
   expect(inUse()).toBe(false)
   render()
+  button.click()
+  expect(target.sent).toBeEmpty()
   keys.cover(false)
   expect(inUse()).toBe(true)
+  button.click()
+  expect(target.sent).toEqual(['Escape'])
 })
 
 test('disposing touch keys retires their controls and leaves unrelated children alone', () => {
@@ -85,7 +91,7 @@ test('Ctrl reflects the current terminal on selection and on unselected latch ch
   render()
   expect(ctrl.ariaPressed).toBe('true')
   state.target = client(false)
-  render(LayerKind.Launcher)
+  render()
   expect(ctrl.ariaPressed).toBe('false')
   ctrl.click()
   first.keys.toggleControl()
@@ -140,7 +146,7 @@ test('a held gap takes space without typing into the previous client', () => {
   const target = client(false)
   state.target = target
   render()
-  keys.render({ keysVisible: false, layers: [] } as unknown as WmFrame, true)
+  keys.render({ available: false, held: true, suspended: false })
   expect(row.hidden).toBe(false)
   row.querySelector('button')!.click()
   expect(target.sent).toEqual([])
@@ -465,14 +471,13 @@ test('rebinding a key during focus cancels only the retired activation', () => {
     expect(row.ownerDocument.body.listenerCount(type)).toBe(0)
 })
 
-test('a terminal in another document cannot enable the opener touch row', () => {
-  const { row, keys } = touchKeys()
-  const windows = new Map([['one', { output: 'child' }]])
-  const frame = { keysVisible: true, layers: [], focusedId: 'one', windows }
-  keys.render(frame as unknown as WmFrame, false)
+test('a held row cannot reveal previously hidden keys', () => {
+  const { row, keys, render } = touchKeys()
+  keys.render({ available: false, held: false, suspended: false })
   expect(row.hidden).toBe(true)
-  windows.set('one', { output: 'main' })
-  keys.render(frame as unknown as WmFrame, false)
+  keys.render({ available: false, held: true, suspended: false })
+  expect(row.hidden).toBe(true)
+  render()
   expect(row.hidden).toBe(false)
 })
 
@@ -534,7 +539,7 @@ test('deferred touch keys stay unmounted on fine pointer and mount on coarse med
 
   const target = client(true)
   state.target = target
-  keys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+  keys.render({ available: true, held: false, suspended: false })
   expect(row.children).toHaveLength(0)
 
   setCoarse(true)
@@ -615,7 +620,7 @@ for (const wake of ['touch pointerdown', 'coarse media change'] as const) {
       },
     )
     secondKeys.mount(defaultTouchKeys, { defer: true })
-    secondKeys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+    secondKeys.render({ available: true, held: false, suspended: false })
     expect(main.listenerCount('pointerdown')).toBe(1)
     expect(mediaListeners.size).toBe(1)
 

@@ -6,7 +6,6 @@ import type { TypedInput } from '../../src/terminal/key-input'
 import { EarlyField } from '../../src/ui/early-field'
 import { EarlyInput } from '../../src/ui/early-input'
 import { TouchKeys, type KeyTarget, type TouchKeysBuilder } from '../../src/ui/accessory'
-import type { WmFrame } from '../../src/wm'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
@@ -231,7 +230,7 @@ test('custom chords preserve startup typing unless the guest gets a genuine inte
   const buttons: HTMLButtonElement[] = []
   try {
     keys.mount(chordButtons(buttons))
-    keys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+    keys.render({ available: true, held: false, suspended: false })
     field.keys.press('KeyB', false, 'b')
     field.keys.press('KeyC', true, 'с')
     field.keys.press('KeyY', false, 'y')
