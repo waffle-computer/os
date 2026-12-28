@@ -6,7 +6,8 @@ import {
   resolveShellMode,
   SHELL_STORAGE_KEY,
 } from '../../src/ui/shell/mode'
-import { CardLook, ShellMode } from '../../src/wm/core'
+import { ShellMode } from '../../src/shell-mode'
+import { CardLook } from '../../src/wm/core'
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
   const values = new Map(Object.entries(initial))

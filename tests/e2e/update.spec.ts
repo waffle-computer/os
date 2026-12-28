@@ -1,5 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { BUILD_META } from '../../scripts/preview-contract'
+import { PageLoad } from '../../scripts/update-contract'
+import { ShellMode } from '../../src/shell-mode'
 import { CHECKING_UPDATE, RELOAD, UPDATED } from '../../src/update/panic'
 import { navigate } from './navigation'
 import { command, screen } from './console'
@@ -52,8 +54,14 @@ async function cross(page: Page, site: Site, path = '/?shell=console#home') {
     )
   })
   const target = site.origin + path
-  await Promise.all([navigate(page, target), site.switch()])
+  await Promise.all([navigate(page, target), switchBuild(page, site)])
   return events
+}
+
+async function switchBuild(page: Page, site: Site) {
+  if (site.expireAfterMount)
+    await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Console)
+  await site.switch()
 }
 
 /**
@@ -70,7 +78,7 @@ function expectProof(site: Site, scenario: Scenario) {
     return heads
   }
   expect(heads).not.toEqual([])
-  const required = scenario === Scenario.Expire ? site.loader.concat(site.console) : site.loader
+  const required = scenario === Scenario.Expire ? site.loader.concat(site.terminal) : site.loader
   for (const { path, status } of heads) {
     expect(status).toBe(404)
     expect(required).toContain(path)
@@ -110,14 +118,17 @@ test('an old network import survives the cutover with retained files', async ({ 
 
 const networkIsolated: readonly string[] = [Target.NetworkDependency]
 const isolated: readonly string[] = [
-  'terminal-io',
+  Target.SharedDependency,
+  PageLoad.Page,
+  Target.PageStyle,
+  PageLoad.Console,
   Target.Network,
   'machine',
   'system',
   'first',
   'terminals',
 ].concat(networkIsolated)
-for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
+for (const name of ['index', PageLoad.Session].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     const scenario = isolated.includes(name) ? Scenario.Isolated : Scenario.Expire
     await using site = await switchSite(stages, name, scenario)
@@ -161,7 +172,7 @@ for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
 test('a system file that expired while the boot menu was open offers one explicit reload', async ({
   page,
 }) => {
-  // The boot menu names no files, so the import itself is the first to miss this one.
+  // The menu waits until the user chooses a target to request any system file.
   await using site = await switchSite(stages, 'machine', Scenario.Isolated)
   test.setTimeout(HANG_CAP)
   await navigate(page, site.origin + '/?boot=menu')
@@ -175,7 +186,7 @@ test('a system file that expired while the boot menu was open offers one explici
 test('an expired session offers one explicit reload when the console fails first', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
+  await using site = await switchSite(stages, PageLoad.Session, Scenario.ConsoleFirst)
   await cross(page, site)
   await expect(page.getByText(CHECKING_UPDATE).first()).toBeVisible()
   expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 502 })
@@ -193,14 +204,16 @@ test('an expired session offers one explicit reload when the console fails first
 for (const [name, scenario] of [
   [Target.Emulator, Scenario.Isolated],
   [Target.Bridge, Scenario.Isolated],
-  [Target.Renderers, Scenario.Isolated],
+  [Target.Canvas, Scenario.Isolated],
+  [Target.DesktopRenderers, Scenario.Isolated],
   [Target.Emulator, Scenario.Expire],
 ] as const) {
-  test(`a console whose ${name} expired offers one explicit reload (${scenario})`, async ({
+  const mode = name === Target.DesktopRenderers ? ShellMode.Desktop : ShellMode.Console
+  test(`${mode} offers one explicit reload when ${name} expires (${scenario})`, async ({
     page,
   }) => {
     await using site = await switchSite(stages, name, scenario)
-    await cross(page, site)
+    await cross(page, site, `/?shell=${mode}#home`)
     await expect(button(page)).toBeVisible()
     await expect(button(page)).toHaveCount(1)
     await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
@@ -259,7 +272,7 @@ test('an offline console keeps the panic and opens once the network is back', as
 
 for (const [name, failure] of [
   [Target.Emulator, 'Kernel panic'],
-  ['browser', 'Retry'],
+  [PageLoad.Session, 'Retry'],
   [Target.Network, 'Retry'],
   ['index', 'Retry'],
 ] as const) {
@@ -280,8 +293,8 @@ for (const [name, failure] of [
 }
 
 for (const [name, action] of [
-  ['desktop', 'manual boot'],
-  ['browser', 'workspace reset'],
+  [PageLoad.Console, 'manual boot'],
+  [PageLoad.Session, 'workspace reset'],
 ] as const) {
   test(`a slow check during ${action} replaces the firmware error with one reload offer`, async ({
     page,
@@ -290,7 +303,7 @@ for (const [name, action] of [
     await using site = await switchSite(stages, name, Scenario.SlowCheck)
     await navigate(page, site.origin + '/?boot=menu')
     const boot = page.locator('#bootloader')
-    if (name === 'browser') {
+    if (name === PageLoad.Session) {
       await page.getByRole('button', { name: /Reset workspace/ }).click()
       const reset = boot.getByRole('button', { name: /^Reset \/home\/user$/i })
       await Promise.all([reset.click(), site.switch()])
@@ -336,7 +349,7 @@ test('Retry of the entry ends its check while the page loads again', async ({ pa
 test('a slow check of the session outlives a console that fails for another reason', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, 'browser', Scenario.SlowSession)
+  await using site = await switchSite(stages, PageLoad.Session, Scenario.SlowSession)
   await cross(page, site)
   const panic = page.locator('#panic')
   await expect(panic).toContainText('Kernel panic')
@@ -435,7 +448,7 @@ test('the console opens from Wasm files that the server gives no Wasm type', asy
 
 test('a stalled session import cannot hide a console failure', async ({ page }) => {
   test.setTimeout(HANG_CAP)
-  await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
+  await using site = await switchSite(stages, PageLoad.Session, Scenario.ConsoleFirst)
   await navigate(page, site.origin + '/?boot=menu')
   const consoleButton = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
   await Promise.all([consoleButton.click(), site.switch()])
@@ -485,7 +498,7 @@ test('an entry without a connection offers Retry', async ({ page }) => {
 })
 
 for (const [name, scenario] of [
-  ['bootloader', Scenario.Expire],
+  [PageLoad.Bootloader, Scenario.Expire],
   [Target.MenuStyle, Scenario.Isolated],
 ] as const) {
   test(`an expired ${name} offers one explicit reload and hides the firmware overlay`, async ({
@@ -518,23 +531,23 @@ for (const [name, scenario] of [
   })
 }
 
-test('an expired presentation offers Reload before a desktop session can start', async ({
-  page,
-}) => {
-  await using site = await switchSite(stages, Target.Presentation, Scenario.Isolated)
-  await cross(page, site, '/?shell=desktop')
-  await expect(button(page)).toBeVisible()
-  await expect(page.locator('#bootloader')).toBeHidden()
-  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
-  expectProof(site, Scenario.Isolated)
-  expect(site.documents).toBe(1)
-})
+for (const name of [PageLoad.Desktop, PageLoad.Presentation]) {
+  test(`an expired ${name} offers Reload before a Desktop session can start`, async ({ page }) => {
+    await using site = await switchSite(stages, name, Scenario.Isolated)
+    await cross(page, site, '/?shell=desktop')
+    await expect(button(page)).toBeVisible()
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    expectProof(site, Scenario.Isolated)
+    expect(site.documents).toBe(1)
+  })
+}
 
-test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
+test('a transient Console chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
   page,
 }) => {
   test.setTimeout(HANG_CAP)
-  await using site = await switchSite(stages, 'desktop', Scenario.Gateway)
+  await using site = await switchSite(stages, PageLoad.Console, Scenario.Gateway)
   await navigate(page, site.origin + '/?boot=menu')
   const consoleBtn = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
   await expect(consoleBtn).toBeVisible()
@@ -550,8 +563,8 @@ test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cl
 test('a speculative miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {
-  // No start names this file, so the first request for it comes from the code that throws.
-  await using site = await switchSite(stages, 'watching', Scenario.Evaluate)
+  // Console never asks for Desktop, so the first request comes from the code that throws.
+  await using site = await switchSite(stages, PageLoad.Desktop, Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')
@@ -567,7 +580,7 @@ test('a speculative miss during evaluation cannot explain a network exception', 
 test('a required file that failed and then loaded cannot explain an exception', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, 'style', Scenario.Recovered)
+  await using site = await switchSite(stages, Target.PageStyle, Scenario.Recovered)
   const events = await cross(page, site)
   await expect(page.locator('#panic')).toContainText('Evaluation failed')
   // A check would start in the same step as this event, before the panic is there.
@@ -582,7 +595,7 @@ test('a required file that failed and then loaded cannot explain an exception', 
 test('a required file that loaded and is missing later offers one explicit reload', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, 'style', Scenario.LostAgain)
+  await using site = await switchSite(stages, Target.PageStyle, Scenario.LostAgain)
   const events = await cross(page, site)
   await expect(button(page)).toBeVisible()
   expect(events).toContain(`update-test link ${site.origin}${site.target}`)
@@ -594,7 +607,7 @@ test('a required file that loaded and is missing later offers one explicit reloa
 
 for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
   test(`a retained import after a ${scenario} response keeps Retry`, async ({ page }) => {
-    await using site = await switchSite(stages, 'browser', scenario)
+    await using site = await switchSite(stages, PageLoad.Session, scenario)
     await cross(page, site)
     await expect(button(page, 'Retry')).toBeVisible()
     await expect(button(page)).toHaveCount(0)
@@ -609,8 +622,8 @@ async function unverified(page: Page, site: Site) {
 }
 
 test('an ignored speculative preload cannot offer an update', async ({ page }) => {
-  // Only a following tab loads the terminal viewer.
-  await using site = await switchSite(stages, 'watching', Scenario.Ignore)
+  // Missing graphics code is unrelated to the text renderer.
+  await using site = await switchSite(stages, Target.DesktopRenderer, Scenario.Ignore)
   await cross(page, site)
   await ready(page)
   await unverified(page, site)
@@ -624,7 +637,7 @@ test('an expired Worker keeps ordinary boot recovery', async ({ page }) => {
 })
 
 test('a second stale document also needs an explicit click', async ({ page }) => {
-  await using site = await switchSite(stages, 'browser', Scenario.Stale)
+  await using site = await switchSite(stages, PageLoad.Session, Scenario.Stale)
   await cross(page, site)
   await Promise.all([page.waitForEvent('framenavigated'), button(page).click()])
   await expect(button(page)).toBeVisible()
@@ -638,8 +651,9 @@ test('Later keeps the shell usable and a second live miss saves the home file', 
 }) => {
   test.setTimeout(HANG_CAP)
   await using site = await switchSite(stages, Target.Network, Scenario.Live)
-  await navigate(page, site.origin + '/?shell=console#live')
+  await navigate(page, site.origin + '/?shell=desktop#live')
   await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Desktop)
   const marker = crypto.randomUUID()
   await command(page, 'echo ' + marker + ' > saved')
   await page.evaluate(() => window.dispatchEvent(new Event('first-live')))
@@ -661,7 +675,7 @@ test('explicit reload leaves the same-origin opener and existing workspace tabs 
   page,
 }) => {
   test.setTimeout(HANG_CAP)
-  await using site = await switchSite(stages, 'browser')
+  await using site = await switchSite(stages, PageLoad.Session)
   const quiet = site.origin + '/notices/ghostty-webgpu/LICENSE.txt'
   await navigate(page, quiet)
   const popup = page.waitForEvent('popup')
@@ -672,7 +686,8 @@ test('explicit reload leaves the same-origin opener and existing workspace tabs 
     document.title = 'Opener still here'
     window.open(target)
   }, url)
-  const [child] = await Promise.all([popup, site.switch()])
+  const child = await popup
+  await switchBuild(child, site)
   await expect(button(child)).toBeVisible()
   expect(await child.evaluate(() => window.opener !== null)).toBe(true)
 

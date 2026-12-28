@@ -20,7 +20,7 @@ import {
   type State,
 } from '../../src/session/state'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm/core'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,

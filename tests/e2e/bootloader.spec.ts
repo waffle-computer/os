@@ -1,9 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { PageLoad, type Owner } from '../../scripts/update-contract'
+import { SystemLoad } from '../../src/session/load'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { requiredAssets } from '../required-assets'
+import { bootStyle, entry as assetEntry } from './boot-assets'
 import { command, runShellCapture } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -16,7 +18,6 @@ import {
   open,
   ready,
   sessionState,
-  SESSION_MODULE,
   test,
   WorkspaceProfile,
 } from './workspace'
@@ -24,10 +25,7 @@ import {
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HANG_CAP = 180_000
-const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
-const TERMINAL_WASM = /\/assets\/ghostty-vt-.*\.wasm$/
-const PRESENTATION = requiredAssets('dist', PageLoad.Presentation)[0]!
-const FIRMWARE = requiredAssets('dist', PageLoad.Bootloader)[0]!
+const sharedPage = () => '**' + assetEntry(PageLoad.Page)
 
 function desktopButton(page: Page) {
   return page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })
@@ -65,17 +63,6 @@ function backButton(page: Page) {
   return page.getByRole('button', { name: /back/i })
 }
 
-function trackLazyRequests(page: Page): string[] {
-  const lazyRequests: string[] = []
-  page.on('request', (request) => {
-    const url = request.url()
-    if (DESKTOP_MODULE.test(url) || TERMINAL_WASM.test(url) || SESSION_MODULE.test(url)) {
-      lazyRequests.push(url)
-    }
-  })
-  return lazyRequests
-}
-
 function trackAssetPaths(page: Page): Set<string> {
   const paths = new Set<string>()
   page.on('request', (request) => {
@@ -85,25 +72,19 @@ function trackAssetPaths(page: Page): Set<string> {
   return paths
 }
 
-async function desktopOrSessionOnlyGraph(page: Page): Promise<string[]> {
-  return page.evaluate(
-    ({ prefix, bootloader, desktop, presentation, session }) => {
-      const read = (owner: string) =>
-        (
-          document.querySelector<HTMLMetaElement>(`meta[name="${prefix}${owner}"]`)?.content ?? ''
-        ).split(' ')
-      const allowed = new Set(read(bootloader).filter(Boolean))
-      const combined = read(desktop).concat(read(presentation), read(session))
-      return Array.from(new Set(combined.filter((path) => path && !allowed.has(path))))
-    },
-    {
-      prefix: META_PREFIX,
-      bootloader: PageLoad.Bootloader,
-      desktop: PageLoad.Desktop,
-      presentation: PageLoad.Presentation,
-      session: PageLoad.Session,
-    },
-  )
+function expectFirmwareOnly(requests: Set<string>) {
+  const allowed = requiredAssets('dist', PageLoad.Bootloader)
+  const owners: Owner[] = Object.values(PageLoad)
+  const forbidden = owners
+    .concat(Object.values(SystemLoad))
+    .flatMap((owner) => requiredAssets('dist', owner))
+    .filter((path) => !allowed.includes(path))
+  expect(forbidden.filter((path) => requests.has(path))).toEqual([])
+}
+
+function expectNoDesktop(requests: Set<string>) {
+  expect(requests.has(assetEntry(PageLoad.Desktop))).toBe(false)
+  expect(requests.has(assetEntry(PageLoad.Presentation))).toBe(false)
 }
 
 async function expectMenuLoading(page: Page) {
@@ -118,10 +99,9 @@ async function expectMenuLoading(page: Page) {
 test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
   page,
 }) => {
-  const lazyRequests = trackLazyRequests(page)
   const requestedAssets = trackAssetPaths(page)
 
-  const firmware = await holdAsset(page, '**' + FIRMWARE)
+  const firmware = await holdAsset(page, '**' + assetEntry(PageLoad.Bootloader))
   try {
     await navigate(page, '/?shell=console&boot=menu', { waitUntil: 'commit' })
     await firmware.requested
@@ -151,16 +131,13 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   // Opening ?boot=menu never mutates saved preferences or injects forbidden landmarks.
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
   await expect(page.locator('header, nav, dialog, [role="alertdialog"]')).toHaveCount(0)
-  expect(lazyRequests).toEqual([])
-  const forbiddenGraph = await desktopOrSessionOnlyGraph(page)
-  expect(forbiddenGraph.length).toBeGreaterThan(0)
-  expect(forbiddenGraph.filter((path) => requestedAssets.has(path))).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 })
 
 test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({
   page,
 }) => {
-  const lazyRequests = trackLazyRequests(page)
+  const requestedAssets = trackAssetPaths(page)
 
   await page.addInitScript(() => {
     const copied: string[] = []
@@ -222,13 +199,13 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   })
   expect(afterState.names).toEqual([])
   expect(afterState.heldNames.some((name) => name.includes('waffle-os-running'))).toBe(false)
-  expect(lazyRequests).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 
   // Digit keys 1 and 2 are disabled inside Diagnostics.
   await page.keyboard.press('1')
   await page.keyboard.press('2')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
-  expect(lazyRequests).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 
   // Press 'c' to copy plain-text ASCII report.
   await page.keyboard.press('c')
@@ -259,12 +236,21 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   page,
 }) => {
   test.setTimeout(HANG_CAP)
+  const requests = trackAssetPaths(page)
   await navigate(page, '/?boot=menu')
   await expect(desktopButton(page)).toHaveAttribute('data-selected', 'true')
 
   await page.keyboard.press('ArrowDown')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
-  await page.keyboard.press('Enter')
+  // A manual selection starts both imports together.
+  const shared = await holdAsset(page, sharedPage())
+  try {
+    const target = page.waitForRequest('**' + assetEntry(PageLoad.Console))
+    await page.keyboard.press('Enter')
+    await Promise.all([shared.requested, target])
+  } finally {
+    shared.release()
+  }
 
   await ready(page)
   await expect(page.locator('#bootloader')).toBeHidden()
@@ -278,6 +264,8 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await ready(page)
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 
+  expectNoDesktop(requests)
+
   // Returning via ?boot=menu marks Console as DEFAULT; selecting Desktop switches and persists.
   await navigate(page, '/?boot=menu')
   await expect(consoleButton(page)).toContainText('DEFAULT')
@@ -285,10 +273,16 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await desktopButton(page).click()
 
   await ready(page)
+  expect(requests.has(assetEntry(PageLoad.Desktop))).toBe(true)
+  expect(requests.has(assetEntry(PageLoad.Presentation))).toBe(true)
   await expect(page.locator('#bootloader')).toBeHidden()
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
   expect(new URL(page.url()).search).toBe('')
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBe('desktop')
+
+  await page.reload()
+  await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
 })
 
 test('Halted banner shows [Boot] first and [Boot menu] second, and [Boot menu] shuts down cleanly into ?boot=menu', async ({
@@ -324,14 +318,15 @@ async function expectPhaseAInterrupt(
   trigger: (page: Page) => Promise<void>,
 ): Promise<void> {
   test.setTimeout(HANG_CAP)
-  const held = await holdAsset(page, '**/assets/desktop-*.js')
+  const requests = trackAssetPaths(page)
+  const held = await holdAsset(page, sharedPage())
   try {
     // WebKit and Firefox fire `load` only once the scripts that the page names have arrived.
     await navigate(page, '/', { waitUntil: 'commit' })
     await held.requested
     await expect(page.locator('#bootloader .boot-frame')).toBeVisible()
     await trigger(page)
-    // Menu opens immediately without waiting for the held desktop chunk.
+    // Menu opens immediately without waiting for the shared page.
     await expect(desktopButton(page)).toBeFocused()
     await expect(consoleButton(page)).toBeVisible()
   } finally {
@@ -340,13 +335,14 @@ async function expectPhaseAInterrupt(
   await consoleButton(page).click()
   await ready(page)
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
+  expectNoDesktop(requests)
 }
 
-test('Phase A F2 interrupts auto-boot while desktop chunk is held', async ({ page }) => {
+test('Phase A F2 interrupts auto-boot while the shared page is held', async ({ page }) => {
   await expectPhaseAInterrupt(page, (active) => active.keyboard.press('F2'))
 })
 
-test('Phase A [F2] Boot menu button interrupts auto-boot while desktop chunk is held', async ({
+test('Phase A [F2] Boot menu button interrupts auto-boot while the shared page is held', async ({
   page,
 }) => {
   await expectPhaseAInterrupt(page, (active) => active.locator('[data-boot-trigger]').click())
@@ -363,7 +359,7 @@ async function expectInlineMark(frame: Locator) {
 
 test('POST and its interrupt work before the entry module arrives', async ({ page }) => {
   const entry = await holdAsset(page, '**/assets/index-*.js')
-  const lazyRequests = trackLazyRequests(page)
+  const requestedAssets = trackAssetPaths(page)
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
     await entry.requested
@@ -382,7 +378,7 @@ test('POST and its interrupt work before the entry module arrives', async ({ pag
     entry.release()
   }
   await expect(desktopButton(page)).toBeFocused()
-  expect(lazyRequests).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 })
 
 // WebKit can withhold animation frames while imports are held. Check stability and the hit
@@ -409,18 +405,22 @@ async function checkInterruptedMenu(page: Page) {
 }
 
 async function interruptRetry(page: Page, touch: boolean) {
-  const firmware = await holdAsset(page, '**' + FIRMWARE)
-  const host = await holdAsset(page, '**/assets/desktop-*.js')
+  const firmware = await holdAsset(page, '**' + assetEntry(PageLoad.Bootloader))
+  const requests = trackAssetPaths(page)
+  const host = await holdAsset(page, sharedPage())
   const boot = page.locator('#bootloader')
   const panic = page.locator('#panic')
   try {
-    await page.route('**' + PRESENTATION, (route) => route.fulfill({ status: 503 }))
+    // Vite preloads the page script and waits for its CSS before importing it.
+    await page.route('**' + bootStyle(PageLoad.Page), (route) => route.fulfill({ status: 503 }), {
+      times: 1,
+    })
     await navigate(page, '/', { waitUntil: 'commit' })
     await Promise.all([firmware.requested, host.requested])
     await expect(panic).toContainText('Could not load the selected interface')
     await expect(boot).toBeHidden()
 
-    // Retry with the shared host still pending, without the failed Desktop presentation.
+    // Retry with a different saved choice while the shared script is still pending.
     await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
     if (touch) await tapDuringLoad(panic.getByRole('button', { name: 'Retry', exact: true }))
     else await page.keyboard.press('Enter')
@@ -435,7 +435,7 @@ async function interruptRetry(page: Page, touch: boolean) {
     if (touch) await tapDuringLoad(interrupt)
     else await page.keyboard.press('F2')
     await expectMenuLoading(page)
-    const response = page.waitForResponse(DESKTOP_MODULE)
+    const response = page.waitForResponse(sharedPage())
     host.release()
     await (await response).finished()
   } finally {
@@ -444,6 +444,8 @@ async function interruptRetry(page: Page, touch: boolean) {
   }
   await expect(consoleButton(page)).toBeFocused()
   await checkInterruptedMenu(page)
+  expectNoDesktop(requests)
+  expect(requests.has(assetEntry(PageLoad.Console))).toBe(false)
 }
 
 test('Enter retries POST and F2 interrupts it while firmware is still loading', async ({
@@ -452,10 +454,9 @@ test('Enter retries POST and F2 interrupts it while firmware is still loading', 
   await interruptRetry(page, false)
 })
 
-test('the POST selection survives a late Desktop import without starting the OS', async ({
-  page,
-}) => {
-  const held = await holdAsset(page, '**' + PRESENTATION)
+test('the POST selection survives a late page import without starting the OS', async ({ page }) => {
+  const requests = trackAssetPaths(page)
+  const held = await holdAsset(page, sharedPage())
   const boot = page.locator('#bootloader')
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
@@ -466,15 +467,42 @@ test('the POST selection survives a late Desktop import without starting the OS'
     await page.keyboard.press('ArrowDown')
     await expect(consoleButton(page)).toBeFocused()
     await expect(boot).toHaveAttribute('data-boot-state', 'menu')
-    const response = page.waitForResponse('**' + PRESENTATION)
+    const response = page.waitForResponse(sharedPage())
     held.release()
     await (await response).finished()
     await checkInterruptedMenu(page)
+    expectNoDesktop(requests)
     expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
     expect(await page.evaluate(async () => (await navigator.locks.query()).held)).toEqual([])
   } finally {
     held.release()
   }
+})
+
+test('a late Desktop import cannot replace Console after Retry', async ({ page }) => {
+  test.setTimeout(HANG_CAP)
+  const desktop = '**' + assetEntry(PageLoad.Desktop)
+  const held = await holdAsset(page, desktop)
+  try {
+    await page.route('**' + assetEntry(PageLoad.Presentation), (route) =>
+      route.fulfill({ status: 503 }),
+    )
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await held.requested
+    await expect(page.locator('#panic')).toContainText('Could not load the selected interface')
+    await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
+    const selected = page.waitForRequest('**' + assetEntry(PageLoad.Console))
+    await page.keyboard.press('Enter')
+    await selected
+    const response = page.waitForResponse(desktop)
+    held.release()
+    await (await response).finished()
+  } finally {
+    held.release()
+  }
+  await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
+  await expect(page.locator('#panic')).toBeHidden()
 })
 
 test('automatic Console shows POST under reduced motion and never fetches the desktop presentation', async ({
@@ -483,7 +511,7 @@ test('automatic Console shows POST under reduced motion and never fetches the de
   test.setTimeout(HANG_CAP)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const requests = trackAssetPaths(page)
-  const held = await holdAsset(page, '**/assets/desktop-*.js')
+  const held = await holdAsset(page, sharedPage())
   try {
     await navigate(page, '/?shell=console', { waitUntil: 'commit' })
     await held.requested
@@ -496,7 +524,30 @@ test('automatic Console shows POST under reduced motion and never fetches the de
   }
   await ready(page)
   await expect(page.locator('#bootloader')).toBeHidden()
-  expect(requests.has(PRESENTATION)).toBe(false)
+  expectNoDesktop(requests)
+})
+
+test('automatic Desktop retires F2 before loading the two Desktop entries together', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  const desktop = await holdAsset(page, '**' + assetEntry(PageLoad.Desktop))
+  const presentation = await holdAsset(page, '**' + assetEntry(PageLoad.Presentation))
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await Promise.all([desktop.requested, presentation.requested])
+    const boot = page.locator('#bootloader')
+    await expect(boot.locator('[data-boot-trigger]')).toBeDisabled()
+    await page.keyboard.press('F2')
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    await expect(boot.locator('.boot-note')).toHaveText('Loading Desktop…')
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+  } finally {
+    desktop.release()
+    presentation.release()
+  }
+  await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
 })
 
 test('default boot shows real terminal startup and runs a command in the first Desktop shell', async ({
@@ -788,7 +839,7 @@ test.describe('mobile 390x844 touch layout', () => {
 
   test('the first POST touch target stays in place through the menu handoff', async ({ page }) => {
     const entry = await holdAsset(page, '**/assets/index-*.js')
-    const presentation = await holdAsset(page, '**' + PRESENTATION)
+    const host = await holdAsset(page, sharedPage())
     try {
       await navigate(page, '/', { waitUntil: 'commit' })
       await entry.requested
@@ -797,7 +848,7 @@ test.describe('mobile 390x844 touch layout', () => {
       const first = (await trigger.boundingBox())!
       expect(first.height).toBeGreaterThanOrEqual(44)
       entry.release()
-      await presentation.requested
+      await host.requested
       const desktop = desktopButton(page)
       await expect(desktop).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => {}))
@@ -809,12 +860,12 @@ test.describe('mobile 390x844 touch layout', () => {
       expect((await desktop.boundingBox())!.y).toBe(row.y)
     } finally {
       entry.release()
-      presentation.release()
+      host.release()
     }
   })
 
   test('a tap near the edge of a POST row still opens that target', async ({ page }) => {
-    const held = await holdAsset(page, '**' + PRESENTATION)
+    const held = await holdAsset(page, sharedPage())
     try {
       await navigate(page, '/', { waitUntil: 'commit' })
       await held.requested

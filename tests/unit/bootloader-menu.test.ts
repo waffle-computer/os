@@ -18,7 +18,7 @@ import { formatDiagnosticsReport } from '../../src/bootloader/diagnostics'
 import { MenuActionKind, mountBootMenu, resolveMenuKey } from '../../src/bootloader/menu'
 import { FailedLoad } from '../../src/session/load'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm/core'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,
