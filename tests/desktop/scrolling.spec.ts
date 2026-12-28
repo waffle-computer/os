@@ -85,7 +85,9 @@ test('native pans and wheel strokes settle with motion enabled', async ({ page }
   const files = await centered(page, 'Files')
   await strip(page).evaluate((el, left) => el.scrollTo({ left, behavior: 'instant' }), editor - 80)
   expect(await centered(page, 'Editor')).toBe(editor)
-  await focused(page).locator('.wos-win-bar').hover()
+  // A hover retry can scroll the title to the right edge and select Files before the wheel.
+  await focused(page).locator('.wos-win-bar').hover({ scroll: 'none' })
+  expect(await offset(page)).toBe(editor)
   await page.mouse.wheel(0, -120)
   expect(await centered(page, 'Files')).toBe(files)
   await page.keyboard.press('Alt+Shift+KeyL')
