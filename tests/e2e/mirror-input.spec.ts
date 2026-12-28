@@ -1,6 +1,4 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
-import type { MirroredTerminalOffer } from '../../src/session/session'
-import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
@@ -15,6 +13,7 @@ import {
   task,
 } from './desktop-controls'
 import { softType } from './early'
+import { expectBlocked, holdMirror } from './mirror-gate'
 import { raw } from './raw'
 import { setVisibility, Visibility } from './visibility'
 import {
@@ -72,44 +71,6 @@ async function disconnect(other: Page) {
   await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
 }
 
-/** Intercept the display sink before the host consumes the new offer. */
-async function delayReplay(other: Page, console: boolean) {
-  const session = await current(other)
-  return session.evaluateHandle((s, primary) => {
-    const release = Promise.withResolvers<void>()
-    let entered = false
-    const delay =
-      (write: OutputSink): OutputSink =>
-      async (bytes) => {
-        entered = true
-        await release.promise
-        await write(bytes)
-      }
-    const output = s.output!
-    const changed = s.onChange!
-    const intercept = (offer: MirroredTerminalOffer) => {
-      s.onChange = changed
-      const open = offer.open
-      offer.open = (geometry, write) => open(geometry, delay(write))
-    }
-    if (primary) s.output = delay(output)
-    else
-      s.onChange = (state) => {
-        const offer = s.mirrors?.extras[0]
-        if (offer) intercept(offer)
-        changed(state)
-      }
-    return {
-      entered: () => entered,
-      resume() {
-        if (primary) s.output = output
-        s.onChange = changed
-        release.resolve()
-      },
-    }
-  }, console)
-}
-
 for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
   test(`a ${mode} mirror discards unadmitted IME edits before the next soft key`, async ({
     page,
@@ -122,15 +83,14 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await mirrorReady(other)
     const cdp = await other.context().newCDPSession(other)
     await disconnect(other)
-    const gate = await delayReplay(other, mode === ShellMode.Console)
+    await using gate = await holdMirror(other, { extra: mode === ShellMode.Desktop })
     try {
       await setVisibility(other, Visibility.Visible)
-      await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
-      await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
+      await expectBlocked(other, gate)
       await compose(cdp, '未')
       await cdp.send('Input.insertText', { text: '未' })
     } finally {
-      await gate.evaluate((g) => g.resume())
+      await gate.evaluate((g) => g.restore())
     }
     await mirrorReady(other)
     await rendered(other)

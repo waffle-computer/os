@@ -1,38 +1,14 @@
 import { expect, type Page } from '@playwright/test'
 import { command, rendered, screen, start, submit } from './console'
+import { watchOutput } from './terminal-output'
 import { current, test } from './workspace'
-
-/** Bytes the shell sends Terminal 1 from now on. `take` returns them and starts over. */
-async function shellOutput(page: Page) {
-  const owner = await current(page)
-  const tap = await owner.evaluateHandle((session) => {
-    const io = Reflect.get(session, 'primaryIo') as {
-      output?: (bytes: Uint8Array) => void | Promise<void>
-    }
-    const forward = io.output
-    const decoder = new TextDecoder()
-    let text = ''
-    io.output = (bytes) => {
-      text += decoder.decode(bytes, { stream: true })
-      return forward?.(bytes)
-    }
-    return {
-      take: () => {
-        const taken = text
-        text = ''
-        return taken
-      },
-    }
-  })
-  return { take: () => tap.evaluate((output) => output.take()) }
-}
 
 const line = (page: Page, text: string) =>
   expect.poll(async () => (await screen(page)).split('\n').at(-1)).toBe(`~ $ ${text}`)
 
 test('moving along a line sends cursor moves instead of redrawing it', async ({ page }) => {
   await start(page)
-  const output = await shellOutput(page)
+  await using output = await watchOutput(page)
   await page.keyboard.type('echo word')
   await page.keyboard.press('Home')
   await page.keyboard.type('X')
@@ -55,7 +31,7 @@ test('moving along a line sends cursor moves instead of redrawing it', async ({ 
 for (const keypad of ['off', 'on']) {
   test(`editing keys work with enable-keypad ${keypad}`, async ({ page }) => {
     await start(page)
-    const output = await shellOutput(page)
+    await using output = await watchOutput(page)
     await submit(page, `bind 'set enable-keypad ${keypad}'; echo kept`)
     await expect.poll(() => screen(page)).toMatch(/\nkept\n~ \$$/)
     expect((await output.take()).includes('\x1b[?1h')).toBe(keypad === 'on')
@@ -84,10 +60,7 @@ test('a long line fills the last column before it wraps, and stays editable', as
   await start(page)
   await rendered(page)
   const owner = await current(page)
-  const columns = await owner.evaluate((session) => {
-    const io = Reflect.get(session, 'primaryIo') as { geometry: { cols: number } }
-    return io.geometry.cols
-  })
+  const columns = await owner.evaluate((session) => session.geometry.cols)
   const digits = '0123456789'.repeat(Math.ceil((columns * 2) / 10))
   const rows = (text: string) =>
     (`~ $ ${text}`.match(new RegExp(`.{1,${columns}}`, 'g')) ?? []).join('\n')

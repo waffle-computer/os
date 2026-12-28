@@ -3,7 +3,14 @@ import { WM_CATALOGUE } from '../../src/wm'
 import { ctrlLetters } from '../ctrl-letters'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
-import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
+import {
+  type Around,
+  aroundOpens,
+  BOOT_PACKAGE,
+  openWithoutTerminal,
+  softEdit,
+  softType,
+} from './early'
 import { holdAsset } from './held-asset'
 import { current, loaded, test, WorkspaceProfile } from './workspace'
 
@@ -200,27 +207,43 @@ async function typeAll(page: Page) {
 }
 
 /**
- * Keeps what the next terminal window sends its shell, in place of sending it. The shell's output
- * is dropped too, so nothing changes how the terminal encodes keys.
+ * Record the window's encoded input. Hold the real shell's output until both samples
+ * use the same keyboard modes, then let the pending write reach the original display.
  */
+function recordInput(wrap: (use: Around) => void) {
+  const release = Promise.withResolvers<void>()
+  const record = { sent: '', release: () => release.resolve() }
+  wrap(async (open, geometry, callbacks) => {
+    const display = callbacks.output
+    const write = display.write
+    display.write = async (bytes) => {
+      await release.promise
+      display.write = write
+      return write.call(display, bytes)
+    }
+    const port = await open(geometry, callbacks)
+    const decoder = new TextDecoder()
+    const send = (bytes: Uint8Array) => {
+      record.sent += decoder.decode(bytes, { stream: true })
+      return Promise.resolve()
+    }
+    if (!port) return null
+    const original = port.io.send
+    port.io.send = send
+    record.release = () => {
+      port.io.send = original
+      release.resolve()
+    }
+    return port
+  })
+  return record
+}
+
 async function recordTerminal(page: Page) {
   const around = await aroundOpens(await current(page))
-  const record = await around.evaluateHandle((wrap) => {
-    const record = { sent: '' }
-    wrap(async (open, geometry, callbacks) => {
-      const port = await open(geometry, { ...callbacks, output: () => {} })
-      const decoder = new TextDecoder()
-      const send = (bytes: Uint8Array) => {
-        record.sent += decoder.decode(bytes, { stream: true })
-        return Promise.resolve()
-      }
-      if (port) Object.assign(port.io, { send })
-      return port
-    })
-    return record
-  })
+  const record = await around.evaluateHandle(recordInput)
   /** What was sent up to `END`, and forgets it. */
-  return async () => {
+  async function take() {
     const sent = () => record.evaluate((r) => r.sent)
     await expect.poll(sent, { timeout: 60_000 }).toContain(END)
     return record.evaluate((r) => {
@@ -228,6 +251,13 @@ async function recordTerminal(page: Page) {
       r.sent = ''
       return sent
     })
+  }
+  return {
+    take,
+    [Symbol.asyncDispose]: async () => {
+      await record.evaluate((r) => r.release())
+      await record.dispose()
+    },
   }
 }
 
@@ -254,15 +284,15 @@ async function typeTwice<T>(page: Page, labels: readonly string[], type: () => P
   const keptEarly = await type()
   wasm.release()
   await loaded(page)
-  const sent = await recordTerminal(page)
+  await using record = await recordTerminal(page)
   boot.release()
-  const early = inputs(await sent(), labels)
+  const early = inputs(await record.take(), labels)
 
   const input = windowFrame(page, FIRST_TERMINAL).locator('textarea')
   await expect(input).toHaveCount(1)
   await input.focus()
   const keptLive = await type()
-  const live = inputs(await sent(), labels)
+  const live = inputs(await record.take(), labels)
   return { early, live, keptEarly, keptLive }
 }
 
