@@ -1,0 +1,269 @@
+import { expect, test } from 'bun:test'
+import type { TerminalFrame } from '@waffle-os/runtime/workspaces'
+import { TerminalSession, type Terminal, type TerminalDataEvent } from 'ghostty-webgpu'
+import {
+  CAPTURE_DEFERRED,
+  INITIAL_GRID,
+  type TerminalGeometry,
+  type TerminalDisplay,
+} from '../../src/session/terminal-display'
+import { TerminalStyles } from '../../src/terminal/appearance'
+import { PreparedTerminal, Proposals } from '../../src/terminal/parser'
+import { mountView, type MirrorStart } from '../../src/terminal/view'
+import { FakeDocument, FakeEvent } from './wm/fake-dom'
+
+const encode = (text: string) => new TextEncoder().encode(text)
+const query = encode('\x1b[6n')
+const grid = { cols: 92, rows: 30 }
+const fit = { cols: 111, rows: 32 }
+
+/** Native parser, encoder and replies. Only the DOM surface and submission are manual. */
+async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorStart) {
+  const sizes = new Proposals(INITIAL_GRID, start?.proposal)
+  const session = await TerminalSession.create({
+    state: start?.frame.state,
+    serializable: true,
+    appearance: { grid: { columns: start?.frame.cols ?? 80, rows: start?.frame.rows ?? 24 } },
+  })
+  const element = mount.ownerDocument.createElement('div')
+  const textarea = mount.ownerDocument.createElement('textarea')
+  element.append(textarea)
+  let draw: (() => void) | undefined
+  let submitted = false
+  const terminal = {
+    element,
+    textarea,
+    get appearance() {
+      return session.appearance
+    },
+    get submittedFrame() {
+      return submitted ? {} : undefined
+    },
+    onText(listener: () => void) {
+      draw = listener
+      return {
+        dispose: () => {
+          draw = undefined
+        },
+      }
+    },
+    open: () => Promise.resolve(mount.append(element)),
+    focus: () => textarea.focus(),
+    setAccessibleLabel() {},
+    onData: (handler: (event: TerminalDataEvent) => void) => session.on('data', handler),
+    connectInput: () => ({ dispose() {} }),
+    geometry: () => session.geometry(),
+    key: session.key.bind(session),
+    reset: session.reset.bind(session),
+    write: session.write.bind(session),
+    writeBatched: (bytes: Uint8Array) => Promise.resolve(session.write(bytes)),
+    setAppearance: session.setAppearance.bind(session),
+    serializeState: session.serializeState.bind(session),
+    moveTo: () => Promise.resolve(),
+    dispose() {
+      element.remove()
+      session.dispose()
+    },
+  }
+  const parser = new PreparedTerminal(
+    mount,
+    terminal as unknown as Terminal,
+    styles.snapshot(),
+    styles,
+    sizes,
+    start?.grant,
+  )
+  await parser.open()
+  return {
+    parser,
+    session,
+    sizes,
+    element,
+    submit() {
+      submitted = true
+      draw?.()
+    },
+  }
+}
+
+async function setup() {
+  const doc = new FakeDocument()
+  const mount = doc.body as unknown as HTMLElement
+  const styles = new TerminalStyles()
+  const initial = await host(mount, styles)
+  const input: string[] = []
+  const replies: string[] = []
+  const offered: TerminalGeometry[] = []
+  const record = (target: string[]) => (bytes: Uint8Array) => {
+    target.push(new TextDecoder().decode(bytes))
+    return Promise.resolve()
+  }
+  let active = initial
+  let destination = mount
+  const callbacks = {
+    currentMount: () => destination,
+    attached: () => true,
+    canReply: () => true,
+    writeInput: record(input),
+    writeReply: record(replies),
+    controlChanged() {},
+    resize: (cols: number, rows: number) => {
+      offered.push({ cols, rows })
+    },
+    report(error: unknown) {
+      throw error
+    },
+  }
+  return {
+    initial,
+    input,
+    replies,
+    offered,
+    record,
+    doc,
+    adopt: () =>
+      mountView(initial.parser, callbacks, async (parent, start) => {
+        active = await host(parent, styles, start)
+        return active.parser
+      }),
+    move: (to: HTMLElement) => {
+      destination = to
+    },
+    current: () => active,
+  }
+}
+
+test('first shell keeps one provisional reply owner through adoption and applies only effective sizes', async () => {
+  const { initial, replies, offered, record, adopt } = await setup()
+  const { parser, sizes } = initial
+  const staged: string[] = []
+  parser.bindReply(record(staged))
+  sizes.offer(fit)
+  await parser.write(query)
+  const view = adopt()
+  try {
+    await view.write(query)
+    expect(replies).toBeEmpty()
+    expect(staged).toEqual(['\x1b[1;1R', '\x1b[1;1R'])
+    parser.bindReply(undefined)
+    view.applySize(grid)
+    expect(view.geometry()).toMatchObject({ columns: grid.cols, rows: grid.rows })
+    expect(view.proposal()).toEqual(fit)
+    expect(offered).toEqual([fit])
+    expect(view.serialize(fit)).toBeUndefined()
+    expect(view.serialize(grid)).toBeInstanceOf(Uint8Array)
+    await view.write(query)
+    expect(replies).toEqual(['\x1b[1;1R'])
+    parser.clear()
+    expect(view.serialize(INITIAL_GRID)).toBeInstanceOf(Uint8Array)
+    expect(view.proposal()).toEqual(fit)
+    await view.write(encode('\x1b]2;' + 'x'.repeat(4097)))
+    expect(view.serialize(INITIAL_GRID)).toBe(CAPTURE_DEFERRED)
+    await view.write(encode('\x07'))
+    expect(view.serialize(INITIAL_GRID)).toBeInstanceOf(Uint8Array)
+  } finally {
+    view.dispose()
+  }
+})
+
+function cut(): TerminalFrame {
+  return { ...grid, generation: 3, at: 42, isCut: true, isCurrent: true, bytes: new Uint8Array() }
+}
+
+test('a held restore continues once and a gap rotates its input, grid and focus without answering', async () => {
+  const { initial, input, replies, current, adopt, move, doc } = await setup()
+  initial.sizes.offer(fit)
+  const view = adopt()
+  const display: TerminalDisplay = view
+  const first = new AbortController()
+  const second = new AbortController()
+  try {
+    view.applySize(grid)
+    const prefix = encode('banner\x1b[?1049h\x1b[?2026h\x1b[?1')
+    await view.write(prefix)
+    const state = view.serialize(grid)
+    if (!(state instanceof Uint8Array)) throw new Error('Expected a terminal checkpoint')
+    const suffix = encode('h\x1b[?2004h\x1b[6n')
+    const start = { ...grid, at: prefix.length, generation: 1 }
+    await display.frame(
+      { ...start, isCut: false, state, format: 'fixture', bytes: suffix, isCurrent: false },
+      first.signal,
+    )
+    const old = view.keys
+    view.setInputEnabled(true)
+    old.press('ArrowUp')
+    expect(input).toBeEmpty()
+    expect(current().element.style.opacity).toBe('0')
+    await display.frame(
+      {
+        ...start,
+        at: prefix.length + suffix.length,
+        bytes: new Uint8Array(),
+        isCut: false,
+        isCurrent: true,
+      },
+      first.signal,
+    )
+    expect(view.grant).toBe(first.signal)
+    expect(current().element.style.opacity).toBe('0')
+    old.press('ArrowUp')
+    expect(input).toEqual(['\x1bOA'])
+    const quit = encode('\x1b[?2026l\x1b[?1049l!\x1b[6n')
+    await display.frame(
+      { ...start, at: prefix.length + suffix.length, bytes: quit, isCut: false, isCurrent: true },
+      first.signal,
+    )
+    current().submit()
+    expect(current().element.style.opacity).toBe('')
+    expect(current().session.readLines(0, 1)[0]?.text.trimEnd()).toBe('banner!')
+    expect(replies).toBeEmpty()
+    old.toggleControl()
+    first.abort()
+    expect(old.controlArmed).toBe(false)
+    const target = doc.createElement('div') as unknown as HTMLElement
+    move(target)
+    await display.frame(cut(), second.signal)
+    expect(view.mount).toBe(target)
+    expect(view.grant).toBe(second.signal)
+    expect(view.keys).not.toBe(old)
+    expect(view.proposal()).toEqual(fit)
+    old.press('ArrowUp')
+    view.keys.press('ArrowUp')
+    expect(input).toEqual(['\x1bOA', '\x1b[A'])
+    expect(current().session.readLines(0, 1)[0]?.text.trimEnd()).toBe('')
+  } finally {
+    view.dispose()
+  }
+})
+
+test.each([false, true])(
+  'promotion keeps the borrowed field and retires unfinished typing (editing %s)',
+  async (editing) => {
+    const { adopt, doc, replies } = await setup()
+    const view = adopt()
+    const grant = new AbortController()
+    try {
+      await view.frame(cut(), grant.signal)
+      view.focus()
+      const field = view.inputField()
+      if (editing) field.dispatchEvent(new FakeEvent('compositionstart') as unknown as Event)
+      const move = view.moveTo(
+        doc.createElement('div') as unknown as HTMLElement,
+        new AbortController().signal,
+      )
+      grant.abort()
+      await expect(move).rejects.toThrow()
+      expect(doc.activeElement).toBe(
+        editing ? null : (field as unknown as typeof doc.activeElement),
+      )
+      view.clear()
+      expect(view.grant).toBeUndefined()
+      expect(view.inputField()).toBe(field)
+      expect(view.serialize(INITIAL_GRID)).toBeInstanceOf(Uint8Array)
+      await view.write(query)
+      expect(replies).toEqual(['\x1b[1;1R'])
+    } finally {
+      view.dispose()
+    }
+  },
+)

@@ -25,6 +25,8 @@ export class TerminalPicture {
     private readonly terminal: PictureTerminal,
     private readonly mount: () => HTMLElement,
     private readonly report: (error: unknown) => void,
+    /** A restored mirror can be inside a held frame with no safe live rows. */
+    private readonly displayed?: () => readonly string[],
   ) {}
 
   /** Gives the graphics memory back. Nothing is drawn until `show`, but all else goes on. */
@@ -47,6 +49,10 @@ export class TerminalPicture {
   refreshText(): void {
     if (!this.#showing && !this.#text) return
     this.#text ??= this.#createText()
+    if (this.displayed) {
+      this.#text.textContent = this.displayed().join('\n')
+      return
+    }
     const { rows, scrollbar } = this.terminal.geometry()
     const lines = this.terminal.readLines(scrollbar.offset, scrollbar.offset + rows)
     this.#text.textContent = lines.map(({ text }) => text).join('\n')

@@ -52,7 +52,11 @@ function bindPresentation(terminal: Terminal, edit: () => boolean) {
   return typing
 }
 
-export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
+export function connectInput(
+  terminal: Terminal,
+  callbacks: TerminalPort,
+  subscribe: Terminal['onData'] = (listener) => terminal.onData(listener),
+) {
   let enabled = true
   let handingOver = false
   let route: RouteValue = Route.Active
@@ -62,7 +66,7 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
   const admitted = () => route === Route.Active && eligible()
   const edit = () => admitted() && (callbacks.acceptsEdit?.() ?? true)
   let typing = bindPresentation(terminal, edit)
-  const data = terminal.onData(routeInput(callbacks, () => handingOver || eligible()))
+  const data = subscribe(routeInput(callbacks, () => handingOver || eligible()))
   const keys = connectKeys(terminal, callbacks.controlChanged, eligible)
   return {
     keys,

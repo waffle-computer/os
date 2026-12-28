@@ -121,15 +121,13 @@ export function mountTerminal(
   info: SystemInfo,
 ) {
   let closed = false
-  let terminal: Terminal | undefined
-  let unbind: (() => void) | undefined
+  let prepared: PreparedTerminal | undefined
   let refresh: (() => void) | undefined
 
   function dispose() {
     if (closed) return
     closed = true
-    unbind?.()
-    terminal?.dispose()
+    prepared?.dispose()
   }
   function report(error: unknown) {
     if (closed) return
@@ -141,10 +139,9 @@ export function mountTerminal(
     const icon = await mark
     if (closed) return
     // Only the page owns the shared emulator download. A window can close while a sibling opens.
-    const prepared = await prepareTerminal(mount, styles)
-    terminal = prepared.terminal
-    if (closed) return terminal.dispose()
-    unbind = styles.bind(terminal, prepared.appearance)
+    prepared = await prepareTerminal(mount, styles)
+    if (closed) return prepared.dispose()
+    const { terminal } = prepared
     terminal.setFont({ lineHeight: LINE_HEIGHT })
     terminal.setAccessibleLabel('Terminal input')
     terminal.setAccessibilityEnabled(true)
