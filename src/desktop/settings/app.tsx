@@ -4,7 +4,7 @@ import Keyboard from '@lucide/solid/icons/keyboard'
 import Palette from '@lucide/solid/icons/palette'
 import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
 import Terminal from '@lucide/solid/icons/terminal'
-import { createEffect, createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { bindTerminalFont } from '../../terminal/appearance'
 import type { LayoutModeValue } from '../../wm'
 import type { CardPicker } from '../card-picker'
@@ -99,15 +99,13 @@ export function SettingsApp(props: SettingsProps) {
 
 function TerminalSettings(props: SettingsView) {
   let sample!: HTMLDivElement
-  createEffect(
-    () => props.prefs.font,
-    (size) => bindTerminalFont(sample, desktopFont(size)),
-  )
+  const font = createMemo(() => props.prefs.font)
+  createEffect(font, (size) => bindTerminalFont(sample, desktopFont(size)))
   return (
     <>
       <header class='font-heading'>
         <h3>JetBrains Mono</h3>
-        <span>{props.prefs.font} px</span>
+        <span>{font()} px</span>
       </header>
       <div
         class='settings-terminal'
@@ -137,7 +135,7 @@ function TerminalSettings(props: SettingsView) {
           icon={ALargeSmall}
           label='Font size'
           bounds={ranges.font}
-          value={props.prefs.font}
+          value={font()}
           change={(font) => props.model.update({ font })}
         />
       </div>

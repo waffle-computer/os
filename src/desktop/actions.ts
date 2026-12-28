@@ -10,6 +10,8 @@ import {
   WmShortcut,
   type WmFrame,
   type LayoutModeValue,
+  type OutputView,
+  type WindowView,
   type WmCommand,
 } from '../wm'
 import type { Windows } from './contracts'
@@ -32,6 +34,39 @@ export interface WindowTarget {
 
 type WorkspaceHost = Pick<Windows, 'engine' | 'views' | 'setLayout'>
 
+// Tasks retain WM views across geometry changes. Only these fields stay current.
+export type TaskView = Pick<
+  WindowView,
+  'id' | 'kind' | 'appId' | 'label' | 'workspaceId' | 'focused' | 'minimized'
+>
+
+function sameTask(a: TaskView, b: TaskView) {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.kind === b.kind &&
+      a.appId === b.appId &&
+      a.label === b.label &&
+      a.workspaceId === b.workspaceId &&
+      a.focused === b.focused &&
+      a.minimized === b.minimized)
+  )
+}
+
+function sameTasks(previous: readonly TaskView[], ids: readonly string[], frame: WmFrame) {
+  if (ids.length !== previous.length) return false
+  for (let i = 0; i < ids.length; i++) {
+    if (!sameTask(previous[i]!, frame.windows.get(ids[i]!)!)) return false
+  }
+  return true
+}
+
+function taskViews(frame: WmFrame, output: OutputView | undefined, previous: readonly TaskView[]) {
+  const ids = output?.liveWindowIds ?? []
+  if (sameTasks(previous, ids, frame)) return previous
+  return ids.map((id) => frame.windows.get(id)!)
+}
+
 function fullScreenId(frame: WmFrame, output: string) {
   const id = frame.outputs.get(output)?.recentIds[0]
   if (id && frame.windows.get(id)?.fullscreen) return id
@@ -39,6 +74,8 @@ function fullScreenId(frame: WmFrame, output: string) {
 
 export class Workspaces {
   readonly frame: Accessor<WmFrame>
+  readonly #output: Accessor<OutputView | undefined>
+  readonly taskWindows: Accessor<readonly TaskView[]>
   readonly #wm: WorkspaceHost
   readonly #signal: AbortSignal
   readonly #registrations = createSignal(undefined, { equals: false })
@@ -50,18 +87,33 @@ export class Workspaces {
   ) {
     this.#wm = wm
     this.#signal = signal
-    const [frame, set] = createSignal(wm.engine.frame.get())
+    const initial = wm.engine.frame.get()
+    const [frame, set] = createSignal(initial)
+    const first = initial.outputs.get(outputId)
+    const [output, setOutput] = createSignal(first)
+    let local = taskViews(initial, first, [])
+    const [windows, setWindows] = createSignal(local)
     this.frame = frame
-    wm.engine.frame.subscribe(set, signal)
+    this.#output = output
+    this.taskWindows = windows
+    wm.engine.frame.subscribe((next) => {
+      set(next)
+      const current = next.outputs.get(outputId)
+      setOutput(current)
+      local = taskViews(next, current, local)
+      setWindows(local)
+    }, signal)
     wm.views.onMountChange((id) => {
-      if (wm.engine.get(id)?.output === outputId) this.#registrations[1](undefined)
+      // The old window can already be gone while its replacement has yet to enter the engine.
+      if (wm.engine.get(id)?.output === outputId || local.some((view) => view.id === id))
+        this.#registrations[1](undefined)
     }, signal)
   }
   get primary() {
     return this.outputId === MAIN_OUTPUT
   }
   output() {
-    return this.frame().outputs.get(this.outputId)!
+    return this.#output()!
   }
   current() {
     return this.currentFrame().outputs.get(this.outputId)!
@@ -84,18 +136,27 @@ export class Workspaces {
     if (this.#signal.aborted || initialized.has(this.#wm.engine)) return
     const { activeWorkspaceId, workspaces } = this.current()
     this.#wm.setLayout(layout, this.outputId)
-    if (workspaces.length === 1) {
-      for (let i = 1; i < firstSpaces; i++) this.add()
-      this.select(activeWorkspaceId)
+    if (!this.#signal.aborted && workspaces.length === 1) {
+      const commands: WmCommand[] = []
+      for (let i = 1; i < firstSpaces; i++) commands.push(this.#createWorkspace())
+      commands.push({
+        kind: Op.SelectWorkspace,
+        output: this.outputId,
+        workspaceId: activeWorkspaceId,
+      })
+      this.#wm.engine.run(commands)
     }
     this.#wm.engine.frame.flush()
     initialized.add(this.#wm.engine)
   }
   add() {
+    this.run(this.#createWorkspace())
+  }
+  #createWorkspace(): WmCommand {
     let workspaceId: string
     do workspaceId = 'desk-' + ++this.#serial
     while (this.current().workspaces.some((s) => s.id === workspaceId))
-    this.run({ kind: Op.CreateWorkspace, output: this.outputId, workspaceId })
+    return { kind: Op.CreateWorkspace, output: this.outputId, workspaceId }
   }
   remove(workspaceId: string) {
     this.run({ kind: Op.RemoveWorkspace, output: this.outputId, workspaceId })

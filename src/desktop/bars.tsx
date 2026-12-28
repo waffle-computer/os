@@ -5,7 +5,7 @@ import ClipboardCopy from '@lucide/solid/icons/clipboard-copy'
 import Layers from '@lucide/solid/icons/layers'
 import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
 import Shrink from '@lucide/solid/icons/shrink'
-import { Panel } from './contracts'
+import { App, Panel, type AppName } from './contracts'
 import { desktopNumber, type WindowTarget } from './actions'
 import { formatTime, now, today } from './clock'
 import type { Desktop } from './shell'
@@ -27,6 +27,7 @@ function Clock(props: { clock24: boolean }) {
 
 export function TopBar(props: { desktop: Desktop }) {
   const output = () => props.desktop.spaces.output()
+  const clock24 = createMemo(() => props.desktop.prefs().clock24)
   const fullScreen = createMemo(() => props.desktop.spaces.fullScreenTarget(), {
     equals: (previous, next) => previous?.key === next?.key,
   })
@@ -90,7 +91,7 @@ export function TopBar(props: { desktop: Desktop }) {
             </button>
           )}
         </Show>
-        <Clock clock24={props.desktop.prefs().clock24} />
+        <Clock clock24={clock24()} />
       </div>
     </header>
   )
@@ -156,10 +157,11 @@ function TaskButton(props: { desktop: Desktop; task: Task }) {
 }
 
 export function Taskbar(props: { desktop: Desktop }) {
-  const items = createMemo(() => {
-    const d = props.desktop
-    return tasks(d.spaces, (app) => d.clients.available(app))
-  })
+  // A follower's terminal availability can read the entire frame.
+  const terminal = createMemo(() => props.desktop.clients.available(App.Terminal), { lazy: true })
+  const available = (app: AppName) =>
+    app === App.Terminal ? terminal() : props.desktop.clients.available(app)
+  const items = createMemo(() => tasks(props.desktop.spaces, available))
   return (
     <nav aria-label='Taskbar' class='desktop-strip desktop-bottom app-strip'>
       <TaskTip desktop={props.desktop} label='Command bar' shortcut={props.desktop.shortcut}>

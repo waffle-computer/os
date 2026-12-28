@@ -1,15 +1,9 @@
-import {
-  Presentation,
-  WindowKind,
-  WindowStateKey,
-  WmCommandKind as Op,
-  type WindowView,
-} from '../wm'
-import { desktopNumber, type WindowTarget, type Workspaces } from './actions'
+import { Presentation, WindowKind, WindowStateKey, WmCommandKind as Op } from '../wm'
+import { desktopNumber, type TaskView, type WindowTarget, type Workspaces } from './actions'
 import { App, matchesApp, pinned, type AppName } from './contracts'
 
 interface TaskWindow {
-  readonly view: WindowView
+  readonly view: TaskView
   readonly target: WindowTarget
 }
 
@@ -19,13 +13,11 @@ export type Task =
 
 /** Only host apps have launchers. Even identical Wayland app ids describe independent windows. */
 export function tasks(spaces: Workspaces, available: (app: AppName) => boolean): Task[] {
-  const { windows } = spaces.frame()
   const apps = pinned.map((app) => ({ app, label: app, windows: [] as TaskWindow[] }))
   const guests: Task[] = []
   const titles = new Map<string, number>()
-  for (const id of spaces.output().liveWindowIds) {
-    const view = windows.get(id)!
-    const entry = { view, target: spaces.capture(id) }
+  for (const view of spaces.taskWindows()) {
+    const entry = { view, target: spaces.capture(view.id) }
     if (view.kind === WindowKind.Wayland) {
       const title = view.label.trim() || view.appId.trim() || 'Untitled window'
       const ordinal = (titles.get(title) ?? 0) + 1
