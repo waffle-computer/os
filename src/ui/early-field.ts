@@ -153,13 +153,14 @@ export class EarlyField {
     this.#typing.retire?.()
   }
 
-  /** Settle the last edit before a reset clears the textarea. Encode only after that reset. */
+  /** Only a stand-in loses focus. A borrowed field's IME still owns its unfinished text. */
   handTo(view: FieldSuccessor, beforeEncoding?: () => void): void {
-    // Focus leaving the field commits a word still being composed there, which is typed first.
     if (this.#removed) return
-    if (this.#enabled() && this.#field.ownerDocument.activeElement === this.#field) view.focus()
-    if (this.#removed) return
-    if (this.#enabled()) this.#compose(false)
+    if (!this.#borrowedKeys && this.#enabled()) {
+      if (this.#field.ownerDocument.activeElement === this.#field) view.focus()
+      if (this.#removed) return
+      if (this.#enabled()) this.#compose(false)
+    }
     beforeEncoding?.()
     for (const input of this.#typed.take()) view.type(input)
     this.remove()

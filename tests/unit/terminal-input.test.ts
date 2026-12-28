@@ -81,7 +81,15 @@ async function consoleInput(inputEnabled = () => true) {
     controlChanged: (value) => control.push(value),
     inputEnabled,
   })
-  return { view, session, terminal, doc, calls, control }
+  const borrow = () =>
+    new EarlyField(
+      terminal.element as unknown as HTMLElement,
+      new EarlyInput(),
+      undefined,
+      undefined,
+      view,
+    )
+  return { view, session, terminal, doc, calls, control, borrow }
 }
 
 test('only an active terminal with selected cells claims a context menu', async () => {
@@ -367,14 +375,8 @@ test('promotion disarms Ctrl while keeping an idle console focused', async () =>
 })
 
 test('borrowed Ctrl skips paste and IME, applies to touch and physical strokes, and retires with the client', async () => {
-  const { view, session, terminal, calls } = await consoleInput()
-  const field = new EarlyField(
-    terminal.element as unknown as HTMLElement,
-    new EarlyInput(),
-    undefined,
-    undefined,
-    view,
-  )
+  const { view, session, terminal, calls, borrow } = await consoleInput()
+  const field = borrow()
   try {
     const { textarea } = terminal
     field.keys.toggleControl()
@@ -538,15 +540,9 @@ test.each(['Ctrl-C', 'Ctrl then c'])(
 )
 
 test('handing the same textarea back keeps in-progress IME text out of Console', async () => {
-  const { view, session, terminal, calls, doc } = await consoleInput()
+  const { view, session, terminal, calls, doc, borrow } = await consoleInput()
   view.focus()
-  const field = new EarlyField(
-    terminal.element as unknown as HTMLElement,
-    new EarlyInput(),
-    undefined,
-    undefined,
-    view,
-  )
+  const field = borrow()
   try {
     const { textarea } = terminal
     field.type({ type: 'text', data: 'echo ' })
@@ -556,6 +552,49 @@ test('handing the same textarea back keeps in-progress IME text out of Console',
     field.handTo(view)
     expect(doc.activeElement).toBe(textarea)
     expect(calls).toEqual(['input echo '])
+    expect(textarea.value).toBe('ni')
+  } finally {
+    field.remove()
+    view.dispose()
+    session.dispose()
+  }
+})
+
+test.each([
+  { outcome: 'commit', result: '你', expected: ['input 你', 'input x'] },
+  { outcome: 'cancel', result: '', expected: ['input x'] },
+])('a borrowed IME can $outcome after the Console parser resets', async ({ result, expected }) => {
+  const { view, session, terminal, calls, doc, borrow } = await consoleInput()
+  const { textarea } = terminal
+  // The live input listener must receive the browser's final edit and the next keystroke.
+  textarea.addEventListener('input', (event) => {
+    if (!event.isComposing && textarea.value) session.sendInput(textarea.value)
+  })
+  session.write('\x1b[>31u\x1b[?2004h')
+  view.focus()
+  const field = borrow()
+  try {
+    textarea.dispatchEvent(
+      Object.assign(new FakeEvent('paste'), { clipboardData: { getData: () => 'ready' } }),
+    )
+    field.keys.press('Enter')
+    field.keys.toggleControl()
+    textarea.dispatchEvent(new FakeEvent('compositionstart'))
+    textarea.value = 'ni'
+    textarea.dispatchEvent(new FakeEvent('input', { isComposing: true }))
+    expect(calls).toBeEmpty()
+    field.handTo(view, () => session.reset())
+    expect(doc.activeElement).toBe(textarea)
+    const accepted = ['input ready', 'input \r']
+    expect(calls).toEqual(accepted)
+    textarea.value = result
+    textarea.dispatchEvent(Object.assign(new FakeEvent('compositionend'), { data: result }))
+    textarea.dispatchEvent(new FakeEvent('input'))
+    expect(view.keys.controlArmed).toBe(true)
+    view.keys.toggleControl()
+    textarea.value = 'x'
+    textarea.dispatchEvent(new FakeEvent('input'))
+    expect(calls).toEqual(accepted.concat(expected))
   } finally {
     field.remove()
     view.dispose()
