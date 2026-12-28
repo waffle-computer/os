@@ -236,9 +236,27 @@ for (const output of Object.values(Output)) {
   }
 }
 
+/** WebKit can skip native buttons with either Tab or Option+Tab, depending on preferences. */
+async function reverseTabForButtons(page: Page, browserName: string) {
+  const plain = 'Shift+Tab'
+  if (browserName !== 'webkit') return plain
+  expect(page.url()).toBe('about:blank')
+  await page.setContent('<input><button>Probe</button><div id="start" tabindex="-1">Start</div>')
+  const start = page.locator('#start')
+  await start.focus()
+  await expect(start).toBeFocused()
+  await page.keyboard.press(plain)
+  const target = await page.evaluate(() => document.activeElement?.tagName)
+  if (target === 'BUTTON') return plain
+  expect(target).toBe('INPUT')
+  return 'Alt+Shift+Tab'
+}
+
 test('Settings keeps the mirror ready and returns typing to the same Bash on Main', async ({
   page,
+  browserName,
 }) => {
+  const reverseTab = await reverseTabForButtons(page, browserName)
   await open(page)
   const pid = await shellPid(page)
   const main = await follower(page, shellUrl('/', ShellMode.Desktop))
@@ -304,7 +322,7 @@ test('Settings keeps the mirror ready and returns typing to the same Bash on Mai
   const maximize = settings.getByRole('button', { name: 'Maximize', exact: true })
   const minimize = settings.getByRole('button', { name: 'Minimize', exact: true })
   for (const control of [maximize, minimize, close]) {
-    await main.keyboard.press('Shift+Tab')
+    await main.keyboard.press(reverseTab)
     await expect(control).toBeFocused()
   }
   await main.keyboard.press('Enter')
