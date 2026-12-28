@@ -1,5 +1,10 @@
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
+export const FASTFETCH = 'fastfetch'
+export const FASTFETCH_PROGRAM_PATH = '/usr/bin/' + FASTFETCH
+export const FASTFETCH_CONFIG_KEY = FASTFETCH + '/config'
+export const FASTFETCH_CONFIG_MOUNT = '/etc/xdg/' + FASTFETCH
+export const FASTFETCH_CONFIG_PATH = FASTFETCH_CONFIG_MOUNT + '/config.jsonc'
 export const PYTHON = 'python'
 export const PYTHON_LIBRARY = '/usr/local/lib/python3.15/'
 export const PYTHON_STDLIB_KEY = 'python/stdlib'
@@ -73,6 +78,8 @@ export interface PayloadDescriptor {
   readonly tarBytes: number
   readonly payloadFiles: number
   readonly payloadBytes: number
+  /** The OS approves this member independently of the release archive. */
+  readonly approvedMember?: Readonly<Pick<FileRecord, 'bytes' | 'sha256'>>
 }
 export interface HomeDefault {
   readonly path: string
@@ -114,6 +121,19 @@ export function validImageMountPath(mountPath: string): boolean {
   return ROOTS.includes(mountPath) || isSafeImagePath(mountPath)
 }
 
+export function validPayloadPlacement(descriptor: PayloadDescriptor): boolean {
+  const { key, family, name, mountPath, approvedMember } = descriptor
+  if (typeof family !== 'string' || typeof name !== 'string') return false
+  if (key !== payloadKey(family, name)) return false
+  if (family !== FASTFETCH) return approvedMember === undefined && validImageMountPath(mountPath)
+  return (
+    key === FASTFETCH_CONFIG_KEY &&
+    mountPath === FASTFETCH_CONFIG_MOUNT &&
+    descriptor.payloadFiles === 1 &&
+    approvedMember?.bytes === descriptor.payloadBytes
+  )
+}
+
 export function mountMemberPath(mountPath: string, memberPath: string): string {
   return mountPath === ROOT_MOUNT ? '/' + memberPath : mountPath + '/' + memberPath
 }
@@ -148,13 +168,19 @@ export function isSafeImagePath(path: string) {
   return path.startsWith(SHARED_PREFIX) && path !== ZONE_ROOT && !path.startsWith(ZONE_ROOT + '/')
 }
 
+/** Historical generations keep their own byte counts and hashes. Only placement is structural. */
+export function validPayloadPath(path: string, key: string | undefined): boolean {
+  if (key === FASTFETCH_CONFIG_KEY) return path === FASTFETCH_CONFIG_PATH
+  return isSafeImagePath(path)
+}
+
 /** The catalog and installed generations share one namespace, including implicit parents. */
 export function validImagePaths(files: readonly FileRecord[], links: readonly Alias[]): boolean {
   const programs = new Set<string>()
   for (const file of files) {
-    if (!isSafeImagePath(file.path)) return false
+    if (!validPayloadPath(file.path, file.payload)) return false
     if (file.mode === Mode.Data) continue
-    if (!inTree(file.path)) return false
+    if (file.payload !== undefined || !inTree(file.path)) return false
     programs.add(file.path)
   }
   for (const alias of links) {

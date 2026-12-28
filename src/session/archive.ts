@@ -1,11 +1,11 @@
 import {
-  isSafeImagePath,
+  FASTFETCH_CONFIG_PATH,
   mountMemberPath,
   PAYLOAD_NAME_PATTERN,
-  payloadKey,
   PYTHON_LIBRARY,
   PYTHON_STDLIB_KEY,
-  validImageMountPath,
+  validPayloadPath,
+  validPayloadPlacement,
   type PayloadDescriptor,
 } from './catalog'
 import { digest } from './disk'
@@ -37,13 +37,13 @@ const Header = {
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function checkDescriptor(descriptor: PayloadDescriptor) {
-  const { key, family, name, mountPath, sha256 } = descriptor
+  const { key, family, name, sha256, approvedMember } = descriptor
   const { tarBytes, payloadFiles, payloadBytes, compressedBytes } = descriptor
   if (
     !PAYLOAD_NAME_PATTERN.test(family) ||
     !PAYLOAD_NAME_PATTERN.test(name) ||
-    key !== payloadKey(family, name) ||
-    !validImageMountPath(mountPath) ||
+    !validPayloadPlacement(descriptor) ||
+    (approvedMember && !SHA256_PATTERN.test(approvedMember.sha256)) ||
     !SHA256_PATTERN.test(sha256)
   ) {
     throw new Error('Invalid payload identity: ' + key)
@@ -212,6 +212,7 @@ class PayloadTar {
     if (size > remaining - END) throw new Error('Truncated payload tar member')
     this.readingPax = type === TarType.Pax
     if (this.readingPax) {
+      if (this.descriptor.approvedMember) throw new Error('Unexpected config PAX header')
       if (this.pax || !size || size > PAX_LIMIT) throw new Error('Invalid payload PAX header')
       this.target = new Uint8Array(size)
       return
@@ -228,7 +229,8 @@ class PayloadTar {
       throw new Error('Unexpected payload tar path: ' + rawPath)
     }
     const path = mountMemberPath(this.descriptor.mountPath, rawPath)
-    if (!isSafeImagePath(path)) throw new Error('Unsafe payload tar path: ' + path)
+    if (!validPayloadPath(path, this.descriptor.key))
+      throw new Error('Unsafe payload tar path: ' + path)
     if (this.files.has(path)) throw new Error('Duplicate payload tar path: ' + path)
     if (
       this.files.size >= this.descriptor.payloadFiles ||
@@ -282,9 +284,16 @@ async function readTar(
   for (;;) {
     const part = await reader.read()
     signal.throwIfAborted()
-    if (part.done) return tar.finish()
+    if (part.done) break
     tar.push(part.value)
   }
+  const files = tar.finish()
+  const approved = descriptor.approvedMember
+  if (!approved) return files
+  const bytes = files.get(FASTFETCH_CONFIG_PATH)
+  if (!bytes || bytes.length !== approved.bytes || (await digest(bytes)) !== approved.sha256)
+    throw new Error('Unapproved Fastfetch configuration')
+  return files
 }
 
 /** The caller must leave `archive` alone until this settles. It is checked first, then read. */

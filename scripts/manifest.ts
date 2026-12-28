@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import {
   DIRECTORIES,
+  FASTFETCH,
+  FASTFETCH_CONFIG_KEY,
+  FASTFETCH_PROGRAM_PATH,
   Mode,
   payloadKey,
   PYTHON,
   ROOT_MOUNT,
   SKEL_MOUNT,
-  validImageMountPath,
   validImagePaths,
+  validPayloadPlacement,
   type Image,
   type PayloadDescriptor,
   type Unit,
@@ -26,12 +29,42 @@ import {
 } from './release-pin.ts'
 
 const STDLIB = 'stdlib'
+const WASI_PREVIEW_1 = 'wasm32-wasip1'
+const FASTFETCH_TAR_BYTES = 7680
+const FASTFETCH_MEMBER = {
+  bytes: 6112,
+  sha256: 'fa5c0c70bbe0b4a1ccafc08e7ca993757efc2c8968e79c4968808578b8ad2e4b',
+} as const
+
+function checkFastfetch(family: CatalogFamily) {
+  if (family.name !== FASTFETCH) {
+    const claimsProgram = family.programs.some(
+      (program) =>
+        program.id === FASTFETCH ||
+        program.path === FASTFETCH_PROGRAM_PATH ||
+        program.aliases.includes(FASTFETCH_PROGRAM_PATH),
+    )
+    assert(!claimsProgram, `${family.name}: cannot supply ${FASTFETCH}`)
+    return
+  }
+  const [program] = family.programs
+  assert(program && family.programs.length === 1, 'Expected exactly one fastfetch program')
+  assert.equal(program.id, FASTFETCH)
+  assert.equal(program.path, FASTFETCH_PROGRAM_PATH)
+  assert.equal(program.wasm, FASTFETCH + '.wasm')
+  assert.equal(program.target, WASI_PREVIEW_1)
+  assert.equal(program.aliases.length, 0, 'Unexpected fastfetch alias')
+  assert.equal(family.requires.length, 0, 'Unexpected fastfetch dependency')
+  assert.equal(family.payloads.length, 1, 'Expected exactly one fastfetch payload')
+  assert.equal(family.payloads[0]!.descriptor.tarBytes, FASTFETCH_TAR_BYTES, 'Fastfetch tar size')
+}
 
 function registerFamilyPayloads(
   catalog: ProgramReleaseCatalog,
   family: CatalogFamily,
   payloads: Record<string, PayloadDescriptor>,
 ) {
+  checkFastfetch(family)
   for (const payload of family.payloads) {
     if (payload.mountPath === SKEL_MOUNT) {
       assert(
@@ -40,14 +73,10 @@ function registerFamilyPayloads(
       )
       continue
     }
-    assert(
-      validImageMountPath(payload.mountPath),
-      `${family.name}/${payload.name}: invalid image mountPath ${payload.mountPath}`,
-    )
     checkPayloadArtifact(family, payload)
     const key = payloadKey(family.name, payload.name)
     const { descriptor } = payload
-    payloads[key] = {
+    const entry: PayloadDescriptor = {
       key,
       family: family.name,
       name: payload.name,
@@ -58,7 +87,10 @@ function registerFamilyPayloads(
       tarBytes: descriptor.tarBytes,
       payloadFiles: descriptor.payloadCount,
       payloadBytes: descriptor.payloadBytes,
+      ...(family.name === FASTFETCH && { approvedMember: FASTFETCH_MEMBER }),
     }
+    assert(validPayloadPlacement(entry), `${key}: invalid image payload at ${payload.mountPath}`)
+    payloads[key] = entry
   }
 }
 
@@ -82,6 +114,7 @@ function resolveFamilyPayloads(
     .map((payload) => payloadKey(family.name, payload.name))
   const required = family.requires.map((requirement) => {
     const key = payloadKey(requirement.family, requirement.payload)
+    assert.notEqual(key, FASTFETCH_CONFIG_KEY, `${family.name}: cannot require ${key}`)
     assert(
       Object.hasOwn(payloads, key),
       `${family.name}: required payload ${key} is not an image payload`,
