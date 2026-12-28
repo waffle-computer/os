@@ -65,13 +65,11 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
   const listeners = new AbortController()
   const options = { signal: listeners.signal, capture: true }
   let view: FieldSuccessor | undefined
-  let active = false
-  let deleting: string | undefined
+  let active: { pressed: Set<string>; result: string } | undefined
   let ended: { text: string; timer: ReturnType<typeof setTimeout> } | undefined
 
   function settle() {
-    active = false
-    deleting = undefined
+    active = undefined
     clearTimeout(ended?.timer)
     ended = undefined
     if (view) listeners.abort()
@@ -79,11 +77,11 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
 
   function start() {
     settle()
-    if (!view) active = true
+    if (!view) active = { pressed: new Set(), result: '' }
   }
 
   function finish(text: string) {
-    active = false
+    active = undefined
     field.value = ''
     ended = { text, timer: setTimeout(settle) }
     if (text) (view ?? early).type({ type: InputKind.Composition, text })
@@ -101,6 +99,8 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
     if (active) {
       // Reset can end the native composition silently. Ghostty takes the ordinary edit.
       if (view && !composition) return settle()
+      // A parser reset can empty the textarea between the edit and the key release.
+      if (active.pressed.size) active.result = field.value
       return holdEdit(event)
     }
     if (!ended) return
@@ -117,15 +117,18 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
   }
 
   function key(event: KeyboardEvent) {
-    if (active && event.isComposing && DELETE_KEYS.has(event.code)) deleting = event.code
+    if (active && !event.repeat) {
+      if (event.isComposing) active.pressed.add(event.code)
+      else active.pressed.delete(event.code)
+    }
     if (!isComposing(event)) newEdit()
   }
 
   function release(event: KeyboardEvent) {
-    if (event.code !== deleting) return
-    deleting = undefined
-    // Chromium can end the edit on keyup alone. A partial deletion stays composing.
-    if (active && !event.isComposing) finish(field.value)
+    if (!active?.pressed.delete(event.code)) return
+    // A composing press can be called Process. Its release identifies the logical key.
+    if (!event.isComposing && DELETE_KEYS.has(event.key)) return finish(active.result)
+    if (!active.pressed.size) active.result = ''
   }
 
   function beforeInput(event: InputEvent) {
@@ -143,7 +146,7 @@ function borrowedComposition(field: HTMLTextAreaElement, early: FieldSuccessor) 
 
   return {
     get active() {
-      return active
+      return active !== undefined
     },
     settle,
     dispose() {

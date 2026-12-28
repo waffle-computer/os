@@ -642,15 +642,16 @@ const accepted = ['input ready', 'input \r']
 type BorrowedIme = Awaited<ReturnType<typeof borrowedIme>>
 
 /** Chromium can end the edit on the key release without sending compositionend. */
-function deletePreedit(ime: BorrowedIme, key: string, remaining: string, isComposing: boolean) {
+function deletePreedit(ime: BorrowedIme, key: string, remaining: string, code = key) {
   const { textarea } = ime
   textarea.dispatchEvent(
-    new FakeEvent('keydown', { key: 'Process', code: key, keyCode: 229, isComposing: true }),
+    new FakeEvent('keydown', { key: 'Process', code, keyCode: 229, isComposing: true }),
   )
   const inputType = key === 'Delete' ? 'deleteContentForward' : 'deleteContentBackward'
   textarea.dispatchEvent(Object.assign(new FakeEvent('beforeinput'), { inputType }))
   ime.edit(remaining)
-  textarea.dispatchEvent(new FakeEvent('keyup', { key, code: key, isComposing }))
+  return (isComposing: boolean) =>
+    textarea.dispatchEvent(new FakeEvent('keyup', { key, code, isComposing }))
 }
 
 function typeLine(ime: BorrowedIme) {
@@ -663,32 +664,69 @@ function typeLine(ime: BorrowedIme) {
   textarea.dispatchEvent(new FakeEvent('keyup', enter))
 }
 
-test.each(['Delete', 'Backspace'])(
-  '%s ends borrowed preedit without swallowing x or Enter',
-  async (key) => {
+test.each([
+  { key: 'Delete', code: 'Delete' },
+  { key: 'Backspace', code: 'Backspace' },
+  { key: 'Delete', code: 'NumpadDecimal' },
+  { key: 'Backspace', code: 'CapsLock' },
+])('$code releases as $key without swallowing x or Enter', async ({ key, code }) => {
+  using ime = await borrowedIme()
+  const release = deletePreedit(ime, key, '', code)
+  release(false)
+  typeLine(ime)
+  ime.reset()
+  expect(ime.calls).toEqual(accepted.concat('input x', 'input \r'))
+})
+
+test('a physical Delete released as a letter leaves the draft with the IME', async () => {
+  using ime = await borrowedIme()
+  const { textarea } = ime
+  textarea.dispatchEvent(
+    new FakeEvent('keydown', { key: 'Process', code: 'Delete', keyCode: 229, isComposing: true }),
+  )
+  ime.edit('niq')
+  textarea.dispatchEvent(new FakeEvent('keyup', { key: 'q', code: 'Delete' }))
+  ime.end('', false)
+  typeLine(ime)
+  ime.reset()
+  expect(ime.calls).toEqual(accepted.concat('input x', 'input \r'))
+})
+
+test.each([Reset.Before, Reset.After])(
+  'a partial Delete released %s leaves the draft with the IME',
+  async (when) => {
     using ime = await borrowedIme()
-    deletePreedit(ime, key, '', false)
-    typeLine(ime)
-    ime.reset()
-    expect(ime.calls).toEqual(accepted.concat('input x', 'input \r'))
+    const release = deletePreedit(ime, 'Delete', 'i')
+    if (when === Reset.After) ime.reset()
+    release(true)
+    ime.end('你')
+    if (when === Reset.Before) ime.reset()
+    expect(ime.calls).toEqual(accepted.concat('input 你'))
   },
 )
 
-test('a partial Delete that is still composing leaves the draft with the IME', async () => {
-  using ime = await borrowedIme()
-  deletePreedit(ime, 'Delete', 'i', true)
-  ime.end('你')
-  ime.reset()
-  expect(ime.calls).toEqual(accepted.concat('input 你'))
-})
+test.each([Reset.Before, Reset.After])(
+  'a Backspace released %s keeps the remaining space once',
+  async (when) => {
+    using ime = await borrowedIme()
+    ime.edit('x ')
+    const release = deletePreedit(ime, 'Backspace', ' ')
+    if (when === Reset.After) ime.reset()
+    release(false)
+    typeLine(ime)
+    if (when === Reset.Before) ime.reset()
+    expect(ime.calls).toEqual(accepted.concat('input  ', 'input x', 'input \r'))
+  },
+)
 
-test('a Backspace release that ends the edit keeps its remaining space once', async () => {
+test('cancelling a partially deleted composition before keyup drops its remainder', async () => {
   using ime = await borrowedIme()
-  ime.edit('x ')
-  deletePreedit(ime, 'Backspace', ' ', false)
-  typeLine(ime)
+  const release = deletePreedit(ime, 'Delete', 'i')
   ime.reset()
-  expect(ime.calls).toEqual(accepted.concat('input  ', 'input x', 'input \r'))
+  ime.end('', false)
+  release(false)
+  typeLine(ime)
+  expect(ime.calls).toEqual(accepted.concat('input x', 'input \r'))
 })
 
 for (const when of Object.values(Reset)) {
