@@ -1,6 +1,7 @@
 import type { TerminalPort } from './input'
 import type { PreparedTerminal, TerminalGeometry } from './parser'
 import type { TerminalPicture } from './picture'
+import { carryCancelledPaste } from './typing'
 
 const READY = 'ready'
 
@@ -33,13 +34,18 @@ type Restore = (
 
 function connect(parser: PreparedTerminal, callbacks: ViewCallbacks, mount: () => HTMLElement) {
   const input = parser.attach(callbacks, callbacks.resize)
-  const displayed = parser.grant ? () => parser.terminal.visibleLines() : undefined
+  const displayed = parser.grant ? parser.visibleLines : undefined
   const picture =
     callbacks.picture && new callbacks.picture(parser.terminal, mount, callbacks.report, displayed)
   return {
     parser,
     input,
     picture,
+    retire(keepIdleFocus = false) {
+      parser.conceal()
+      picture?.dispose()
+      input.setInputEnabled(false, { keepIdleFocus })
+    },
     dispose() {
       picture?.dispose()
       input.dispose()
@@ -66,6 +72,13 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     }
   }
 
+  function checkOwner(parser: PreparedTerminal, grant: AbortSignal | undefined) {
+    life.signal.throwIfAborted()
+    grant?.throwIfAborted()
+    if (active.parser !== parser || parser.grant !== grant)
+      throw new Error('Terminal changed during transfer')
+  }
+
   function propose() {
     const { cols, rows } = active.parser.proposal()
     callbacks.resize(cols, rows)
@@ -75,7 +88,7 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     mount = callbacks.currentMount?.() ?? mount
     const previous = active
     const signal = AbortSignal.any([life.signal, grant])
-    previous.input.setInputEnabled(false)
+    previous.retire()
     const old = previous.parser.terminal.element
     if (old) old.hidden = true
     try {
@@ -83,17 +96,19 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
       const parser = await restore(mount, start, signal)
       active = adopt(parser, signal)
     } finally {
+      // Restore layout for a borrowed field on failure. Only a fresh picture lifts the cover.
       if (active === previous && old) old.hidden = false
     }
-    previous.dispose()
     const current = active
+    carryCancelledPaste(previous.parser.terminal.textarea, current.input.inputField())
+    previous.dispose()
     current.input.setInputEnabled(false)
     grant.addEventListener(
       'abort',
       () => {
         if (active !== current || current.parser.grant !== grant) return
         // An idle console keeps the focused textarea when it becomes the leader.
-        current.input.setInputEnabled(false, { keepIdleFocus: true })
+        current.retire(true)
       },
       { once: true, signal: life.signal },
     )
@@ -155,20 +170,22 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     reveal: () => active.input.reveal(),
     proposal: () => active.parser.proposal(),
     geometry: () => active.parser.terminal.geometry(),
-    visibleLines: () => active.parser.terminal.visibleLines(),
+    visibleLines: () => active.parser.visibleLines(),
     clear: () => active.parser.clear(),
     async moveTo(parent: HTMLElement, signal: AbortSignal) {
       const { parser } = active
-      const move = parser.grant ? AbortSignal.any([signal, parser.grant]) : signal
+      const { grant } = parser
+      const move = grant ? AbortSignal.any([signal, grant]) : signal
       await parser.terminal.moveTo(parent, { signal: move })
-      parser.grant?.throwIfAborted()
-      if (active.parser !== parser) throw new Error('Terminal changed while moving')
+      checkOwner(parser, grant)
       mount = parent
     },
     async prepare() {
       const { parser } = active
-      if ((await parser.terminal.prepareSurface()) !== READY || active.parser !== parser)
-        throw new Error('Terminal surface unavailable')
+      const { grant } = parser
+      const result = await parser.terminal.prepareSurface()
+      checkOwner(parser, grant)
+      if (result !== READY) throw new Error('Terminal surface unavailable')
     },
     release() {
       hidden = true

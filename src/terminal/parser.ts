@@ -47,7 +47,7 @@ export class PreparedTerminal {
   #forward?: (event: TerminalDataEvent) => unknown
   #disposed = false
   #current: boolean
-  #uncover?: ReturnType<Terminal['onText']>
+  #uncover?: { subscription: ReturnType<Terminal['onText']>; minimumRevision?: number }
   #unbind?: () => void
 
   constructor(
@@ -60,7 +60,7 @@ export class PreparedTerminal {
   ) {
     this.#current = !grant
     terminal.onData((event) => this.#receive(event))
-    if (grant) this.#uncover = terminal.onText(() => this.#reveal())
+    if (grant) this.#watchPicture()
   }
 
   async open(signal?: AbortSignal) {
@@ -76,16 +76,38 @@ export class PreparedTerminal {
     this.#unbind = this.styles.bind(terminal, this.appearance)
   }
 
+  #watchPicture(minimumRevision?: number) {
+    const subscription = this.terminal.onText(() => this.#reveal())
+    this.#uncover = { subscription, minimumRevision }
+  }
+
+  /** Keep the textarea measurable for promotion without exposing the retired screen. */
+  conceal() {
+    this.#current = false
+    this.#uncover?.subscription.dispose()
+    this.#uncover = undefined
+    const root = this.terminal.element
+    if (root) root.style.opacity = '0'
+  }
+
   #reveal() {
-    if (!this.#uncover || !this.#current || !this.terminal.submittedFrame) return
-    this.#uncover.dispose()
+    if (!this.#uncover || !this.#current || this.#disposed || this.grant?.aborted) return
+    const { subscription, minimumRevision } = this.#uncover
+    const frame = this.terminal.submittedFrame
+    if (!frame || (minimumRevision !== undefined && frame.nativeRevision < minimumRevision)) return
+    subscription.dispose()
     this.#uncover = undefined
     const root = this.terminal.element
     if (root) root.style.opacity = ''
   }
 
+  readonly visibleLines = (): readonly string[] => {
+    if (!this.#current || this.#uncover || this.grant?.aborted) return []
+    return this.terminal.visibleLines()
+  }
+
   get replaying() {
-    return !this.#current && !this.grant?.aborted
+    return this.grant !== undefined && !this.#current && !this.grant.aborted
   }
 
   current() {
@@ -157,7 +179,8 @@ export class PreparedTerminal {
 
   /** Keep the live input field, including its borrowed edit, during promotion. */
   readonly clear = () => {
-    this.terminal.reset()
+    this.conceal()
+    const { revision } = this.terminal.reset()
     const { font, theme } = this.styles.snapshot()
     this.terminal.setAppearance({
       font,
@@ -165,6 +188,8 @@ export class PreparedTerminal {
       grid: { columns: this.sizes.origin.cols, rows: this.sizes.origin.rows },
     })
     this.grant = undefined
+    // The last submitted frame can still belong to the former grant.
+    this.#watchPicture(revision)
     this.current()
   }
 
@@ -174,7 +199,7 @@ export class PreparedTerminal {
     this.sizes.notify = undefined
     this.#reply = undefined
     this.#forward = undefined
-    this.#uncover?.dispose()
+    this.#uncover?.subscription.dispose()
     this.#unbind?.()
     this.terminal.dispose()
   }

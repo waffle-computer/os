@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { TerminalFrame } from '@waffle-os/runtime/workspaces'
 import { TerminalSession, type Terminal, type TerminalDataEvent } from 'ghostty-webgpu'
+import { createDomInputController } from '../../node_modules/ghostty-webgpu/dist/dom/input.js'
 import {
   CAPTURE_DEFERRED,
   INITIAL_GRID,
@@ -9,6 +10,7 @@ import {
 } from '../../src/session/terminal-display'
 import { TerminalStyles } from '../../src/terminal/appearance'
 import { PreparedTerminal, Proposals } from '../../src/terminal/parser'
+import { TerminalPicture } from '../../src/terminal/picture'
 import { mountView, type MirrorStart } from '../../src/terminal/view'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
@@ -29,7 +31,8 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
   const textarea = mount.ownerDocument.createElement('textarea')
   element.append(textarea)
   let draw: (() => void) | undefined
-  let submitted = false
+  let submitted: { nativeRevision: number; lines: string[] } | undefined
+  const surface = Promise.withResolvers<'ready'>()
   const terminal = {
     element,
     textarea,
@@ -37,8 +40,10 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
       return session.appearance
     },
     get submittedFrame() {
-      return submitted ? {} : undefined
+      return submitted
     },
+    visibleLines: () => submitted?.lines ?? [],
+    prepareSurface: () => surface.promise,
     onText(listener: () => void) {
       draw = listener
       return {
@@ -79,8 +84,10 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
     session,
     sizes,
     element,
-    submit() {
-      submitted = true
+    surface,
+    submit(nativeRevision = session.revision) {
+      const lines = session.readLines(0, 1).map((line) => line.text.trimEnd())
+      submitted = { nativeRevision, lines }
       draw?.()
     },
   }
@@ -262,6 +269,157 @@ test.each([false, true])(
       expect(view.serialize(INITIAL_GRID)).toBeInstanceOf(Uint8Array)
       await view.write(query)
       expect(replies).toEqual(['\x1b[1;1R'])
+    } finally {
+      view.dispose()
+    }
+  },
+)
+
+test('a revoked held submission stays covered until the promoted parser submits its reset', async () => {
+  const { adopt, current } = await setup()
+  const view = adopt()
+  const grant = new AbortController()
+  try {
+    await view.frame({ ...cut(), bytes: encode('\x1b[?2026hold') }, grant.signal)
+    const { element, session, submit } = current()
+    const revision = session.revision
+    expect(element.style.opacity).toBe('0')
+    grant.abort()
+    submit(revision)
+    expect(element.style.opacity).toBe('0')
+    expect(view.visibleLines()).toBeEmpty()
+    view.clear()
+    submit(revision)
+    expect(element.style.opacity).toBe('0')
+    await view.write(encode('local'))
+    submit()
+    expect(element.style.opacity).toBe('')
+    expect(view.visibleLines()).toEqual(['local'])
+  } finally {
+    view.dispose()
+  }
+})
+
+test('a failed replacement keeps the retired picture covered through local reset', async () => {
+  const { adopt, current } = await setup()
+  const view = adopt()
+  const first = new AbortController()
+  try {
+    await view.frame({ ...cut(), bytes: encode('retired') }, first.signal)
+    const { element, submit } = current()
+    submit()
+    expect(element.style.opacity).toBe('')
+    first.abort()
+    const invalid = { ...cut(), isCut: false, state: Uint8Array.of(1) }
+    await expect(view.frame(invalid, new AbortController().signal)).rejects.toThrow()
+    expect(element.style.opacity).toBe('0')
+    expect(view.visibleLines()).toBeEmpty()
+    view.clear()
+    expect(element.style.opacity).toBe('0')
+    submit()
+    expect(element.style.opacity).toBe('')
+  } finally {
+    view.dispose()
+  }
+})
+
+test.each(['abort', 'promote', 'dispose'])(
+  'a late surface preparation cannot complete after %s',
+  async (action) => {
+    const { adopt, current } = await setup()
+    const view = adopt()
+    const grant = new AbortController()
+    try {
+      await view.frame(cut(), grant.signal)
+      const { surface } = current()
+      const preparing = view.prepare()
+      if (action === 'dispose') view.dispose()
+      else grant.abort()
+      if (action === 'promote') view.clear()
+      surface.resolve('ready')
+      await expect(preparing).rejects.toThrow()
+    } finally {
+      view.dispose()
+    }
+  },
+)
+
+test.each([1, 2])('fallback text uses the displayed CSS cell height at DPR %i', (pixelRatio) => {
+  const mount = new FakeDocument().body
+  const surface = Promise.withResolvers<'ready'>()
+  const terminal = {
+    appearance: {
+      grid: { cellHeight: 16 },
+      theme: {},
+      font: { weight: 400, size: 16, family: 'monospace' },
+    },
+    submittedFrame: { grid: { cellHeight: 24, pixelRatio } },
+    releaseSurface: () => 'released',
+    prepareSurface: () => surface.promise,
+  }
+  const picture = new TerminalPicture(
+    terminal as unknown as Terminal,
+    () => mount as unknown as HTMLElement,
+    (error) => {
+      throw error
+    },
+    () => ['visible'],
+  )
+  try {
+    picture.release()
+    picture.show()
+    const row = mount.children[0]!
+    expect(row.textContent).toBe('visible')
+    expect(row.style.lineHeight).toBe('24px')
+  } finally {
+    picture.dispose()
+    surface.resolve('ready')
+  }
+})
+
+test.each([false, true])(
+  'a new textarea rejects a retired paste and accepts a fresh shortcut (fresh first %s)',
+  async (freshFirst) => {
+    const { adopt, current, input } = await setup()
+    const view = adopt()
+    const old = new AbortController()
+    const owner = new AbortController()
+    const shortcut = () =>
+      new FakeEvent('keydown', { ctrlKey: true, key: 'v', code: 'KeyV', keyCode: 86 })
+    try {
+      await view.frame(cut(), old.signal)
+      view.focus()
+      const before = view.inputField()
+      before.dispatchEvent(shortcut() as unknown as Event)
+      old.abort()
+      await view.frame(cut(), owner.signal)
+      view.focus()
+      const textarea = view.inputField()
+      expect(textarea).not.toBe(before)
+      const controller = createDomInputController({
+        session: current().session,
+        textarea,
+        signal: owner.signal,
+        onError(error) {
+          throw error
+        },
+      })
+      const paste = (data: string) => {
+        const event = Object.assign(new FakeEvent('paste'), {
+          clipboardData: { getData: () => data },
+        })
+        textarea.dispatchEvent(event as unknown as Event)
+      }
+      try {
+        if (!freshFirst) paste('retired')
+        expect(input).toBeEmpty()
+        textarea.dispatchEvent(shortcut() as unknown as Event)
+        paste('fresh')
+        paste('menu')
+        expect(input).toEqual(['fresh', 'menu'])
+      } finally {
+        controller.dispose()
+      }
     } finally {
       view.dispose()
     }

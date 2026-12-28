@@ -8,7 +8,7 @@ const ATTEMPTS = 2
 
 type PictureTerminal = Pick<
   Terminal,
-  'appearance' | 'geometry' | 'prepareSurface' | 'readLines' | 'releaseSurface'
+  'appearance' | 'geometry' | 'prepareSurface' | 'readLines' | 'releaseSurface' | 'submittedFrame'
 >
 
 /**
@@ -98,11 +98,13 @@ export class TerminalPicture {
   #createText(): HTMLElement {
     const mount = this.mount()
     const text = mount.ownerDocument.createElement('pre')
-    const { font, grid, theme } = this.terminal.appearance
+    const { font, theme } = this.terminal.appearance
     text.className = TEXT_CLASS
     text.setAttribute('aria-hidden', 'true')
     text.style.font = `${font.weight} ${font.size}px ${font.family}`
-    text.style.lineHeight = `${grid.cellHeight}px`
+    // A controlled grid keeps its native cell size across documents. Submitted cells use CSS pixels.
+    const displayed = this.terminal.submittedFrame
+    text.style.lineHeight = displayed ? `${displayed.grid.cellHeight}px` : String(font.lineHeight)
     const { foreground } = theme
     if (foreground) text.style.color = `rgb(${foreground.r} ${foreground.g} ${foreground.b})`
     mount.append(text)
