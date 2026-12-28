@@ -7,11 +7,11 @@ import { LiveDesktop } from '../../../src/desktop/live'
 import { onRelease } from '../../../src/desktop/lifetime'
 import { Phase } from '../../../src/session/state'
 import type { WaylandRuntimePort } from '../../../src/session/wayland'
-import { defaultParts } from '../../../src/ui/defaults'
+import { desktopTarget } from '../../../src/ui/desktop'
 import { createShellHost } from '../../../src/ui/page-host'
 import { SessionStart } from '../../../src/ui/session-start'
 import type { DesktopPresentation, ShellUiContext } from '../../../src/ui/shell/ui'
-import { type CardLookValue, ShellMode } from '../../../src/wm'
+import type { CardLookValue } from '../../../src/wm'
 import { fixture } from '../fixture'
 import {
   desktopPage,
@@ -87,17 +87,9 @@ export function desktop() {
       return mode
     },
   }
-  const host = createShellHost(
-    {
-      roots,
-      mode: ShellMode.Desktop,
-      pageKeys: true,
-      onPresentationError: failure,
-      onCardLookChange,
-    },
-    { presentation },
-  )
-  const attach = () => host.attach(slots, defaultParts)
+  const target = desktopTarget(presentation, { onCardLookChange })
+  const host = createShellHost({ roots, target, pageKeys: true, onPresentationError: failure })
+  const attach = () => host.attach(slots, target.defaults)
   const view = attach()
 
   async function start(wayland?: WaylandRuntimePort) {
@@ -109,7 +101,6 @@ export function desktop() {
     })
     using compositor = spyOn(app.session, 'openWayland')
     if (wayland) compositor.mockResolvedValue(wayland)
-    else compositor.mockRejectedValue(new Error('No browser Worker'))
     using boot = spyOn(app.session, 'open')
     const starting = host.start()
     expect(views).toEqual([])

@@ -1,13 +1,22 @@
 import { expect, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { FailedLoad } from '../../src/session/load'
 import { Phase, type State } from '../../src/session/state'
-import { defaultParts } from '../../src/ui/defaults'
+import {
+  desktopSnapshot,
+  desktopTarget,
+  exportClipboard,
+  openNewTerminal,
+  setLayoutMode,
+} from '../../src/ui/desktop'
 import { createShellHost } from '../../src/ui/page-host'
-import { offerPresentationRetry } from '../../src/ui/recovery'
+import { NOTICE, offerPresentationRetry } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import type { DesktopPresentation, ShellUi, ShellUiContext } from '../../src/ui/shell/ui'
 import { ShellWm } from '../../src/ui/shell/wm'
+import { PowerMode } from '../../src/ui/stage'
 import { Terminals } from '../../src/ui/terminals'
-import { ShellMode, WindowKind, WmCommandKind } from '../../src/wm'
+import { CardLook, LayerKind, LayoutMode, WindowKind, WmCommandKind } from '../../src/wm'
+import { createTestCompositorChannels } from './compositor/multi-output-helpers'
 import {
   createStubSession,
   desktopPage,
@@ -32,8 +41,10 @@ test('replacing a test desktop restores the original host globals when the test 
 })
 
 function presentationFixture() {
-  const { roots, slots } = desktopPage()
+  const { roots, slots, banner, button } = desktopPage()
   const session = createStubSession({ phase: Phase.Closed })
+  const { wayland, closeChannels } = createTestCompositorChannels()
+  const compositor = spyOn(session, 'openWayland').mockResolvedValue(wayland)
   const focus = mock((_id: string | null, _takeFocus: boolean) => {})
   const close = mock((_id: string) => {})
   const ui: ShellUi = {
@@ -45,10 +56,8 @@ function presentationFixture() {
     newTerminal() {},
     toggleOverview: () => false,
     layerDismissed: () => false,
-    focusCleared() {},
     focusChanged: focus,
     closeRequested: close,
-    consoleInFront: () => false,
     setPendingClipboard() {},
   }
   const animate = () => false
@@ -79,7 +88,15 @@ function presentationFixture() {
     return open.call(this, async () => session)
   })
   return {
-    [Symbol.dispose]: () => startup.mockRestore(),
+    [Symbol.dispose]() {
+      startup.mockRestore()
+      compositor.mockRestore()
+      closeChannels()
+    },
+    banner,
+    button,
+    ui,
+    compositor,
     roots,
     slots,
     session,
@@ -97,10 +114,14 @@ test('the desktop shares the page output, the first shell and the active session
   const { roots, slots, presentation, session, animate, publish } = fixture
   using present = spyOn(ShellWm.prototype, 'present')
   using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
-  const host = createShellHost({ roots, mode: ShellMode.Desktop }, { presentation })
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
   try {
-    const view = host.attach(slots, defaultParts)
+    const view = host.attach(slots, target.defaults)
+    expect(fixture.context().signal.aborted).toBe(false)
+    expect(session.desktop).toBeUndefined()
     await host.start()
+    expect(session.desktop).toBe(target.desktop)
     expect(present).toHaveBeenCalledTimes(1)
     expect(present.mock.calls[0]![0].animate).toBe(animate)
     const ctx = fixture.context()
@@ -113,6 +134,7 @@ test('the desktop shares the page output, the first shell and the active session
     publish({ ...ready, synced: true })
     expect(slots.status.hasAttribute('data-booting')).toBe(false)
     expect(first).toHaveBeenCalledTimes(1)
+    expect(fixture.compositor).toHaveBeenCalledTimes(1)
     expect(ctx.session()).toBe(session)
     ctx.setTerminalAppearance({ palette: { background: '#123456' } })
     expect(roots.stage.style.getPropertyValue('--wos-terminal-background')).toBe('#123456')
@@ -130,9 +152,10 @@ test('the desktop shares the page output, the first shell and the active session
 test('the presenter handles app focus, focus restoration and close on the existing WM', async () => {
   using fixture = presentationFixture()
   const { roots, slots, presentation, focus, close } = fixture
-  const host = createShellHost({ roots, mode: ShellMode.Desktop }, { presentation })
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
   try {
-    host.attach(slots, defaultParts)
+    host.attach(slots, target.defaults)
     await host.start()
     const ctx = fixture.context()
     const { wm } = ctx
@@ -140,7 +163,7 @@ test('the presenter handles app focus, focus restoration and close on the existi
     const mount = document.createElement('div')
     wm.views.registerMount(id, mount)
     wm.engine.run([{ kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.App }])
-    expect(host.controller().snapshot().focusedId).toBe(id)
+    expect(desktopSnapshot()?.focusedId).toBe(id)
     expect(focus).toHaveBeenLastCalledWith(id, true)
     focus.mockClear()
     ctx.restoreFocus()
@@ -158,16 +181,22 @@ test('a failed desktop mount releases its bindings before opening the workspace'
   using fixture = presentationFixture()
   const { roots, slots, session, presentation } = fixture
   using open = spyOn(session, 'open')
+  const mount = presentation.mount
   presentation.mount = () => {
     throw new Error('Could not mount the desktop')
   }
-  const host = createShellHost({ roots, mode: ShellMode.Desktop }, { presentation })
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
   try {
-    host.attach(slots, defaultParts)
-    await expect(host.start()).rejects.toThrow('Could not mount the desktop')
-    expect(host.signal.aborted).toBe(true)
+    expect(() => host.attach(slots, target.defaults)).toThrow('Could not mount the desktop')
+    expect(roots.stage.inert).toBe(true)
+    expect(slots.touchKeys.children).toHaveLength(0)
     expect(open).not.toHaveBeenCalled()
     expect(session.onChange).toBeUndefined()
+    presentation.mount = mount
+    host.attach(slots, target.defaults)
+    expect(roots.stage.inert).toBe(false)
+    expect(fixture.context().active()).toBe(true)
   } finally {
     await host.shutdown()
   }
@@ -181,13 +210,11 @@ test('a retired desktop retries outside the stage and keeps the live session and
   const panic = document.createElement('pre')
   document.body.append(panic)
   const report = (error: unknown): void =>
-    offerPresentationRetry(panic, error, () => host.attach(slots, defaultParts), host.signal)
-  const host = createShellHost(
-    { roots, mode: ShellMode.Desktop, onPresentationError: report },
-    { presentation },
-  )
+    offerPresentationRetry(panic, error, () => host.attach(slots, target.defaults), host.signal)
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target, onPresentationError: report })
   try {
-    host.attach(slots, defaultParts)
+    host.attach(slots, target.defaults)
     await host.start()
     publish({ phase: Phase.Ready, bootId: 1 })
     const original = fixture.context()
@@ -219,6 +246,130 @@ test('a retired desktop retries outside the stage and keeps the live session and
     expect(wm.views.mountOf('terminal-1')).toBe(mount)
     expect(first).toHaveBeenCalledTimes(1)
     expect(open).toHaveBeenCalledTimes(1)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
+test('the desktop controller survives detachment and only its own shutdown can release it', async () => {
+  using fixture = presentationFixture()
+  const { presentation, roots, slots } = fixture
+  const target = desktopTarget(presentation, { cardLook: CardLook.Overlap })
+  const original = createShellHost({ roots, target })
+  try {
+    const view = original.attach(slots, target.defaults)
+    expect(fixture.context().wm.views.cardLook).toBe(CardLook.Overlap)
+    setLayoutMode(LayoutMode.Tiling)
+    view.dispose()
+    expect(desktopSnapshot()?.layout).toBe(LayoutMode.Tiling)
+    const replacement = desktopPage()
+    const current = createShellHost({ roots: replacement.roots, target: desktopTarget() })
+    try {
+      setLayoutMode(LayoutMode.Scrolling)
+      await original.shutdown()
+      expect(desktopSnapshot()?.layout).toBe(LayoutMode.Scrolling)
+    } finally {
+      await current.shutdown()
+    }
+    expect(desktopSnapshot()).toBeUndefined()
+    expect(await openNewTerminal()).toBeNull()
+    expect(await exportClipboard()).toEqual({ ok: false, error: 'Desktop unavailable' })
+  } finally {
+    await original.shutdown()
+  }
+})
+
+test('a compositor failure reaches recovery and an earlier boot cannot offer an update', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, publish, compositor, presentation, banner, button } = fixture
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
+  const proof = Promise.withResolvers<boolean>()
+  const failed = new FailedLoad(
+    new Error('Old desktop file'),
+    Promise.resolve(false),
+    proof.promise,
+  )
+  compositor.mockRejectedValueOnce(failed).mockRejectedValueOnce(new Error('Display failed'))
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    await Promise.resolve()
+    publish({ phase: Phase.Closed })
+    publish({ phase: Phase.Booting })
+    publish({ phase: Phase.Ready, bootId: 2 })
+    proof.resolve(true)
+    await proof.promise
+    expect(compositor).toHaveBeenCalledTimes(2)
+    expect(banner()).toBe(NOTICE)
+    expect(host.visibleLines()).toContain('Display failed')
+    button()!.click()
+    expect(banner()).toBeUndefined()
+  } finally {
+    proof.resolve(false)
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
+test('a boot admits one first window even without a presenter or when its handoff is repeated', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, presentation, publish, ui } = fixture
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
+  using first = spyOn(Terminals.prototype, 'openFirst').mockResolvedValue(null)
+  const handoff = mock((admit: () => void) => {
+    admit()
+    admit()
+  })
+  ui.booted = handoff
+  try {
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(handoff).not.toHaveBeenCalled()
+    host.attach(slots, target.defaults)
+    expect(first).toHaveBeenCalledTimes(1)
+    publish({ phase: Phase.Closed })
+    publish({ phase: Phase.Booting })
+    publish({ phase: Phase.Ready, bootId: 2 })
+    expect(handoff).toHaveBeenCalledTimes(1)
+    expect(first).toHaveBeenCalledTimes(2)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})
+
+test('Desktop asks before closing Wayland clients and Escape leaves the guest running', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, presentation, publish, session } = fixture
+  const target = desktopTarget(presentation)
+  const host = createShellHost({ roots, target })
+  using power = spyOn(session, 'requestPowerAction')
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    const ctx = fixture.context()
+    const { wm } = ctx
+    const id = 'guest'
+    const mount = document.createElement('div')
+    wm.views.registerMount(id, mount)
+    wm.engine.run([{ kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.Wayland }])
+    ctx.power(PowerMode.Reboot, true)
+    expect(wm.engine.layers.at(-1)?.kind).toBe(LayerKind.Confirm)
+    expect(ctx.bar.visible).toBe(true)
+    wm.engine.run([{ kind: WmCommandKind.LayerEscape }])
+    await Promise.resolve()
+    expect(ctx.bar.visible).toBe(false)
+    expect(power).not.toHaveBeenCalled()
+    wm.removeWindow(id, mount)
+    ctx.power(PowerMode.Reboot, true)
+    expect(power).toHaveBeenCalledTimes(1)
+    expect(power.mock.calls[0]![0]).toBe(PowerMode.Reboot)
   } finally {
     publish({ phase: Phase.Closed })
     await host.shutdown()

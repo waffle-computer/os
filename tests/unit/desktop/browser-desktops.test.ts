@@ -129,6 +129,8 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
     expect(side.services.canOpenTerminal()).toBe(true)
     expect(side.wm.views.keys(doc as unknown as Document)).toBeDefined()
     const first = primary.spaces.current()
+    const row = h.page.slots.touchKeys
+    expect(row.hidden).toBe(false)
     side.spaces.add()
     side.spaces.run({ kind: Op.SetLayout, output: SECOND, layout: LayoutMode.Tiling })
     expect(side.spaces.current().layout).toBe(LayoutMode.Tiling)
@@ -139,6 +141,8 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
     expect(h.app.boots).toHaveLength(1)
     const id = side.wm.engine.focusedId!
     expect(side.spaces.current().windowIds).toEqual([id])
+    expect(side.wm.engine.frame.get().keysVisible).toBe(true)
+    expect(row.hidden).toBe(true)
     expect(side.spaces.capture(id).current()).toBe(true)
     expect(primary.spaces.capture(id).current()).toBe(false)
     expect(side.wm.views.mountOf(id)?.ownerDocument).toBe(doc as unknown as Document)
@@ -148,6 +152,7 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
     side.services.newTerminal()
     await nextMacrotask()
     expect(primary.spaces.current().windowIds).toContain(id)
+    expect(row.hidden).toBe(false)
     expect(primary.wm.views.mountOf(id)?.ownerDocument).toBe(h.page.roots.main.ownerDocument)
     expect(primary.wm.views.keys(doc as unknown as Document)).toBeUndefined()
     expect(h.app.boots[0]!.extraHandles).toHaveLength(2)

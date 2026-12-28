@@ -1,7 +1,8 @@
 import { expect, mock, spyOn, test } from 'bun:test'
 import { App, matchesApp, TITLE_HEIGHT } from '../../../src/desktop/contracts'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../../src/session/shell-startup'
-import { PowerMode } from '../../../src/ui/shell/ui'
+import { desktopSnapshot } from '../../../src/ui/desktop'
+import { PowerMode } from '../../../src/ui/stage'
 import { ShellWm } from '../../../src/ui/shell/wm'
 import {
   CardLook,
@@ -234,7 +235,6 @@ test('followers and a stopped desktop drop local disk, power and launch capabili
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
     mode.following(undefined)
     expect(follower.signal.aborted).toBe(true)
-    expect(mode.consoleInFront()).toBe(true)
     expect(h.page.roots.console.hidden).toBe(false)
     expect(mode.toggleOverview()).toBe(false)
     mode.stopped()
@@ -346,7 +346,7 @@ test('only a current phone presentation can change the live picker and persist i
     cards.choose(CardLook.SideBySide)
     expect(wm.views.cardLook).toBe(CardLook.SideBySide)
     expect(cards.current()).toBe(CardLook.SideBySide)
-    expect(h.host.controller().snapshot().overviewOpen).toBe(true)
+    expect(desktopSnapshot()?.overviewOpen).toBe(true)
     h.view.dispose()
     cards.choose(CardLook.Overlap)
     h.attach()
