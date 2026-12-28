@@ -55,7 +55,7 @@ export class ConsoleMirrors {
   }
 
   get canCycle(): boolean {
-    return this.#entries.length > 1
+    return Boolean(this.#destination(1))
   }
 
   get shell(): ShellReadiness {
@@ -81,6 +81,10 @@ export class ConsoleMirrors {
     const { grant } = entry
     if ('ready' in grant) return session.mirrors?.console === grant
     return Boolean(session.mirrors?.extras.includes(grant))
+  }
+
+  #selectable(entry: Mirror): boolean {
+    return readiness(entry) !== ShellReadiness.Ended && this.#current(entry)
   }
 
   #presented(entry: Mirror) {
@@ -117,8 +121,7 @@ export class ConsoleMirrors {
     for (const offer of mirrors?.extras ?? []) take(offer)
     this.#entries = next
     for (const entry of retained.values()) this.#retire(entry)
-    const selected = this.#selected
-    this.#select(selected && next.includes(selected) ? selected : next[0])
+    this.#select()
   }
 
   #create(grant: Grant, primary: View): Mirror {
@@ -157,7 +160,9 @@ export class ConsoleMirrors {
       if (!this.#current(entry)) return view.dispose()
       entry.view = view
       const changed = () => {
-        if (entry === this.#selected && this.#current(entry)) this.#select(entry)
+        if (!this.#current(entry)) return
+        if (entry === this.#selected) this.#select()
+        else if (readiness(entry) === ShellReadiness.Ended) this.changed()
       }
       const port = bindMirror(offer, view, false, changed)
       if (!port) return this.#remove(entry)
@@ -175,32 +180,45 @@ export class ConsoleMirrors {
   #remove(entry: Mirror): void {
     this.#entries = this.#entries.filter((other) => other !== entry)
     this.#retire(entry)
-    if (this.#selected === entry) this.#select(this.#entries[0])
+    if (this.#selected === entry) this.#select()
     else this.changed()
   }
 
+  /** Keep the selected terminal's place in the cycle even while its final write drains. */
+  #destination(delta: -1 | 1): Mirror | undefined {
+    const selected = this.#selected
+    const entries = this.#entries
+    if (!selected || entries.length < 2 || !this.#current(selected)) return
+    const index = entries.indexOf(selected)
+    for (let step = 1; step < entries.length; step++) {
+      const candidate = entries[(index + delta * step + entries.length) % entries.length]!
+      if (this.#selectable(candidate)) return candidate
+    }
+  }
+
   cycle(delta: -1 | 1): boolean {
-    if (!this.#selected || !this.canCycle || !this.context.enabled()) return false
-    const entries = this.#entries.filter((entry) => this.#current(entry))
-    if (entries.length < 2) return false
-    const index = entries.indexOf(this.#selected)
-    if (index < 0) return false
-    const next = entries[(index + delta + entries.length) % entries.length]!
+    if (!this.context.enabled()) return false
+    const selected = this.#selected
+    const next = this.#destination(delta)
+    if (!next) return false
     // Release only the editor that requested the switch. If replay is still pending,
     // its eventual focus check will respect a new edit or presentation.
     const binding = this.context.binding()
     modeEditor(this.context.roots.main.ownerDocument)?.blur()
-    if (binding === this.context.binding() && this.#current(next)) this.#select(next)
+    if (binding === this.context.binding() && selected === this.#selected && this.#selectable(next))
+      this.#select(next)
     return true
   }
 
-  #select(next?: Mirror): void {
+  #select(next = this.#selected): void {
     const previous = this.#selected
     const shown = next && this.#presented(next)
     if (next && shown) {
       if (readiness(next) === ShellReadiness.Ended) this.#drain(next, shown.grant)
       return this.changed()
     }
+    if (!next || !this.#selectable(next))
+      next = this.#entries.find((entry) => this.#selectable(entry))
     this.#focus?.abort()
     this.#selected = next
     if (previous && previous !== next && this.#entries.includes(previous)) this.#hide(previous)
@@ -253,7 +271,7 @@ export class ConsoleMirrors {
     parser.addEventListener(
       'abort',
       () => {
-        if (entry === this.#selected && entry.shown?.grant === parser) this.#hide(entry)
+        if (entry === this.#selected && entry.shown?.grant === parser) this.#select()
       },
       { once: true, signal: this.context.signal },
     )
