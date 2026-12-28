@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { Remedy, Wait, type State } from '../../src/session/state'
+import { Phase, Remedy, Wait, type State } from '../../src/session/state'
 import {
   BannerCommand,
   ConfirmBar,
@@ -9,8 +9,10 @@ import {
   type BannerOptions,
   type ConfirmLayers,
 } from '../../src/ui/confirm-bar'
-import { mountPrompts, Phase, Recovery, StatusLine } from '../../src/ui'
-import { defaultPrompt } from '../../src/ui/defaults'
+import { mountPrompts } from '../../src/ui/prompt-view'
+import { Recovery } from '../../src/ui/recovery'
+import { defaultPrompt } from '../../src/ui/shared-defaults'
+import { StatusLine } from '../../src/ui/status'
 import { DismissReason, LayerKind, WmCommandKind } from '../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './wm/fake-dom'
 import { createViews } from './wm/harness'

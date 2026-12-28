@@ -8,8 +8,14 @@ import {
   type BannerOptions,
   ConfirmBar,
 } from '../../src/ui/confirm-bar'
-import { StatusLine } from '../../src/ui'
-import { NOTICE, LiveConfirm, Recovery, RecoveryBanner } from '../../src/ui/recovery'
+import {
+  bindLiveConfirmations,
+  NOTICE,
+  LiveConfirm,
+  Recovery,
+  RecoveryBanner,
+} from '../../src/ui/recovery'
+import { StatusLine } from '../../src/ui/status'
 
 function setup(
   isCurrent: (state: State | undefined) => boolean = () => true,
@@ -407,16 +413,21 @@ describe('Recovery', () => {
     expect(bar.activeId).toBeUndefined()
   })
 
-  test('ready dismisses recovery banners and leaves live ones', () => {
+  test('ready dismisses recovery banners and leaves a live reset decision to the user', async () => {
     const { bar, status, owner, recovery } = setup()
     recovery.render({ phase: Phase.Failed, message: 'Boot failed.' })
     expect(status.get().titleSuffix).toBe('Error')
     recovery.live({ phase: Phase.Ready, backend: 'opfs' }, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
     expect(status.get().titleSuffix).toBeUndefined()
-    owner.showBanner({ id: LiveConfirm.Clipboard, title: 'Copy', actions: [] })
+    const session: Parameters<typeof bindLiveConfirmations>[0] = {}
+    bindLiveConfirmations(session, owner)
+    const decision = session.confirmations!.confirmReset(new AbortController().signal)
     recovery.live({ phase: Phase.Ready, backend: 'opfs' }, ShellReadiness.Ready)
-    expect(bar.activeId).toBe(LiveConfirm.Clipboard)
+    expect(bar.activeId).toBe(LiveConfirm.Reset)
+    run(bar.banners.at(-1)!.actions[0])
+    expect(await decision).toBe(false)
+    expect(bar.activeId).toBeUndefined()
   })
 
   test('the status says Ready only with a shell to type into', () => {
@@ -536,7 +547,7 @@ test('a replaced Failed object invalidates its actions even before the new state
 })
 
 function offerFixture() {
-  const { bar, recovery, view, attach, calls } = setup()
+  const { bar, owner, recovery, view, attach, calls } = setup()
   const attempts: number[] = []
   const saving = Promise.withResolvers<void>()
   const session = {
@@ -547,8 +558,36 @@ function offerFixture() {
     },
   }
   const shown = () => bar.banners.at(-1)!
-  return { bar, recovery, shown, attempts, saving, session, view, attach, calls }
+  return { bar, owner, recovery, shown, attempts, saving, session, view, attach, calls }
 }
+
+test('detaching declines a live question and restores only the current notice and update actions', async () => {
+  const { owner, recovery, shown, session, view, attach, attempts, saving } = offerFixture()
+  recovery.offer(session, 'New image')
+  const staleSave = shown().actions[1]
+  recovery.notice('Input queue full')
+  const staleDismiss = shown().actions[0]
+  const decision = owner.request({
+    id: LiveConfirm.Clean,
+    title: 'Discard edits?',
+    confirmLabel: 'Discard',
+  })
+  const staleConfirm = shown().actions[1]
+  view.dispose()
+  expect(await decision).toBe(false)
+  const replacement = attach()
+  run(staleConfirm)
+  run(staleDismiss)
+  expect(shown().title).toBe('Input queue full')
+  run(shown().actions[0])
+  expect(shown().actions[1]?.label).toBe('Save and reload')
+  run(staleSave)
+  expect(attempts).toEqual([])
+  run(shown().actions[1])
+  expect(attempts).toEqual([session.state.bootId!])
+  saving.resolve()
+  replacement.dispose()
+})
 
 test('retired update and Retry callbacks stay inert after release with identical text', () => {
   const { recovery, shown, session, attempts, calls } = offerFixture()
