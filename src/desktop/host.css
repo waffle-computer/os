@@ -30,6 +30,8 @@ main:has(> .desktop-boot) {
 
   & .waffle-mark {
     position: absolute;
+    /* The embedded SVG can follow the browser's light scheme even on this dark surface. */
+    filter: brightness(0) invert(1);
     width: var(--mark-size);
     height: var(--mark-size);
     left: 50%;
