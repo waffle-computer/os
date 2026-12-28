@@ -18,7 +18,7 @@ import { ClientFailure } from './client-failure'
 interface ClientMount {
   readonly root: HTMLElement
   readonly dispose: () => void
-  readonly focus?: (root: HTMLElement) => void
+  readonly focus: (root: HTMLElement) => void
 }
 
 interface Options {
@@ -33,6 +33,10 @@ interface Options {
 
 // A retiring presentation can still have a close queued when its replacement mounts.
 let nextClient = 0
+
+function focusRoot(root: HTMLElement) {
+  root.focus({ preventScroll: true })
+}
 
 function initialSize({ root, spaces }: Options, app: AppName) {
   const size = root.ownerDocument.defaultView!.getComputedStyle(root)
@@ -111,8 +115,11 @@ export class Clients {
 
   #canFocus(id: string) {
     const { wm, signal } = this.#options
+    const root = this.#mounts.get(id)?.root
     return (
       !signal.aborted &&
+      root !== undefined &&
+      wm.views.mountOf(id) === root &&
       wm.engine.focusedId === id &&
       !wm.engine.layers.some((layer) => layer.holdsFocus)
     )
@@ -134,7 +141,11 @@ export class Clients {
     ))
   }
 
-  mount(app: AppName, content: (id: string) => JSX.Element, focus?: ClientMount['focus']) {
+  mount(
+    app: AppName,
+    content: (id: string) => JSX.Element,
+    focus: ClientMount['focus'] = focusRoot,
+  ) {
     const { spaces, wm, root: host, signal } = this.#options
     if (signal.aborted) return
     const id = 'client-' + ++nextClient
@@ -152,7 +163,7 @@ export class Clients {
               root={root}
               reset={reset}
               canFocus={() => this.#canFocus(id)}
-              restoreFocus={() => this.focus(id)}
+              restoreFocus={() => focus(root)}
             />
           )}
         >
@@ -180,8 +191,7 @@ export class Clients {
     if (!id || signal.aborted || wm.engine.focusedId !== id) return
     const client = this.#mounts.get(id)
     if (!client || client.root.contains(host.ownerDocument.activeElement)) return
-    if (client.focus) return client.focus(client.root)
-    client.root.focus({ preventScroll: true })
+    client.focus(client.root)
   }
 
   closeRequested(id: string) {

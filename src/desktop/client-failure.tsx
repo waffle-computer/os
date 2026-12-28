@@ -26,14 +26,19 @@ export function ClientFailure(props: ClientFailureProps) {
 
   onSettled(() => {
     if (mayRestore()) button.focus({ preventScroll: true })
+    return restoreClient
   })
+
+  // Either Retry or a later model update can replace the fallback.
+  function restoreClient() {
+    onSettled(() => {
+      if (!button.isConnected && mayRestore()) props.restoreFocus()
+    })
+  }
 
   function retry() {
     if (!button.isConnected || !props.root.contains(button) || !props.canFocus()) return
     props.reset()
-    onSettled(() => {
-      if (mayRestore()) props.restoreFocus()
-    })
   }
 
   return (
