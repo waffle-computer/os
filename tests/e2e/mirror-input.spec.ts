@@ -1,15 +1,17 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type CDPSession, type Page } from '@playwright/test'
 import type { MirroredTerminalOffer } from '../../src/session/session'
 import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
-import { command, paste, rendered } from './console'
-import { openDesktop } from './desktop'
-import { openSystemMenu } from './desktop-controls'
+import { command, paste, rendered, shellPid } from './console'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
+import { openSystemMenu, systemButton, systemItem, task } from './desktop-controls'
 import { softType } from './early'
+import { raw } from './raw'
 import { setVisibility, Visibility } from './visibility'
 import {
+  BOOT_TIMEOUT_MS,
   confirmBar,
   current,
   follower,
@@ -21,6 +23,18 @@ import {
 } from './workspace'
 
 test.describe.configure({ timeout: 120_000 })
+
+const Output = { Main: 'Main', Popup: 'Desktop 2' } as const
+const Panel = { System: 'system menu', Commands: 'Command bar' } as const
+const Composition = { Commit: 'commit', Cancel: 'cancel' } as const
+
+function compose(cdp: CDPSession, text: string) {
+  return cdp.send('Input.imeSetComposition', {
+    text,
+    selectionStart: text.length,
+    selectionEnd: text.length,
+  })
+}
 
 /** The last edit of the old composition can arrive after the browser has moved focus.
  * Let Chromium do the edit and report it as a final IME input, without a second start. */
@@ -100,19 +114,13 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     const other = await follower(page, shellUrl('/', mode))
     await mirrorReady(other)
     const cdp = await other.context().newCDPSession(other)
-    const compose = (text: string) =>
-      cdp.send('Input.imeSetComposition', {
-        text,
-        selectionStart: text.length,
-        selectionEnd: text.length,
-      })
     await disconnect(other)
     const gate = await delayReplay(other, mode === ShellMode.Console)
     try {
       await setVisibility(other, Visibility.Visible)
       await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
       await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
-      await compose('未')
+      await compose(cdp, '未')
       await cdp.send('Input.insertText', { text: '未' })
     } finally {
       await gate.evaluate((g) => g.resume())
@@ -122,11 +130,11 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await softType(other, 'x')
     await expect.poll(() => screen(page)).toMatch(/x$/)
     expect((await screen(page)).split('\n').at(-1)).toBe('~ $ x')
-    await compose('中')
-    await compose('')
+    await compose(cdp, '中')
+    await compose(cdp, '')
     await softType(other, 'y')
     await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
-    await compose('旧')
+    await compose(cdp, '旧')
     await disconnect(other)
     await setVisibility(other, Visibility.Visible)
     await mirrorReady(other)
@@ -134,7 +142,7 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await softType(other, 'z')
     await expect.poll(() => screen(page)).toMatch(/z$/)
     expect((await screen(page)).split('\n').at(-1)).toBe('~ $ xyz')
-    await compose('新')
+    await compose(cdp, '新')
     await cdp.send('Input.insertText', { text: '新' })
     await expect.poll(() => screen(page)).toMatch(/~ \$ xyz新$/)
   })
@@ -153,6 +161,73 @@ test('closing the follower system menu returns the keyboard to the selected term
   expect(await other.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA')
   await command(other, 'echo returned', 'returned')
 })
+
+async function moveMirror(main: Page) {
+  await openSystemMenu(main)
+  const [popup] = await Promise.all([
+    main.waitForEvent('popup'),
+    systemItem(main, 'Open desktop').click(),
+  ])
+  await expect(systemButton(popup)).toBeVisible()
+  await main.bringToFront()
+  await openSystemMenu(main)
+  await systemItem(main, 'Move terminal to ' + Output.Popup).click()
+  await expect(windowFrame(main, FIRST_TERMINAL)).toHaveCount(0)
+  await popup.bringToFront()
+  return popup
+}
+
+async function openPanel(owner: Page, panel: (typeof Panel)[keyof typeof Panel]) {
+  if (panel === Panel.System) {
+    const menu = await openSystemMenu(owner)
+    await expect(systemItem(owner, Panel.Commands)).toBeFocused()
+    return menu
+  }
+  await task(owner, Panel.Commands).click()
+  const search = owner.getByRole('combobox', { name: 'Search commands' })
+  await expect(search).toBeFocused()
+  return search
+}
+
+/** Read the guest's decimal bytes, ignoring only size reports from switching writers. */
+async function received(leader: Page) {
+  const output = (await screen(leader)).split('RAW\n').at(-1)!
+  return output
+    .replaceAll(/size \d+x\d+/g, '')
+    .trim()
+    .split(/\s+/)
+}
+
+for (const output of Object.values(Output)) {
+  for (const panel of Object.values(Panel)) {
+    test(`Escape returns input from the ${panel} to the mirror on ${output}`, async ({ page }) => {
+      // Desktop presents a Console leader's writable grant in a real terminal window.
+      await open(page)
+      const pid = await shellPid(page)
+      await raw(page)
+      const main = await follower(page, shellUrl('/', ShellMode.Desktop))
+      await mirrorReady(main)
+      await expect(systemButton(main)).toBeVisible()
+      const owner = output === Output.Main ? main : await moveMirror(main)
+      const field = windowFrame(owner, FIRST_TERMINAL).locator('.ghostty-webgpu-input')
+      await expect(field).toBeFocused()
+      await owner.keyboard.press('a')
+      await expect.poll(() => received(page)).toEqual(['097'])
+      const active = await openPanel(owner, panel)
+      await owner.keyboard.press('Escape')
+      await expect(active).toBeHidden()
+      await owner.keyboard.press('b')
+      await expect(field).toBeFocused()
+      await expect.poll(() => received(page)).toEqual(['097', '098'])
+      await owner.keyboard.press('q')
+      await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+      const marker = 'back-' + crypto.randomUUID().slice(0, 8)
+      await owner.keyboard.type(`echo ${marker}-$$`)
+      await owner.keyboard.press('Enter')
+      await expect.poll(() => screen(page)).toContain(`\n${marker}-${pid}\n~ $`)
+    })
+  }
+}
 
 test('a follower waiting notice leaves an outside field focused on reattachment', async ({
   page,
@@ -286,6 +361,48 @@ test('promotion ends a live composition before admitting early console typing', 
   await expect.poll(() => screen(other)).toContain('~ $ echo early\nearly\n~ $')
   expect(await screen(other)).not.toContain('日')
 })
+
+async function composeDuringPromotion(leader: Page, other: Page, cdp: CDPSession) {
+  const gate = await holdPromotion(other)
+  const field = other.locator('#console .ghostty-webgpu-input')
+  await using original = await field.elementHandle()
+  try {
+    await leader.close()
+    await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
+    await expect(field).toBeFocused()
+    await other.keyboard.type('echo ')
+    await compose(cdp, 'ni')
+    await expect(field).toHaveValue('ni')
+  } finally {
+    await gate.evaluate((g) => g.resume())
+  }
+  // The prefix reaching the local Bash proves the parser reset and handoff both ran.
+  await expect.poll(() => screen(other), { timeout: BOOT_TIMEOUT_MS }).toContain('~ $ echo')
+  expect(await field.evaluate((node, before) => node === before, original)).toBe(true)
+  await expect(field).toBeFocused()
+}
+
+for (const edit of Object.values(Composition)) {
+  test(`${edit} a composition started during Console promotion`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Driving a native input method requires Chromium.')
+    await open(page)
+    const other = await follower(page, shellUrl('/', ShellMode.Console))
+    await mirrorReady(other)
+    const cdp = await other.context().newCDPSession(other)
+    try {
+      await composeDuringPromotion(page, other, cdp)
+      if (edit === Composition.Commit) await cdp.send('Input.insertText', { text: '你' })
+      else await compose(cdp, '')
+      await other.keyboard.type('x')
+      await other.keyboard.press('Enter')
+    } finally {
+      await cdp.detach()
+    }
+    const expected = edit === Composition.Commit ? '你x' : 'x'
+    await expect.poll(() => screen(other)).toMatch(/x\n~ \$$/)
+    expect(await screen(other)).toContain(`~ $ echo ${expected}\n${expected}\n~ $`)
+  })
+}
 
 async function typeOldWord(page: Page) {
   const field = page.locator('#console textarea')
