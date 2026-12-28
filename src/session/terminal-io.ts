@@ -177,6 +177,7 @@ interface AttachedTerminal {
   readonly local?: LocalTerminalOutput
   readonly startup: ShellStartup | TerminalReplay
   reader: Promise<void>
+  draining?: Promise<void>
   closing?: Promise<void>
 }
 
@@ -301,7 +302,7 @@ export class TerminalIo implements ShellSignal {
     const startup = new TerminalReplay(display, format, retire, changed)
     this.connect({ tty, abort, input, startup }, async () => {
       tty.resize(this.grid.cols, this.grid.rows)
-      await startup.read(tty)
+      await startup.read(tty, (error) => this.readerEnded(abort, { error, streamClosed: true }))
     })
     return startup
   }
@@ -315,10 +316,17 @@ export class TerminalIo implements ShellSignal {
     )
   }
 
-  private readerEnded(abort: AbortController, failure?: { error: unknown }): void {
-    if (abort.signal.aborted) return
+  private readerEnded(
+    abort: AbortController,
+    failure?: { error: unknown; streamClosed?: boolean },
+  ): void {
+    const active = this.active
+    if (abort.signal.aborted || active?.abort !== abort) return
+    // The remote already finished a removed grant. Fence the second notification
+    // from the pending read and any reentrant close from the presentation.
+    if (active.draining && (!failure || failure.streamClosed)) abort.abort()
     this.stopInput()
-    if (failure) void this.closeImmediate()
+    if (failure && !abort.signal.aborted) void this.closeImmediate()
     try {
       if (failure) this.onError?.(failure.error)
       else this.onEnd?.()
@@ -336,6 +344,25 @@ export class TerminalIo implements ShellSignal {
     active.startup.end()
   }
 
+  /** A grant left the list. Stop typing now, but let the stream say how output ends. */
+  drainMirror(): Promise<void> {
+    const active = this.active
+    if (!active || !(active.startup instanceof TerminalReplay)) return Promise.resolve()
+    if (active.draining) return active.draining
+    if (active.closing) return active.closing
+    const input = active.input.stop()
+    // Publish the drain before notifying the stage. A disconnect can still close
+    // the remote and abort the parser while its final write is pending.
+    active.draining = Promise.resolve().then(async () => {
+      await active.reader
+      await input
+      if (active.closing) return active.closing
+      if (this.active === active) this.active = undefined
+    })
+    active.startup.drain()
+    return active.draining
+  }
+
   closeAndDrain(): Promise<void> {
     return this.closeWith({ drain: true })
   }
@@ -348,6 +375,7 @@ export class TerminalIo implements ShellSignal {
     const active = this.active
     if (!active) return Promise.resolve()
     if (active.closing) return active.closing
+    if (active.draining && active.abort.signal.aborted) return active.draining
     if (!drain) active.local?.replace(undefined)
     active.closing = Promise.resolve()
       .then(async () => {

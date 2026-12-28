@@ -1,4 +1,4 @@
-import type { TerminalFrame } from '@waffle-os/runtime/workspaces'
+import { Errno, VfsErrnoError, type TerminalFrame } from '@waffle-os/runtime/workspaces'
 import { expect, test } from 'bun:test'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { INITIAL_GRID, type MirrorDisplay } from '../../src/session/terminal-display'
@@ -28,11 +28,15 @@ function mirror(display: MirrorDisplay) {
   const changes: ShellReadiness[] = []
   const errors: unknown[] = []
   const ended = Promise.withResolvers<void>()
+  let completions = 0
   io.onError = (error) => {
     errors.push(error)
     ended.resolve()
   }
-  io.onEnd = ended.resolve
+  io.onEnd = () => {
+    completions++
+    ended.resolve()
+  }
   const signal = io.attachMirror(remote, display, FORMAT, () => changes.push(io.readiness))
   return {
     io,
@@ -41,6 +45,9 @@ function mirror(display: MirrorDisplay) {
     remote,
     writes: remote.writes,
     errors,
+    get completions() {
+      return completions
+    },
     push: (item: TerminalFrame) => remote.frame(item),
     close: () => remote.end(),
     ended: ended.promise,
@@ -157,7 +164,7 @@ test('a gap cancels blocked and queued input without waiting for a credit or clo
   expect(app.errors).toBeEmpty()
 })
 
-test('withdrawal aborts a pending display and prevents a queued frame from reaching it', async () => {
+test('explicit close interrupts a drain and prevents a queued frame from reaching the display', async () => {
   const entered = Promise.withResolvers<AbortSignal>()
   const release = Promise.withResolvers<void>()
   const seen: TerminalFrame[] = []
@@ -171,13 +178,163 @@ test('withdrawal aborts a pending display and prevents a queued frame from reach
   app.push(start())
   app.push(frame())
   const signal = await entered.promise
+  const drain = app.io.drainMirror()
   const closed = app.io.closeImmediate()
   release.resolve()
   expect(signal.aborted).toBe(true)
   expect(await app.signal.ready).toBe(ShellReadiness.Ended)
-  await closed
+  await Promise.all([closed, drain])
   expect(seen).toHaveLength(1)
+  expect(app.changes).toEqual([ShellReadiness.Starting, ShellReadiness.Ended])
+  expect(app.remote.closes).toBe(1)
+  expect(app.completions).toBe(0)
+})
+
+test('list removal stops input and waits for the last accepted frame before reusing the primary', async () => {
+  const entered = Promise.withResolvers<AbortSignal>()
+  const release = Promise.withResolvers<void>()
+  const final = Promise.withResolvers<AbortSignal>()
+  const acknowledged = Promise.withResolvers<void>()
+  const ordinary = { ...frame(0, 'tail'), isCurrent: false }
+  const last = { ...frame(4, '', 1), cols: 105 }
+  await using app = mirror({
+    frame(item, signal) {
+      if (item === ordinary) {
+        entered.resolve(signal)
+        return release.promise
+      }
+      if (item === last) {
+        final.resolve(signal)
+        return acknowledged.promise
+      }
+    },
+  })
+  const { io, remote } = app
+  app.push(start())
+  await io.ready
+  remote.credit = 0
+  const blocked = io.send(encode('old'))
+  const queued = io.send(encode('queued'))
+  await remote.blocked.promise
+  app.push(ordinary)
+  const signal = await entered.promise
+  const drain = io.drainMirror()
+  try {
+    expect(io.drainMirror()).toBe(drain)
+    expect(io.attached).toBe(false)
+    expect(app.changes.at(-1)).toBe(ShellReadiness.Ended)
+    expect(signal.aborted).toBe(false)
+    await Promise.all([blocked, queued])
+    remote.acknowledge()
+    await io.send(encode('late'))
+    await io.reply(encode('reply'))
+    io.resize(94, 30)
+    expect(remote.resizes).toEqual([INITIAL_GRID])
+    expect(app.writes).toBeEmpty()
+    app.push(last)
+    app.close()
+    release.resolve()
+    expect(await final.promise).toBe(signal)
+    expect(signal.aborted).toBe(false)
+    expect(app.completions).toBe(0)
+    expect(remote.closes).toBe(0)
+  } finally {
+    release.resolve()
+    acknowledged.resolve()
+  }
+  await drain
+  expect(signal.aborted).toBe(true)
+  expect(app.completions).toBe(1)
+  expect(remote.closes).toBe(0)
+  expect(app.errors).toBeEmpty()
+  const successor = new Remote(remote.id, remote.title, false, () => {})
+  io.attachMirror(successor, { frame() {} }, FORMAT, () => {})
+  successor.frame(start())
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  await io.send(encode('fresh'))
+  expect(successor.writes).toEqual([encode('fresh')])
+})
+
+test('a start accepted after list removal can finish without admitting input', async () => {
+  const seen: TerminalFrame[] = []
+  await using app = mirror({ frame: (item) => void seen.push(item) })
+  const drain = app.io.drainMirror()
+  const checkpoint = start(10, 'final')
+  app.push(checkpoint)
+  app.close()
+  await drain
+  expect(await app.signal.ready).toBe(ShellReadiness.Ended)
+  expect(app.changes).toEqual([ShellReadiness.Ended])
+  expect(seen).toEqual([checkpoint])
+  expect(app.completions).toBe(1)
+})
+
+for (const errno of [Errno.EACCES, Errno.EPIPE]) {
+  test(`stream error ${errno} interrupts a suspended display and reports once`, async () => {
+    const entered = Promise.withResolvers<AbortSignal>()
+    const release = Promise.withResolvers<void>()
+    const seen: TerminalFrame[] = []
+    await using app = mirror({
+      frame(item, signal) {
+        seen.push(item)
+        entered.resolve(signal)
+        return release.promise
+      },
+    })
+    app.push(start())
+    const signal = await entered.promise
+    app.push(frame(0, 'unread'))
+    const drain = errno === Errno.EACCES ? app.io.drainMirror() : undefined
+    const error = new VfsErrnoError(errno)
+    try {
+      app.remote.end(error)
+      await app.ended
+      expect(signal.aborted).toBe(true)
+      expect(app.errors).toEqual([error])
+      if (drain) expect(app.io.closeImmediate()).toBe(drain)
+      expect(await app.signal.ready).toBe(ShellReadiness.Ended)
+    } finally {
+      release.resolve()
+    }
+    await (drain ?? app.io.closeImmediate())
+    expect(seen).toHaveLength(1)
+    expect(app.errors).toHaveLength(1)
+    expect(app.completions).toBe(0)
+    if (drain) expect(app.remote.closes).toBe(0)
+  })
+}
+
+test('a revoke alongside a fulfilled read prevents a stale parser from opening', async () => {
+  const seen: TerminalFrame[] = []
+  await using app = mirror({ frame: (item) => void seen.push(item) })
+  const error = new VfsErrnoError(Errno.EACCES)
+  app.push(start())
+  app.remote.end(error)
+  await app.ended
+  await app.io.closeImmediate()
+  expect(app.errors).toEqual([error])
+  expect(app.completions).toBe(0)
+  expect(seen).toBeEmpty()
+})
+
+test('a revoke alongside the first acknowledgement prevents a stale ready notification', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await using app = mirror({
+    frame() {
+      entered.resolve()
+      return release.promise
+    },
+  })
+  app.push(start())
+  await entered.promise
+  release.resolve()
+  const error = new VfsErrnoError(Errno.EACCES)
+  app.remote.end(error)
+  await app.ended
+  expect(app.errors).toEqual([error])
   expect(app.changes).toEqual([ShellReadiness.Starting])
+  expect(await app.signal.ready).toBe(ShellReadiness.Ended)
 })
 
 test('EOF may have no frames and drains the final admitted frame before retiring', async () => {
