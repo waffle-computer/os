@@ -24,6 +24,7 @@ import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { expectNear, PHONE } from './phone'
+import { screenshotCanvas } from './screenshot'
 import { test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
@@ -162,20 +163,15 @@ test('automatic Console retires inline F2 to a blank screen when firmware is lat
 async function expectWhiteMark(page: Page, colorScheme: Scheme) {
   const mark = loading(page).locator('.waffle-mark')
   await mark.evaluate((image: HTMLImageElement) => image.decode())
-  const png = (await mark.screenshot({ scale: 'css' })).toString('base64')
-  const samples = await page.evaluate(async (data) => {
-    const image = new Image()
-    image.src = 'data:image/png;base64,' + data
-    await image.decode()
-    const { width, height } = image
-    const ctx = new OffscreenCanvas(width, height).getContext('2d')!
-    ctx.drawImage(image, 0, 0)
+  await using canvas = await screenshotCanvas(mark)
+  const samples = await canvas.evaluate((ctx) => {
+    const { width, height } = ctx.canvas
     return [1 / 8, 1 / 2, 7 / 8].map((point) =>
       Array.from(
         ctx.getImageData(Math.floor(width * point), Math.floor(height * point), 1, 1).data,
       ),
     )
-  }, png)
+  })
   const white = [255, 255, 255, 255]
   expect(samples, `Rendered Desktop mark in ${colorScheme} mode`).toEqual([white, white, white])
 }

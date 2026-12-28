@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/shell-mode'
+import { screenshotCanvas } from './screenshot'
 import { current } from './workspace'
 
 const INDICATORS = [
@@ -156,14 +157,9 @@ export async function expectQuietConsole(page: Page, message: string) {
 
 /** The page controller cannot read the VT until the session import finishes. Check the paint. */
 export async function expectBlankConsole(page: Page) {
-  const png = (await page.screenshot({ scale: 'css' })).toString('base64')
-  const ink = await page.evaluate(async (data) => {
-    const image = new Image()
-    image.src = 'data:image/png;base64,' + data
-    await image.decode()
-    const { width, height } = image
-    const ctx = new OffscreenCanvas(width, height).getContext('2d')!
-    ctx.drawImage(image, 0, 0)
+  await using canvas = await screenshotCanvas(page)
+  const ink = await canvas.evaluate((ctx) => {
+    const { width, height } = ctx.canvas
     // Ghostty may paint a cursor at the origin and a scrollbar on the right.
     const area = ctx.getImageData(0, 0, width - 24, height)
     for (let i = 0; i < area.data.length; i += 4) {
@@ -173,6 +169,6 @@ export async function expectBlankConsole(page: Page) {
       if (Math.max(area.data[i]!, area.data[i + 1]!, area.data[i + 2]!) > 64) return { x, y }
     }
     return null
-  }, png)
+  })
   expect(ink).toBeNull()
 }
