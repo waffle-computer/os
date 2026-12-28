@@ -126,6 +126,54 @@ test('a workspace title paints above a high-ranked thumbnail while the tile rece
   await expect(overview.getByRole('button', { name: 'Open Desktop 2' })).toContainText('Terminal')
 })
 
+// Stop the first landing at its starting position before the browser paints it.
+// The second pickup can then take as long as necessary, even on a busy machine.
+async function pauseLanding(target: Locator) {
+  await target.evaluate((el) => {
+    const observer = new MutationObserver(() => {
+      if (!el.classList.contains('is-landing')) return
+      observer.disconnect()
+      const [animation] = el.getAnimations()
+      animation!.pause()
+      animation!.currentTime = 0
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['class'] })
+  })
+}
+
+test.describe('successive drags', () => {
+  test.use({ reducedMotion: 'no-preference' })
+  test('an earlier window in DOM order rises above a window still landing', async ({ page }) => {
+    await task(page, 'Editor').click()
+    const editor = page.locator('.wos-win[data-app-id="Editor"]')
+    const terminal = page.locator('.wos-terminal-window')
+    await take(page, (await editor.getAttribute('data-window-id'))!)
+    await page.mouse.move(2, 330)
+    await expect(hint(page)).toBeVisible()
+    await pauseLanding(editor)
+    await page.mouse.up()
+    await expect(editor).toHaveClass(/is-landing/)
+    const overlap = { x: 150, y: 430 }
+    await expectHit(editor, overlap.x, overlap.y)
+    await take(page, (await terminal.getAttribute('data-window-id'))!)
+    await page.mouse.move(overlap.x, overlap.y - 100)
+    const stack = () =>
+      page.evaluate(
+        ({ x, y }) =>
+          document
+            .elementsFromPoint(x, y)
+            .filter((el) => el.matches('.wos-win'))
+            .map((el) => el.getAttribute('data-app-id')),
+        overlap,
+      )
+    await expect.poll(stack).toEqual(['Terminal', 'Editor'])
+    await expect(editor).toHaveClass(/is-landing/)
+    await editor.evaluate((el) => el.getAnimations()[0]!.finish())
+    await page.mouse.up()
+    await expectNoDrag(page)
+  })
+})
+
 test.describe('phone', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
   test('a held card rises above the picker and returns beneath its tap target', async ({
