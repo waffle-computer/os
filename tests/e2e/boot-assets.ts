@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
+import type { Page } from '@playwright/test'
 import { PageLoad, type Owner } from '../../scripts/update-contract'
 import { requiredAssets } from '../required-assets'
+
+/** Track each still, thumbnail or remote wallpaper once even if a browser revalidates it. */
+export function watchWallpapers(page: Page) {
+  const paths = new Set<string>()
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (/\.(webp|jpe?g|avif)$/i.test(pathname)) paths.add(pathname)
+  })
+  return paths
+}
 
 export function entry(owner: Owner, dist = 'dist'): string {
   return requiredAssets(dist, owner)[0]!

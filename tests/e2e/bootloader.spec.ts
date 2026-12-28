@@ -5,10 +5,11 @@ import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { requiredAssets } from '../required-assets'
-import { bootStyle, entry as assetEntry } from './boot-assets'
+import { bootStyle, entry as assetEntry, watchWallpapers } from './boot-assets'
 import { doubleText, expectFramedMenu, expectPlainFrame, repeatResetPress } from './boot-layout'
-import { command, runShellCapture } from './console'
+import { command, runShellCapture, screen } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
+import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { restingBox } from './phone'
@@ -551,24 +552,34 @@ test('default boot shows real terminal startup and runs a command in the first D
   page,
 }) => {
   test.setTimeout(HANG_CAP)
-  const wasm = await holdAsset(page, '**/ghostty-vt-*.wasm')
+  const wallpapers = watchWallpapers(page)
+  const wasm = await holdAsset(page, TERMINAL_WASM)
   try {
     await navigate(page, '/', { waitUntil: 'commit' })
     await waitForAsset(page, wasm)
-    const progress = page.locator('#boot-progress[data-booting]')
+    const progress = page.locator('.desktop-boot .boot-message')
     await expect(progress).toBeVisible()
     await expect(progress).toHaveText('Opening terminal…')
+    await expect(page.getByRole('status')).toHaveText('Opening terminal…')
     await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
     await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+    await expect(page.locator('#terminal textarea')).toBeFocused()
+    await page.keyboard.type('echo early')
+    await page.keyboard.press('Enter')
   } finally {
     wasm.release()
   }
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: HANG_CAP })
+  await expect(page.locator('.desktop-boot')).toHaveCount(0)
+  await expect(page.locator('#console')).toBeHidden()
   await ready(page)
   await expect(page.locator('main.waffle-desktop')).toBeVisible()
-  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
   await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
   await command(page, 'pwd', '/home/user')
+  expect((await screen(page)).match(/^early$/gm)).toHaveLength(1)
+  expect(wallpapers.size).toBe(1)
 })
 
 test('a blocked workspace offers host recovery without presenting a sample desktop', async ({
@@ -581,7 +592,8 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   await expect(failure.getByRole('button', { name: 'Retry' })).toBeVisible()
   await expect(page.locator('#bootloader')).toBeHidden()
   await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
-  await expect(page.locator('main.waffle-desktop, .wos-win')).toHaveCount(0)
+  await expect(page.locator('main.waffle-desktop, .wos-win, .desktop-boot')).toHaveCount(0)
+  await expect(page.locator('.wos-system-log')).toBeVisible()
   const state = await sessionState(page)
   expect(state.phase).toBe(Phase.Failed)
   expect(state.message).toBeTruthy()
@@ -591,6 +603,7 @@ test('a blocked workspace offers host recovery without presenting a sample deskt
   await retry.click()
   await page.waitForFunction((button) => !button.isConnected, original)
   await expect(retry).toBeVisible()
+  await expect(page.locator('.desktop-boot')).toHaveCount(0)
   await expect(failure).toContainText(state.message!)
   expect((await sessionState(page)).phase).toBe(Phase.Failed)
 })

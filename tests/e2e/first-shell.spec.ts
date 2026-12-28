@@ -132,6 +132,8 @@ async function openWithoutInit(page: Page) {
 async function expectStarting(page: Page) {
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
   await expect(status(page)).toHaveText('Starting shell…')
+  await expect(page.locator('.desktop-boot')).toHaveCount(0)
+  await expect(page.locator('#console')).toBeHidden()
   const session = await current(page)
   const waiting = () =>
     session.evaluate((s) => Promise.race([s.firstShell!.ready, Promise.resolve('waiting')]))
