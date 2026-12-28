@@ -92,12 +92,16 @@
   pointer-events: none;
 }
 .lock-screen {
+  container-type: size;
   display: grid;
   place-items: center;
   outline: none !important;
+  /* Keep the date legible even when a custom image is brighter or darker than its theme. */
   background:
+    linear-gradient(light-dark(#fffa, #07091080), transparent 28%),
     linear-gradient(#07091030, #0d0f18a6),
-    var(--wall) center/cover;
+    var(--wall, none) center/cover;
+  background-color: var(--background);
   color: white;
 }
 .lock-screen .lock-clock {
@@ -109,24 +113,24 @@
   text-shadow: 0 2px 20px #0005;
   & > span:first-child {
     position: absolute;
-    top: 4%;
-    left: 4%;
+    top: max(4%, env(safe-area-inset-top));
+    left: max(4%, env(safe-area-inset-left));
     display: flex;
     align-items: center;
     gap: 9px;
     color: light-dark(#000, #fff);
-    font-size: clamp(15px, 1.5vw, 23px);
+    font-size: clamp(15px, 1.5cqw, 23px);
   }
   & > span:last-child {
     position: absolute;
-    bottom: 6%;
+    bottom: max(6%, env(safe-area-inset-bottom));
     display: flex;
     align-items: center;
     gap: 9px;
   }
 }
 .lock-digits {
-  font-size: clamp(96px, min(20vh, 27vw), 230px);
+  font-size: min(230px, 20cqh, max(96px, 27cqw));
   line-height: 0.94;
   font-variant-numeric: tabular-nums;
   font-weight: 490;
