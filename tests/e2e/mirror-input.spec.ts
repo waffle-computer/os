@@ -1,6 +1,5 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
 import { Phase } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered, shellPid, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
@@ -13,12 +12,10 @@ import {
   task,
 } from './desktop-controls'
 import { softType } from './early'
-import { expectBlocked, holdMirror } from './mirror-gate'
+import { rejoinMirror } from './mirror-gate'
 import { raw } from './raw'
-import { setVisibility, Visibility } from './visibility'
 import {
   BOOT_TIMEOUT_MS,
-  confirmBar,
   current,
   follower,
   mirrorReady,
@@ -86,11 +83,6 @@ function unadmittedEdit(node: Element, before: Element) {
   return { inert, started, accepted, remaining, ended }
 }
 
-async function disconnect(other: Page) {
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
-}
-
 for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
   test(`a ${mode} mirror discards unadmitted IME edits before the next soft key`, async ({
     page,
@@ -105,27 +97,25 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     const mount = other.locator(mode === ShellMode.Console ? '#terminal' : '.wos-terminal-window')
     const field = mount.locator('textarea.ghostty-webgpu-input')
     await using original = await field.elementHandle()
-    await disconnect(other)
-    await using gate = await holdMirror(other, { extra: mode === ShellMode.Desktop })
-    try {
-      await setVisibility(other, Visibility.Visible)
-      await expectBlocked(other, gate)
-      await compose(cdp, '未')
-      await cdp.send('Input.insertText', { text: '未' })
-      const rejected = await field.evaluate(unadmittedEdit, original)
-      expect(rejected).toEqual({
-        inert: true,
-        started: false,
-        accepted: false,
-        remaining: '',
-        ended: false,
-      })
-      await expect(field).toHaveValue('')
-    } finally {
-      await gate.evaluate((g) => g.restore())
-    }
-    await mirrorReady(other)
+    const extra = mode === ShellMode.Desktop
+    await rejoinMirror(other, {
+      extra,
+      blocked: async () => {
+        await compose(cdp, '未')
+        await cdp.send('Input.insertText', { text: '未' })
+        const rejected = await field.evaluate(unadmittedEdit, original)
+        expect(rejected).toEqual({
+          inert: true,
+          started: false,
+          accepted: false,
+          remaining: '',
+          ended: false,
+        })
+        await expect(field).toHaveValue('')
+      },
+    })
     await rendered(other)
+    await expect(field).toBeFocused()
     await softType(other, 'x')
     await expect.poll(() => screen(page)).toMatch(/x$/)
     expect((await screen(page)).split('\n').at(-1)).toBe('~ $ x')
@@ -133,10 +123,12 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await compose(cdp, '')
     await softType(other, 'y')
     await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
+    await using previous = await field.elementHandle()
     await compose(cdp, '旧')
-    await disconnect(other)
-    await setVisibility(other, Visibility.Visible)
-    await mirrorReady(other)
+    await expect(field).toHaveValue(/旧$/)
+    await rejoinMirror(other, { extra })
+    await expect(field).toBeFocused()
+    expect(await field.evaluate((node, old) => node !== old, previous)).toBe(true)
     await lateCommit(other)
     await softType(other, 'z')
     await expect.poll(() => screen(page)).toMatch(/z$/)
@@ -330,16 +322,24 @@ test('a follower waiting notice leaves an outside field focused on reattachment'
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  await disconnect(other)
-  const outside = await other.evaluateHandle(() => {
+  await using outside = await other.evaluateHandle(() => {
     const field = document.createElement('input')
+    field.style.cssText = 'position: fixed; top: 50%; left: 50%; z-index: 1'
     document.body.append(field)
-    field.focus()
     return field
   })
-  await setVisibility(other, Visibility.Visible)
-  await mirrorReady(other)
-  expect(await outside.evaluate((field) => document.activeElement === field)).toBe(true)
+  const focused = () => outside.evaluate((field) => document.activeElement === field)
+  await rejoinMirror(other, {
+    waiting: async () => {
+      await outside.click()
+      expect(await focused()).toBe(true)
+    },
+    blocked: async () => {
+      expect(await focused()).toBe(true)
+    },
+  })
+  await rendered(other)
+  expect(await focused()).toBe(true)
   await other.keyboard.type('outside')
   expect(await outside.evaluate((field) => field.value)).toBe('outside')
 })

@@ -2,7 +2,8 @@ import { expect, type Page } from '@playwright/test'
 import type { MirroredTerminalOffer } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { MirrorDisplay } from '../../src/session/terminal-display'
-import { current, type Fixture } from './workspace'
+import { RecoveryBanner } from '../../src/ui/recovery'
+import { confirmBar, current, type Fixture, halted, mirrorReady } from './workspace'
 
 interface Hold {
   rejoin?: boolean
@@ -120,6 +121,43 @@ function intercept(session: Fixture, { rejoin, lag, extra }: Hold) {
 export async function holdMirror(page: Page, options: Hold) {
   const session = await current(page)
   return session.evaluateHandle(intercept, options)
+}
+
+interface Rejoin {
+  extra?: boolean
+  waiting?: () => Promise<void>
+  blocked?: () => Promise<void>
+}
+
+/** Hiding pauses the same grant. Leave presence, then use Boot to request a fresh one. */
+export async function rejoinMirror(page: Page, { extra = false, waiting, blocked }: Rejoin = {}) {
+  await using session = await current(page)
+  await using changed = await session.evaluateHandle((s, windowed) => {
+    const grant = () => (windowed ? s.mirrors?.extras[0] : s.mirrors?.console)
+    const before = grant()
+    if (!before) throw new Error('No active mirror to release')
+    return () => Boolean(grant() && grant() !== before)
+  }, extra)
+  await session.evaluate((s) => s.close())
+  await halted(page)
+  expect(await session.evaluate((s) => !s.attached && !s.mirrors)).toBe(true)
+
+  await using gate = await holdMirror(page, { rejoin: !extra, extra })
+  try {
+    await page.keyboard.press('Enter')
+    if (!extra) {
+      // Keep the Console display detached until the waiting notice has appeared.
+      await expect(confirmBar(page, RecoveryBanner.Following)).toBeVisible()
+      await waiting?.()
+      await gate.evaluate((g) => g.attach())
+    }
+    await expectBlocked(page, gate)
+    await blocked?.()
+  } finally {
+    await gate.evaluate((g) => g.restore())
+  }
+  await mirrorReady(page)
+  expect(await changed.evaluate((replaced) => replaced())).toBe(true)
 }
 
 type Gate = Awaited<ReturnType<typeof holdMirror>>

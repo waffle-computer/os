@@ -1,16 +1,15 @@
 import { expect, type Page } from '@playwright/test'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, submit } from './console'
 import { openDesktop } from './desktop'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
+import { rejoinMirror } from './mirror-gate'
 import { navigate } from './navigation'
 import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
-import { setVisibility, Visibility } from './visibility'
 import {
   confirmBar,
   current,
@@ -220,21 +219,12 @@ test('a replacement console grant drops the old Ctrl latch and pending touch', a
   await navigate(other, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
   await raw(page, other)
-  const session = await current(other)
-  const changed = await session.evaluateHandle((s) => {
-    const before = s.mirrors!.console
-    return () => Boolean(s.mirrors?.console && s.mirrors.console !== before)
-  })
   const send = endPointer(other)
   await modifier(other).tap()
   await expect(modifier(other)).toHaveAttribute('aria-pressed', 'true')
   await send('pointerdown', 8)
   await send('pointerup', 8)
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
-  await setVisibility(other, Visibility.Visible)
-  await mirrorReady(other)
-  expect(await changed.evaluate((replaced) => replaced())).toBe(true)
+  await rejoinMirror(other)
   await expect(modifier(other)).toHaveAttribute('aria-pressed', 'false')
   await send('click', 8)
   await other.keyboard.type('x')
