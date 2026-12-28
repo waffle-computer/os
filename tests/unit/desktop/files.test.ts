@@ -338,6 +338,7 @@ test('a removed folder drops out of Places and navigation falls back to Home', a
   await root.rmdir('home/user/Projects/src')
   await home
   expect(model.state.places).not.toContain('~/Projects/src')
+  expect(model.state.canBack).toBe(false)
   expect(model.state.error).toBeTruthy()
 })
 
@@ -361,4 +362,139 @@ test('Back skips a folder removed under the current view', async () => {
   await home
   await model.back()
   expect(model.state.path).toBe('~/Projects')
+})
+
+test('Back and Forward skip removed folders without opening replacements or losing valid visits', async () => {
+  const { root, model } = await fixture()
+  await root.mkdir('home/user/Docs')
+  await model.open('~/Projects')
+  await model.open('~/Projects/src')
+  await model.open('~/Docs')
+  await root.rmdir('home/user/Projects/src')
+  await model.back()
+  expect(model.state).toMatchObject({ path: '~/Projects', canForward: true, error: undefined })
+  await model.back()
+  await root.rmdir('home/user/Projects')
+  await model.create('Projects', Kind.File, 'replacement')
+  await model.forward()
+  expect(model.state).toMatchObject({ path: '~/Docs', canForward: false, preview: undefined })
+  await model.back()
+  await root.rmdir('home/user/Docs')
+  await model.forward()
+  expect(model.state).toMatchObject({ path: '~', canBack: false, canForward: false })
+})
+
+test('a transient listing failure keeps the current folder and the history entry for retry', async () => {
+  let failing = false
+  const attempts: string[] = []
+  const { model } = await fixture((port) => ({
+    ...port,
+    async list(path) {
+      if (failing) attempts.push(path)
+      if (failing && path === '~/Projects')
+        throw Object.assign(new Error('Temporary read failure'), { errno: Errno.EIO })
+      return port.list(path)
+    },
+  }))
+  await model.open('~/Projects')
+  await model.open('~/Projects/src')
+  failing = true
+  await model.back()
+  expect(model.state).toMatchObject({
+    path: '~/Projects/src',
+    canBack: true,
+    error: 'Temporary read failure',
+  })
+  failing = false
+  await model.back()
+  expect(model.state).toMatchObject({ path: '~/Projects', error: undefined })
+  failing = true
+  model.reload()
+  await until(model, (state) => Boolean(state.error))
+  expect(model.state).toMatchObject({ path: '~/Projects', canForward: true })
+  expect(attempts).toEqual(['~/Projects', '~/Projects'])
+  failing = false
+  await model.forward()
+  expect(model.state.path).toBe('~/Projects/src')
+})
+
+test('idle Home notifications invalidate the view while search and returning views refresh independently', async () => {
+  const closed = Promise.withResolvers<void>()
+  let watcher!: FilesystemWatchOptions
+  let reads = 0
+  let listings = 0
+  let kinds = 0
+  const { model, port, root } = await fixture(
+    (port) => ({
+      ...port,
+      kind(path) {
+        kinds++
+        return port.kind(path)
+      },
+      list(path) {
+        listings++
+        return port.list(path)
+      },
+      read(path) {
+        reads++
+        return port.read(path)
+      },
+    }),
+    (_, options) => {
+      watcher = options!
+      return { close: closed.resolve, closed: closed.promise }
+    },
+  )
+  const changed = () => watcher.onBatch!({ kind: 'overflow', events: [] })
+  const stop = model.subscribe(() => {})
+  await port.create('~', 'note', Kind.File, 'x'.repeat(1024 * 1024))
+  await model.open('~/note')
+  // Close while a notification is resolving the file, before it starts the preview read.
+  changed()
+  stop()
+  expect(reads).toBe(1)
+  const before = { reads, listings, kinds }
+  await port.create('~', 'replacement', Kind.File, 'updated')
+  await root.rename('home/user/replacement', 'home/user/note')
+  changed()
+  changed()
+  changed()
+  expect({ reads, listings, kinds }).toEqual(before)
+  const found = Promise.withResolvers<void>()
+  const stopSearch = model.followSearch((entries) => {
+    if (entries?.some((entry) => entry.name === 'guest')) found.resolve()
+  })
+  await model.search()
+  await root.mkdir('home/user/Projects/src/guest')
+  changed()
+  await found.promise
+  stopSearch()
+  expect(reads).toBe(1)
+  expect(kinds).toBe(before.kinds)
+  const searched = listings
+  const first = model.subscribe(() => {})
+  const second = model.subscribe(() => {})
+  await until(model, (state) => state.preview?.text === 'updated')
+  expect(reads).toBe(2)
+  expect(listings).toBe(searched + 1)
+  first()
+  second()
+})
+
+test('a manual reload reads the folder even without a watch or a mounted view', async () => {
+  const requested = Promise.withResolvers<void>()
+  let reloading = false
+  const { model, root } = await fixture((port) => ({
+    ...port,
+    list(path) {
+      if (reloading) requested.resolve()
+      return port.list(path)
+    },
+  }))
+  await root.mkdir('home/user/Guest')
+  reloading = true
+  model.reload()
+  await requested.promise
+  await until(model, (state) => state.places.includes('~/Guest'))
+  expect(model.state.watchWarning).toContain('Refresh')
 })

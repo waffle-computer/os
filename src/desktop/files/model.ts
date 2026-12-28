@@ -3,6 +3,7 @@ import {
   type FileEntry,
   fileError,
   HOME_PATH,
+  isMissingPath,
   Kind,
   MANUAL_REFRESH,
 } from '../../session/home/files'
@@ -29,8 +30,15 @@ export interface FilesState {
 }
 
 type Listener = (state: FilesState) => void
-const Direction = { Back: 'back', Forward: 'forward' } as const
-type Direction = (typeof Direction)[keyof typeof Direction]
+const Load = {
+  Open: 'open',
+  Back: 'back',
+  Forward: 'forward',
+  Watch: 'watch',
+  Reload: 'reload',
+} as const
+type Load = (typeof Load)[keyof typeof Load]
+type Refresh = typeof Load.Watch | typeof Load.Reload
 
 export class FilesModel {
   private readonly listeners = new Set<Listener>()
@@ -42,8 +50,8 @@ export class FilesModel {
   private index?: Promise<readonly FileEntry[]>
   private scan?: AbortController
   private request = 0
-  private loading = false
-  private dirty = false
+  private loading?: Load
+  private dirty?: Refresh
   private disposed = false
   private current: FilesState = {
     path: HOME_PATH,
@@ -86,8 +94,14 @@ export class FilesModel {
   subscribe(listener: Listener) {
     this.listeners.add(listener)
     listener(this.current)
+    this.refresh()
     return () => {
       this.listeners.delete(listener)
+      if (this.listeners.size || this.loading !== Load.Watch) return
+      this.request++
+      this.loading = undefined
+      this.dirty ??= Load.Watch
+      this.refresh()
     }
   }
 
@@ -137,18 +151,19 @@ export class FilesModel {
 
   reload() {
     this.clearError()
+    this.dirty = Load.Reload
     this.changed()
   }
 
   back() {
     if (this.current.preview) return this.closePreview()
     const path = this.previous.at(-1)
-    if (path) return this.load(path, Direction.Back)
+    if (path) return this.load(path, Load.Back)
   }
 
   forward() {
     const path = this.next.at(-1)
-    if (path) return this.load(path, Direction.Forward)
+    if (path) return this.load(path, Load.Forward)
   }
 
   closePreview() {
@@ -238,20 +253,21 @@ export class FilesModel {
 
   private changed() {
     this.invalidateSearch()
-    this.dirty = true
+    this.dirty ??= Load.Watch
     this.refresh()
   }
 
   private refresh() {
     if (this.disposed || !this.dirty || this.loading || this.current.saving) return
+    if (!this.listeners.size && this.dirty === Load.Watch) return
     const { path, preview } = this.current
-    void this.load(preview?.entry.path ?? path, undefined, true)
+    void this.load(preview?.entry.path ?? path, this.dirty)
   }
 
   private async mutate(work: () => Promise<void>) {
     if (this.disposed || this.current.saving) return false
     this.request++
-    this.loading = false
+    this.loading = undefined
     this.update({ saving: true, error: undefined })
     try {
       await work()
@@ -266,32 +282,61 @@ export class FilesModel {
     return true
   }
 
-  private record(path: string, direction?: Direction) {
+  private record(path: string, mode: Load) {
     if (path === this.current.path) return
-    if (direction === Direction.Back) {
+    if (mode === Load.Back) {
       this.previous.pop()
       this.next.push(this.current.path)
       return
     }
-    if (direction === Direction.Forward) this.next.pop()
-    else this.next.length = 0
+    if (mode === Load.Forward) this.next.pop()
+    if (mode === Load.Open) this.next.length = 0
     this.previous.push(this.current.path)
   }
 
-  private async load(target: string, direction?: Direction, refresh = false) {
+  private navigation(path: string, preview?: Preview) {
+    // A fallback or a skipped entry can expose the current folder on either stack.
+    while (this.previous.at(-1) === path) this.previous.pop()
+    while (this.next.at(-1) === path) this.next.pop()
+    return {
+      canBack: Boolean(preview) || this.previous.length > 0,
+      canForward: this.next.length > 0,
+    }
+  }
+
+  private skipMissing(mode: typeof Load.Back | typeof Load.Forward) {
+    const history = mode === Load.Back ? this.previous : this.next
+    history.pop()
+    const navigation = this.navigation(this.current.path, this.current.preview)
+    const target = history.at(-1)
+    if (target) return this.load(target, mode)
+    this.update(navigation)
+  }
+
+  private async load(target: string, mode: Load = Load.Open): Promise<void> {
     if (this.disposed || this.current.saving) return
     const request = ++this.request
-    this.loading = true
-    this.dirty = false
+    this.loading = mode
+    this.dirty = undefined
+    const refresh = mode === Load.Watch || mode === Load.Reload
+    const history = mode === Load.Back || mode === Load.Forward
+    const folder = history || (refresh && target === this.current.path)
+    let listedTarget = false
     try {
-      const file = (await this.port.kind(target)) === Kind.File
+      // History contains only folders. Never preview a file that replaced one.
+      const file = !folder && (await this.port.kind(target)) === Kind.File
+      if (this.request !== request) return
       const path = file ? target.slice(0, target.lastIndexOf('/')) : target
       const entries = await this.port.list(path)
+      listedTarget = true
+      if (this.request !== request) return
       const home = path === HOME_PATH ? entries : await this.port.list(HOME_PATH)
+      if (this.request !== request) return
       const preview = file ? await this.preview(entries, target) : undefined
       const places = await this.places(home, path)
       if (this.request !== request) return
-      this.record(path, direction)
+      if (!refresh) this.record(path, mode)
+      this.loading = undefined
       this.all = entries
       const filter = refresh ? this.current.filter : ''
       this.update({
@@ -300,20 +345,21 @@ export class FilesModel {
         preview,
         filter,
         entries: visible(entries, filter, this.current.sort),
-        canBack: Boolean(preview) || this.previous.length > 0,
-        canForward: this.next.length > 0,
+        ...this.navigation(path, preview),
         error: refresh ? this.current.error : undefined,
       })
     } catch (error) {
       if (this.request !== request) return
+      // A failed Places lookup says nothing about the target folder.
+      const missing = !listedTarget && isMissingPath(error)
+      if (missing && history) return this.skipMissing(mode)
       this.update({ error: fileError(error) })
-      if (refresh && target !== HOME_PATH) {
-        const fallback = target === this.current.path ? HOME_PATH : this.current.path
-        void this.load(fallback, undefined, true)
-      }
+      if (!refresh || this.request !== request || target === HOME_PATH) return
+      if (target !== this.current.path) return this.load(this.current.path, mode)
+      if (missing) return this.load(HOME_PATH, mode)
     } finally {
       if (this.request === request) {
-        this.loading = false
+        this.loading = undefined
         this.refresh()
       }
     }

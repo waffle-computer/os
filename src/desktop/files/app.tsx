@@ -112,6 +112,15 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
   )
 }
 
+function focusPreview(element: HTMLElement) {
+  onSettled(() => {
+    // Removing the file button leaves focus on the body. Respect a newer focus choice.
+    const { activeElement, body } = element.ownerDocument
+    if (activeElement === body || activeElement?.contains(element))
+      element.focus({ preventScroll: true })
+  })
+}
+
 export function FilesApp(props: FilesProps) {
   const model = createMemo(() => props.model)
   const [state, setState] = createSignal(() => model().state)
@@ -204,12 +213,17 @@ export function FilesApp(props: FilesProps) {
             }
           >
             {(preview) => (
-              <div class='wf-preview'>
+              <section
+                class='wf-preview'
+                aria-label={preview().entry.name}
+                tabindex={-1}
+                ref={focusPreview}
+              >
                 <strong>
                   <bdi>{preview().entry.name}</bdi>
                 </strong>
                 <pre>{preview().text}</pre>
-              </div>
+              </section>
             )}
           </Show>
           <div class='wf-status'>

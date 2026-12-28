@@ -55,6 +55,11 @@ function filename(bytes: Uint8Array) {
   }
 }
 
+export function isMissingPath(error: unknown) {
+  const code = errno(error)
+  return code === Errno.ENOENT || code === Errno.ENOTDIR
+}
+
 export function fileError(error: unknown) {
   switch (errno(error)) {
     case Errno.EEXIST:
