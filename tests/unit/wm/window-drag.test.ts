@@ -1593,6 +1593,31 @@ describe('The motion of a drag', () => {
     expect(c1.classList.contains('is-landing')).toBe(false)
   })
 
+  test('an earlier sibling can take the next drag while the previous window lands', () => {
+    const h = animated(LayoutMode.Floating, ['c1', 'c2'])
+    const next = h.frameOf('c1')
+    const previous = h.frameOf('c2')
+    const first = take(h, 'c2')
+    first.move(2, 300)
+    first.up(2, 300)
+    const [landing] = running(previous)
+    const second = take(h, 'c1')
+    second.move(2, 300)
+    h.clock.tick()
+    const siblings = layerOf(h).children
+    expect(siblings.indexOf(next)).toBeLessThan(siblings.indexOf(previous))
+    expect(previous.classList.contains('is-landing')).toBe(true)
+    expect(previous.classList.contains('is-held')).toBe(false)
+    expect(next.classList.contains('is-held')).toBe(true)
+    expect(hint(h)).not.toBeNull()
+    landing!.finish()
+    expect(previous.classList.contains('is-landing')).toBe(false)
+    expect(h.held).toBe('c1')
+    expect(hint(h)).not.toBeNull()
+    second.up(2, 300)
+    expect(hint(h)).toBeNull()
+  })
+
   test('a window that lands can be taken again', () => {
     const h = animated(LayoutMode.Scrolling)
     const first = take(h, 'c1')
@@ -1617,6 +1642,9 @@ describe('The motion of a drag', () => {
     h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }])
     h.engine.frame.flush()
     expect(c1.style.transform).toBe(transform!)
+    expect(c1.classList.contains('is-held')).toBe(true)
+    expect(c1.classList.contains('is-leaving')).toBe(true)
+    expect(h.held).toBeNull()
     expect(running(c1).at(-1)!.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }])
   })
 

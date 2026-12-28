@@ -4,7 +4,8 @@
   --wos-window-top: 0;
   --wos-handle-level: calc(var(--wos-window-top) + 1);
   --wos-overlay-level: calc(var(--wos-handle-level) + 1);
-  --wos-raised-level: calc(var(--wos-overlay-level) + 1);
+  --wos-landing-level: calc(var(--wos-overlay-level) + 1);
+  --wos-raised-level: calc(var(--wos-landing-level) + 1);
   --wos-snap-level: calc(var(--wos-raised-level) + 1);
 
   position: absolute;
@@ -94,12 +95,17 @@
   outline-color: #ffc53d;
 }
 
-/* A held window stays above the others until it lands. */
+/* A dropped window stays above the others until it lands or finishes fading out. */
 .wos-win.is-held,
 .wos-win.is-landing {
-  z-index: var(--wos-raised-level);
+  z-index: var(--wos-landing-level);
   transform-origin: 0 0;
   will-change: transform;
+}
+
+/* A window closed mid-drag keeps its held pose. Only the current pickup goes above it. */
+.wos-win.is-held:not(.is-leaving) {
+  z-index: var(--wos-raised-level);
 }
 
 .wos-win.is-held {

@@ -127,6 +127,24 @@ describe('Holding a card', () => {
     expect(drawnOrder(h)).toEqual(FOUR)
   })
 
+  test('a second pickup takes the raised frame and hit target from a landing card', () => {
+    const h = picker('t2', ...FOUR)
+    pickUp(h, 't2')
+    rest(h)
+    lift(h, middleOf(h, 't2'))
+    expect(raised(h)).toBe('t2')
+    expect(card(h, 't2').hasAttribute('data-wm-raised')).toBe(true)
+    pickUp(h, 't1')
+    for (const id of FOUR) {
+      expect(h.frameOf(id).hasAttribute('data-wm-raised')).toBe(id === 't1')
+      expect(card(h, id).hasAttribute('data-wm-raised')).toBe(id === 't1')
+    }
+    lift(h, middleOf(h, 't1'))
+    settle(h)
+    expect(raised(h)).toBeUndefined()
+    expect(card(h, 't1').hasAttribute('data-wm-raised')).toBe(false)
+  })
+
   test('follows the finger sideways, and less and less up and down', () => {
     const h = picker('t2', ...FOUR)
     pickUp(h, 't2')
