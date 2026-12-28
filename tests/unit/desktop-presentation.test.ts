@@ -375,3 +375,25 @@ test('Desktop asks before closing Wayland clients and Escape leaves the guest ru
     await host.shutdown()
   }
 })
+
+test('a follower promoted before its first grant keeps the prepared renderer for local use', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, publish } = fixture
+  const target = desktopTarget()
+  const host = createShellHost({ roots, target })
+  try {
+    host.attach(slots, target.defaults)
+    await host.start()
+    const prepared = document.getElementsByClassName('wos-terminal-mount')[0]!
+    expect(prepared.isConnected).toBe(true)
+    publish({ phase: Phase.Following })
+    expect(prepared.isConnected).toBe(true)
+    publish({ phase: Phase.Booting })
+    expect(prepared.isConnected).toBe(true)
+    publish({ phase: Phase.Failed, message: 'Boot failed' })
+    expect(prepared.isConnected).toBe(false)
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})

@@ -237,7 +237,9 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     if (this.#following) this.terminals.leaveFollowing()
     else this.terminals.disposeWindows()
     this.#following = undefined
-    if (this.page.session()?.state.phase !== Phase.Following) this.terminals.discardPrepared()
+    // A follower may become the local boot before any grant has used the prepared terminal.
+    const phase = this.page.session()?.state.phase
+    if (phase !== Phase.Following && phase !== Phase.Booting) this.terminals.discardPrepared()
     this.#ui?.stopped()
   }
 
