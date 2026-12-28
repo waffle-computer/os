@@ -1,4 +1,4 @@
-import { PresenceWait } from '@waffle-os/runtime/workspaces'
+import { Errno, PresenceWait, VfsErrnoError } from '@waffle-os/runtime/workspaces'
 import { expect, test } from 'bun:test'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
@@ -49,7 +49,9 @@ test('metadata intersects writable grants in publication order and waits for a c
   expect(z.output.locked).toBe(true)
   expect(hidden.output.locked).toBe(false)
   expect(z.writes).toEqual([])
-  view.grant(a, view.terminal('b', 'readonly', true))
+  const removed = changed(session, () => !session.attached)
+  view.regrant(a, view.terminal('b', 'readonly', true))
+  await removed
   expect(session.attached).toBe(false)
   expect(session.mirrors?.extras).toHaveLength(1)
   expect(session.mirrors?.extras[0]).toBe(offers[1])
@@ -136,10 +138,17 @@ test('revoke during replay fences delayed output and a same-ID regrant needs a n
   old.push()
   oldExtra.push()
   await started.promise
-  view.grant()
-  expect(session.mirrors).toBeUndefined()
+  old.push(encode('stale console'))
+  oldExtra.push(encode('stale extra'))
+  const removed = changed(session, () => !session.mirrors)
+  view.regrant()
+  expect(first.console!.readiness).toBe(ShellReadiness.Ended)
+  expect(port.io.readiness).toBe(ShellReadiness.Ended)
   expect(await first.console!.ready).toBe(ShellReadiness.Ended)
   expect(await port.io.ready).toBe(ShellReadiness.Ended)
+  await removed
+  expect(session.mirrors).toBeUndefined()
+  expect(resets.map((signal) => signal.aborted)).toEqual([true, true])
   const fresh = view.terminal('z')
   const extra = view.terminal('a')
   view.grant(extra, fresh)
@@ -168,6 +177,7 @@ test('revoke during replay fences delayed output and a same-ID regrant needs a n
   expect(fresh.writes).toEqual([interrupt])
   expect(old.writes).toEqual([])
   expect(oldExtra.writes).toEqual([])
+  expect([old.closes, oldExtra.closes]).toEqual([0, 0])
   expect(errors).toEqual([])
   expect(output).toEqual([replay, replay, new Uint8Array()])
   expect(resets.map((signal) => signal.aborted)).toEqual([true, true, false])
@@ -183,6 +193,37 @@ async function oneExtra() {
   await opened
   return { session, presence, view, a }
 }
+
+test('a final answer survives list removal and EOF while typing stops immediately', async () => {
+  const { session, view, a } = await oneExtra()
+  const seen: Uint8Array[] = []
+  let parser!: AbortSignal
+  const display = mirrorDisplay(({ bytes, isCut }, signal) => {
+    if (isCut) parser = signal
+    seen.push(bytes)
+  })
+  try {
+    const port = session.mirrors!.extras[0]!.open(geometry, display, () => {})!
+    a.push()
+    expect(await port.io.ready).toBe(ShellReadiness.Ready)
+    const tail = encode('last line')
+    a.push(tail)
+    const gone = changed(session, () => !session.mirrors)
+    a.end()
+    view.grant()
+    expect(port.io.readiness).toBe(ShellReadiness.Ended)
+    port.io.resize(105, 30)
+    await Promise.all([port.io.send(interrupt), port.io.reply(reply), gone])
+    expect(session.mirrors).toBeUndefined()
+    expect(parser.aborted).toBe(true)
+    expect(seen).toEqual([replay, tail])
+    expect(a.resizes).toEqual([geometry])
+    expect(a.writes).toBeEmpty()
+    expect(a.closes).toBe(0)
+  } finally {
+    await session.close()
+  }
+})
 
 test('a dismissed offer stays closed across regrant until its ID leaves the publication', async () => {
   const { session, view, a } = await oneExtra()
@@ -225,6 +266,7 @@ test('a leader change during a blocked write drops its tail, clears only owned l
   other.publish(ids)
   const b = other.terminal('a')
   other.grant(b)
+  a.end(new VfsErrnoError(Errno.EPIPE))
   presence.view = other
   presence.follow()
   expect(port.io.readiness).toBe(ShellReadiness.Ended)
@@ -272,12 +314,13 @@ test('lost readers remove only the affected copies and never run the local shell
   expect(a.writes).toEqual([interrupt])
   const last = changed(session, () => !session.mirrors)
   a.end()
+  view.grant()
   await last
   expect(errors).toEqual([error])
   expect(exits).toBe(0)
   expect(session.state.phase).toBe(Phase.Following)
   await session.close()
-  expect([a.closes, z.closes]).toEqual([1, 1])
+  expect([a.closes, z.closes]).toEqual([0, 1])
 })
 
 test('a headless consumer remount keeps open decoders, reconciles while detached and ignores old actions', async () => {

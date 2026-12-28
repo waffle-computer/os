@@ -995,7 +995,8 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
   } as unknown as StageContext
   const stage = console ? consoleTarget.create(context) : undefined
   if (stage) {
-    installPageGlobals({ document: { querySelectorAll: () => [] } })
+    Object.assign(doc, { querySelectorAll: () => [] })
+    installPageGlobals({ document: doc })
     await stage.open(abort.signal)
     session.output = stage.output
   }
@@ -1079,7 +1080,7 @@ test('Settings leaves the mirror ready but cannot type for it or hide replay and
     next.push()
     await second.shown.promise
     expect(h.shell()).toBe(Ready)
-    remote.grant(next)
+    remote.regrant(next)
     await settled()
     expect(engine.focusedId).toBe('settings')
     expect(h.shell()).toBe(Starting)
@@ -1091,7 +1092,7 @@ test('Settings leaves the mirror ready but cannot type for it or hide replay and
     expect(h.shell()).toBe(Ready)
     expect(h.keyTarget()).toBeUndefined()
     second.route(input)
-    remote.grant()
+    remote.regrant()
     await settled()
     expect(h.shell()).toBe(Ended)
     expect(grant.writes).toBeEmpty()
@@ -1239,7 +1240,7 @@ for (const primary of [true, false]) {
     expect(grant.writes).toEqual([user.bytes])
 
     const next = remote.terminal('old')
-    remote.grant(next)
+    remote.regrant(next)
     screen.route(user)
     await settled()
     const fresh = screens.at(-1)!
@@ -1392,7 +1393,7 @@ test('a new grant with the same name cancels the old focus callback', async () =
   const h = await missedFocus()
   try {
     const [stale] = h.frames.values()
-    h.remote.grant(h.remote.terminal('old'))
+    h.remote.regrant(h.remote.terminal('old'))
     await settled()
     expect(h.frames.size).toBe(0)
     expect(h.screen.mount.inert).toBe(true)
@@ -1477,7 +1478,7 @@ const invalidations: [string, (h: MissedFocus) => void, boolean?][] = [
   ['a disconnected mount', (h) => h.screen.mount.remove()],
   ['a hidden document', (h) => Object.assign(h.doc, { visibilityState: 'hidden' })],
   ['an inactive document', (h) => Object.assign(h.doc, { focused: false })],
-  ['a withdrawn grant', (h) => h.remote.grant()],
+  ['a withdrawn grant', (h) => h.remote.regrant()],
   [
     'a layer opened and closed',
     (h) => {
@@ -1525,7 +1526,7 @@ test('a removed offer cannot consume a late display or the same ID on its succes
   const outside = doc.createElement('input')
   outside.focus()
   const next = remote.terminal('old')
-  remote.grant(next)
+  remote.regrant(next)
   await settled()
   creating.resolve()
   await settled()

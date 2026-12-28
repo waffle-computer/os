@@ -338,7 +338,7 @@ test('a Console follower cycles only grants, preserves hidden output and replace
     const next = asElement(slots.touchKeys).findFirst((el) => el.textContent === 'Next terminal')!
     next.click()
     expect(host.visibleLines()).toEqual(['two'])
-    remote.grant(one)
+    remote.regrant(one)
     send(2)
     await settle()
     expect(two.writes).toEqual([encode('key')])
@@ -424,7 +424,7 @@ test('a delayed Console view cannot claim a replacement grant with the same ID',
     await opened.promise
     setFakeTerminalOpener()
     const replacement = view.terminal(extra.id)
-    view.grant(primaryGrant, replacement)
+    view.regrant(primaryGrant, replacement)
     await settle()
     expect(replacement.output.locked).toBe(true)
     expect(extra.output.locked).toBe(false)

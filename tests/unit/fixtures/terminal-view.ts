@@ -1,9 +1,11 @@
-import type {
-  JsonValue,
-  RemoteTerminal,
-  RuntimeView,
-  TerminalFrame,
-  TerminalPosition,
+import {
+  Errno,
+  VfsErrnoError,
+  type JsonValue,
+  type RemoteTerminal,
+  type RuntimeView,
+  type TerminalFrame,
+  type TerminalPosition,
 } from '@waffle-os/runtime/workspaces'
 import { fixture, joining } from '../fixture'
 
@@ -16,7 +18,7 @@ export const reply = encode('\x1b[1;1R')
 export class View implements RuntimeView {
   readonly surfaces = []
   state: JsonValue | undefined
-  terminals: readonly RemoteTerminal[] = []
+  terminals: readonly Remote[] = []
   onTerminalsChange: RuntimeView['onTerminalsChange']
   onStateChange: RuntimeView['onStateChange']
   disconnects = 0
@@ -26,13 +28,23 @@ export class View implements RuntimeView {
     this.onStateChange?.(state)
   }
 
-  grant(...terminals: RemoteTerminal[]): void {
+  /** A list notification alone says nothing about the outcome of an outstanding read. */
+  grant(...terminals: Remote[]): void {
     this.terminals = terminals
     this.onTerminalsChange?.(terminals)
   }
 
+  /** A change in rights withdraws the old stream even for a replacement with the same ID. */
+  regrant(...terminals: Remote[]): void {
+    for (const prior of this.terminals) {
+      if (!terminals.includes(prior)) prior.end(new VfsErrnoError(Errno.EACCES))
+    }
+    this.grant(...terminals)
+  }
+
   disconnect(): void {
     this.disconnects++
+    for (const terminal of this.terminals) terminal.end()
   }
 
   terminal(id: string, title = id, readOnly = false) {
@@ -74,12 +86,8 @@ export class Remote implements RemoteTerminal {
   ) {}
 
   push(bytes: Uint8Array = replay): void {
-    this.frame({
-      ...(this.next ?? { ...geometry, generation: 1, at: 0 }),
-      isCut: this.next === undefined,
-      isCurrent: true,
-      bytes,
-    })
+    if (this.next) return this.frame({ ...this.next, isCut: false, isCurrent: true, bytes })
+    this.frame({ ...geometry, generation: 1, at: 0, isCut: true, isCurrent: true, bytes })
   }
 
   frame(value: TerminalFrame): void {
@@ -96,6 +104,7 @@ export class Remote implements RemoteTerminal {
   }
 
   writable(): Promise<void> {
+    if (this.ended || this.readOnly) return Promise.reject(new VfsErrnoError(Errno.EPIPE))
     this.waiting ??= Promise.withResolvers<void>()
     this.blocked.resolve()
     return this.waiting.promise
@@ -116,11 +125,11 @@ export class Remote implements RemoteTerminal {
     this.ended = true
     if (error) this.controller.error(error)
     else this.controller.close()
+    this.waiting?.reject(new VfsErrnoError(Errno.EPIPE))
   }
 
   close(): void {
     this.closes++
-    this.waiting?.reject(new Error('terminal closed'))
     this.end()
     this.detach()
   }
