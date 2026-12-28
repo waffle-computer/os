@@ -1,7 +1,8 @@
 .wos-tui-ali {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1ch minmax(0, 1fr);
   align-items: center;
-  gap: 2ch;
+  column-gap: 2ch;
   width: 100%;
   text-align: left;
   padding: 0.25em 1ch;
@@ -14,7 +15,6 @@
 
 .wos-tui-ali-text {
   display: flex;
-  flex: 1;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0 2ch;
@@ -41,8 +41,30 @@
   outline: none;
 }
 
-.wos-tui-ali[data-selected='true'] :is(.wos-tui-ali-icon, .wos-tui-ali-meta) {
+.wos-tui-ali[data-selected='true'] .wos-tui-ali-meta {
   color: inherit;
+}
+
+.wos-tui-ali[data-selected='true'] .wos-tui-ali-icon {
+  position: relative;
+  color: transparent;
+}
+
+.wos-tui-ali[data-selected='true'] .wos-tui-ali-icon::before {
+  content: '';
+  position: absolute;
+  left: 0.1ch;
+  top: 50%;
+  transform: translateY(-50%);
+  border-block: 0.24em solid transparent;
+  border-left: 0.41em solid var(--theme-focused-text);
+}
+
+@media (max-width: 350px) {
+  .wos-tui-ali {
+    column-gap: 1ch;
+    padding-inline: 0.5ch;
+  }
 }
 
 .wos-tui-ali:disabled {
@@ -78,6 +100,7 @@
   .wos-tui-ali:enabled:not([data-selected]):hover .wos-tui-ali-label,
   .wos-tui-btn:enabled:hover {
     text-decoration: underline;
+    text-underline-offset: 3px;
   }
 }
 

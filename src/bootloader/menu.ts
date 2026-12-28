@@ -189,10 +189,11 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const { signal } = controller
   const failure = bootFailure(signal, onStaleLoad)
 
-  const list = doc.createElement('div')
+  const list = doc.createElement('fieldset')
   list.className = 'boot-list'
-  list.setAttribute('role', 'group')
-  list.setAttribute('aria-label', 'Boot targets')
+  const legend = doc.createElement('legend')
+  legend.textContent = 'Select boot target'
+  list.append(legend)
 
   const rows = TARGETS.map((entry) => buildTargetRow(doc, entry))
   for (const row of rows) list.append(row.item.button)
