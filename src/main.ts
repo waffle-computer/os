@@ -232,7 +232,10 @@ function showFirmware(
   delete root.dataset[BootDataset.View]
   delete root.dataset[BootDataset.Busy]
   const trigger = root.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
-  if (trigger) trigger.disabled = !interruptible
+  if (trigger) {
+    trigger.disabled = !interruptible
+    trigger.hidden = !interruptible && mode === ShellMode.Console
+  }
   const note = root.querySelector<HTMLElement>('.boot-note')
   if (!note) return
   note.classList.toggle('sr-only', mode === ShellMode.Console)
@@ -240,7 +243,8 @@ function showFirmware(
     note.textContent = 'Loading firmware menu...'
     return
   }
-  note.textContent = mode === ShellMode.Desktop ? 'Loading Desktop…' : 'Loading Console…'
+  const message = mode === ShellMode.Desktop ? 'Loading Desktop…' : 'Loading Console…'
+  if (note.textContent !== message) note.textContent = message
 }
 
 async function bootSelectedTarget(
@@ -389,14 +393,12 @@ async function autoBoot(bootloader: Bootloader | null, panic: HTMLElement | null
     await prepared.loaded
     if (target.signal.aborted) return
     firmware.abort()
-    // Console keeps the frozen selector through its import. If it never mounted, retire F2.
-    if (bootloader && mode === ShellMode.Desktop) showFirmware(bootloader, mode)
+    // Keep a mounted Console selector frozen. Otherwise retire inline F2 in place.
     if (
       bootloader &&
-      mode === ShellMode.Console &&
-      bootloader.post?.parentElement === bootloader.root
+      (mode === ShellMode.Desktop || bootloader.post?.parentElement === bootloader.root)
     )
-      hideBootloader(bootloader)
+      showFirmware(bootloader, mode)
     start = await loadTarget(mode, prepared)
   } catch (cause) {
     if (target.signal.aborted) return

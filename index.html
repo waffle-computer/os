@@ -29,7 +29,8 @@
         font-variant-numeric: tabular-nums lining-nums;
         text-rendering: geometricPrecision;
       }
-      #bootloader[hidden] {
+      #bootloader[hidden],
+      #bootloader [data-boot-trigger][hidden] {
         display: none;
       }
       :where(main[data-shell='desktop']) > #boot-progress[data-booting] {
@@ -105,7 +106,7 @@
     <section id="bootloader" data-boot-state="post" aria-label="Waffle OS firmware">
       <div class="boot-frame">
         <div class="boot-main">
-          <p class="boot-note" aria-live="polite">Loading Waffle OS…</p>
+          <p class="boot-note sr-only" aria-live="polite">Loading Waffle OS…</p>
         </div>
         <div class="boot-bottombar">
           <button type="button" class="wos-tui-ab" data-boot-trigger>
@@ -131,7 +132,10 @@
           el.dataset.bootInterrupt = '1'
           el.dataset.bootState = 'menu'
           el.querySelector('[data-boot-trigger]').disabled = true
-          if (note) note.textContent = 'Loading firmware menu...'
+          if (note) {
+            note.classList.remove('sr-only')
+            note.textContent = 'Loading firmware menu...'
+          }
           cleanup()
         }
         const onKey = (e) => {
