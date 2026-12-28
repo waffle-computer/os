@@ -20,6 +20,37 @@ The [release pin](../../scripts/release-pin.ts) requires catalog schema 6 and ho
 
 The local host 11 trial verified archives for 48 rebuilt programs. Separate runs reached Bash and saved files across reload and tab handoff. The integrated Chromium boot stopped at [`createReadRectsPort`](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/api/windows.ts#L59). Both modes open Wayland before PID 1. Verify rectangle reads, descriptor transfer, memfd, pipes, shared mappings and graphics on the candidate release. Keep the display path enabled.
 
+### Fastfetch's system default
+
+#### Prior art
+
+[Fastfetch](https://github.com/fastfetch-cli/fastfetch/blob/ec3902f5083caeb3caf8484c7759f76d9cf256ad/src/common/impl/FFPlatform_unix.c#L243-L264) checks the user's [XDG config](https://specifications.freedesktop.org/basedir/latest/) first. A [home seed](owners.md#first-home) would hide later updates. [Boot defaults](../../src/session/etc.ts) miss live installs. Borrow [Stowaway's file links](https://github.com/jamesbehr/stowaway#usage) and [GNU Stow's conflict checks](https://www.gnu.org/s/stow/manual/stow.pdf#page=19). The [image publisher](../../src/session/publisher.ts) already journals each durable switch.
+
+#### Image contract
+
+[Image construction](../../scripts/manifest.ts) rejects the [draft recipe's mount](https://github.com/waffle-computer/build-recipes/blob/a558f6c0acd2106b51c6e01afba187cd6793eb86/tools/release-schema.ts#L222-L245). Define one exception in [the catalog](../../src/session/catalog.ts). Require a single `fastfetch` program in the `fastfetch` family at `/usr/bin/fastfetch`, without aliases or cross-family requirements. Require exactly one payload, `fastfetch/config` from `fastfetch-config.tgz`. Reject that key on any other unit.
+
+In the build and [archive reader](../../src/session/archive.ts), reserve `/etc/xdg/fastfetch` for that key and reject it at any other mount. Accept only one regular member, `config.jsonc`. Keep all other image paths out of `/etc`, including entries from root-mounted archives.
+
+The release catalog authenticates the archive. Include the approved member's size and SHA-256 in the trusted image identity. The draft supplies 6,112 bytes with SHA-256 `fa5c0c70bbe0b4a1ccafc08e7ca993757efc2c8968e79c4968808578b8ad2e4b`. Check actual bytes against that approval on extraction, warm boot and reuse, even if the disk and its manifest agree.
+
+Require the archive digest and the exact `0644` data record together in [saved manifests](../../src/session/inventory.ts). Both may be absent while Fastfetch is pending. Read historical manifests by structure so upgrades and cleanup can inspect earlier profiles. Reject an unapproved download. If the selected file fails ownership or content checks on warm boot, inspect and upgrade the image. Exclude that file from reuse.
+
+Keep [lazy lookup](../../src/session/lazy-paths.ts) under the mount and its `/.waffle/current` counterpart. [Provision](../../src/session/provision.ts) on demand or after shell readiness. Publish the immutable data before filling the pending executable. A config-only update reuses verified program bytes. A failed fill keeps the saved config for retry. Report installation only after the fill succeeds.
+
+#### Threat model & non-goals
+
+Trust the pinned build and Waffle's lease and receipts. Treat downloads and disk entries as untrusted. Before switching to a generation containing the file, [link](../../src/session/image-links.ts) only `/etc/xdg/fastfetch/config.jsonc` to `/.waffle/current/etc/xdg/fastfetch/config.jsonc`. Leave a [user-owned replacement for `/etc`](../../tests/e2e/upgrade.spec.ts) alone. It masks the default.
+
+Open an entry-bound handle to `/etc` that rejects symlink traversal. Check ownership through that handle, including `/etc` itself. Require root-owned `0755` parents. Create missing directories at publication and refuse conflicts. Verify the root-owned link on selection and reset. Compare raw target bytes throughout. Decoding can strip a leading byte order mark.
+
+On rollback or removal, [reconcile the switch](../../src/session/ownership.ts) first. If the selected generation lacks the profile, skip missing or foreign entries and ancestors. Unlink only the exact root-owned pointer, conditional on its observed version. Preserve replacements and siblings. When the selected generation has no claim, a conflict must still let recovery durably clear the pending journal. Hold edited generations for confirmed, rechecked cleanup. Leave login scripts and desktop output unchanged.
+
+#### Delivery and checks
+
+1. Review image support with the family unselected. Test invalid descriptors, a forged member and matching manifest, wrong ownership, traversal, parent replacement and a link with a leading byte order mark. After a collision, check the entry survives rollback, the journal clears and an unrelated publication and remount succeed. Exercise config-only upgrades, interrupted switches, failed fills, retry and cleanup.
+2. Pin and select only with matching published host 11 programs and runtime. Check the member against the recipe, both lazy paths and zero extra boot requests. Run the guest command with and without a user override. Repeat on remount with program and archive requests blocked. Compare first prompt, install time and transfer sizes against main.
+
 ## Implementation plan and ownership
 
 ### 1. Boot one login shell
