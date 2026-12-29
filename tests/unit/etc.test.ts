@@ -63,6 +63,7 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   const signal = new AbortController().signal
   await rooted(fs, async (root) => {
     await root.mkdir('etc', { mode: Mode.Executable })
+    await write(root, 'etc/.draft', encode('unfinished notes'), Mode.Data, signal)
     await write(root, 'etc/motd', encode('mine\n'), Mode.Data, signal)
     await write(root, 'etc/init.toml', encode('custom init\n'), Mode.Data, signal)
     await write(root, 'etc/hostname', Uint8Array.of(0xff), Mode.Data, signal)
@@ -72,7 +73,8 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
     const stat = root.stat.bind(root)
     root.stat = async (name, opts) => {
       const entry = await stat(name, opts)
-      if (name === 'etc/motd' || name === 'etc/init.toml') return { ...entry, uid: 1000, gid: 1000 }
+      if (name === 'etc/.draft' || name === 'etc/motd' || name === 'etc/init.toml')
+        return { ...entry, uid: 1000, gid: 1000 }
       return entry
     }
     return root
@@ -81,6 +83,7 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   await writeEtc({ root: open }, 'programs-v0.0.40', signal, true)
   await writeEtc({ root: open }, 'programs-v0.0.40', signal, false)
   await rooted(fs, async (root) => {
+    expect(decode((await root.readFile('etc/.draft')).bytes)).toBe('unfinished notes')
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
     expect(decode((await root.readFile('etc/init.toml')).bytes)).toBe('custom init\n')
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
