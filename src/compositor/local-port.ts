@@ -52,6 +52,7 @@ export interface AcceptedSocket extends SocketPeer {
 }
 
 type LocalInboundEvent = AcceptedSocket | LocalReply
+type LocalRequest = Record<string, unknown> & { readonly data?: Uint8Array }
 
 export class LocalListenerClient {
   readonly #port: MessagePort
@@ -146,11 +147,11 @@ export class LocalListenerClient {
     }
   }
 
-  #request(payload: Record<string, unknown>): Promise<LocalReply> {
+  #request(payload: LocalRequest): Promise<LocalReply> {
     return this.#requestTracked(payload).promise
   }
 
-  #requestTracked(payload: Record<string, unknown>): {
+  #requestTracked(payload: LocalRequest): {
     readonly requestId: number
     readonly promise: Promise<LocalReply>
   } {
@@ -161,13 +162,24 @@ export class LocalListenerClient {
     const promise = new Promise<LocalReply>((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })
       try {
-        this.#port.postMessage({ id, ...payload })
+        this.#postRequest(id, payload)
       } catch (error) {
         this.#pending.delete(id)
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
     return { requestId: id, promise }
+  }
+
+  #postRequest(id: number, payload: LocalRequest): void {
+    const { data } = payload
+    if (!data || data.byteLength === data.buffer.byteLength) {
+      this.#port.postMessage({ id, ...payload })
+      return
+    }
+    // Cloning a view copies its entire buffer. Keep the source for short writes and later pastes.
+    const chunk = new Uint8Array(data)
+    this.#port.postMessage({ id, ...payload, data: chunk }, [chunk.buffer])
   }
 
   #handleMessage(msg: LocalInboundEvent | undefined): void {
