@@ -221,3 +221,24 @@ wallpaperTest('a failed cache read keeps the photo for the next reload', async (
   await openAppearance(page)
   await expectOriginal(page, first)
 })
+
+test('a failed save leaves the built-in selected and shows an error for My image', async ({
+  page,
+}) => {
+  await upload(page, 'Add wallpaper', original)
+  await selectedImage(page)
+  const still = button(page, 'Winding road')
+  await still.click()
+  await expect(still).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate((prefs) => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === prefs) throw new Error('Quota')
+      write.call(this, key, value)
+    }
+  }, PREFERENCES)
+  await myImage(page).click()
+  await expect(page.getByRole('alert')).toContainText('Could not save')
+  await expect(still).toHaveAttribute('aria-pressed', 'true')
+  await expect(myImage(page)).toHaveAttribute('aria-pressed', 'false')
+})

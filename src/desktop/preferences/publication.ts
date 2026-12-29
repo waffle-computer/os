@@ -1,6 +1,6 @@
 import { imageAttempt, type ImageStore } from './images'
 import type { Theme, Wallpaper } from '../themes'
-import { edit, sameSelection, type Selection, type StoragePort } from './state'
+import { CUSTOM, edit, sameSelection, type Selection, type StoragePort } from './state'
 
 export interface StoredImage {
   readonly id: string
@@ -46,8 +46,8 @@ export async function publishChoice(
       }
     })
     if (conflict) throw new Error('Could not save the wallpaper. Another tab changed it.')
-    if (!candidate) return
-    if (!previous) throw new Error('Could not save the wallpaper selection')
+    if (!previous && wall.key === CUSTOM) throw new Error('Could not save the wallpaper selection')
+    if (!candidate || !previous) return
     if (previous.image) void discard(images, previous.image)
     return candidate
   } catch (error) {

@@ -324,6 +324,23 @@ test('a rejected cache read displays the default and retries the saved photo on 
   await expectReopenedWallpaper(options, image)
 })
 
+test('reselecting a cached photo reports a denied save and keeps the built-in selected', async () => {
+  const options = fixture()
+  const settings = new Settings(options)
+  const image = photo()
+  await settings.addWallpaper(image)
+  const custom = settings.snapshot().wall
+  await settings.chooseTheme(forest!)
+  const previous = settings.snapshot()
+  options.storage.setItem = () => {
+    throw new Error('Quota')
+  }
+  await expect(settings.chooseWallpaper(custom)).rejects.toThrow('Could not save')
+  expect(settings.snapshot()).toBe(previous)
+  expect(options.current()).toBe(image)
+  settings.dispose()
+})
+
 test('a denied pointer write discards only the staged image and leaves the live selection intact', async () => {
   const options = fixture()
   const settings = new Settings(options)
