@@ -14,7 +14,7 @@ import {
   type WindowView,
   type WmCommand,
 } from '../wm'
-import type { Windows } from './contracts'
+import type { DesktopHost, Windows } from './contracts'
 
 export const layoutTitles = {
   [LayoutMode.Floating]: 'Floating',
@@ -140,6 +140,13 @@ export class Workspaces {
     if (this.#signal.aborted) return
     this.#wm.engine.run(commands)
     this.#wm.engine.frame.flush()
+  }
+  bindLayout(settings: DesktopHost['settings']) {
+    this.initialize(settings.snapshot().layout)
+    settings.attachLayout(this.current().layout)
+    this.#wm.engine.frame.subscribe((frame) => {
+      settings.observeLayout(frame.outputs.get(this.outputId)!.layout)
+    }, this.#signal)
   }
   initialize(layout: LayoutModeValue) {
     if (this.#signal.aborted || initialized.has(this.#wm.engine)) return

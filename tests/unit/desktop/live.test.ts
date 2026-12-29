@@ -12,6 +12,7 @@ import {
   WmCommandKind as Op,
   WmShortcut,
 } from '../../../src/wm'
+import { installPageGlobals } from '../fixtures/page-globals'
 import { encode } from '../fixtures/terminal-view'
 import { FakeEvent, type FakeDocument } from '../wm/fake-dom'
 import { desktop, holdWallpaper } from './live-harness'
@@ -125,6 +126,32 @@ test('the shell takes early typing once while the wallpaper still holds back the
     expect(h.failure).not.toHaveBeenCalled()
   } finally {
     wallpaper.release()
+    await h.shutdown()
+  }
+})
+
+test('reattaching a retained stage does not save its layout over a newer choice', async () => {
+  let saved = JSON.stringify({ layout: LayoutMode.Floating })
+  const setItem = mock((_key: string, value: string) => {
+    saved = value
+  })
+  installPageGlobals({ localStorage: { getItem: () => saved, setItem } })
+  const h = desktop()
+  try {
+    await h.start()
+    h.view.dispose()
+    saved = JSON.stringify({ layout: LayoutMode.Tiling })
+    setItem.mockClear()
+    await h.attach().mounted
+    const { spaces, services, pending } = h.views[1]!
+    await Promise.all(pending)
+    spaces.add()
+    expect(setItem).not.toHaveBeenCalled()
+    expect(services.settings.snapshot().layout).toBe(LayoutMode.Floating)
+    spaces.run({ kind: Op.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Scrolling })
+    expect(JSON.parse(saved).layout).toBe(LayoutMode.Scrolling)
+    expect(setItem).toHaveBeenCalledTimes(1)
+  } finally {
     await h.shutdown()
   }
 })

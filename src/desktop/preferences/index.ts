@@ -107,6 +107,12 @@ export class Settings {
     )
   }
 
+  /** A retained stage owns its layout even if another tab saved a newer preference. */
+  attachLayout(layout: LayoutModeValue): void {
+    this.#observedLayout = layout
+    if (layout !== this.#current.layout) this.#commit({ layout })
+  }
+
   /** Only a published WM frame confirms a new layout, including keyboard changes. */
   observeLayout(layout: LayoutModeValue): void {
     if (layout === this.#observedLayout || !Object.values(LayoutMode).includes(layout)) return

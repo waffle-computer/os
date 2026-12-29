@@ -88,11 +88,7 @@ export class Desktop {
       }, signal)
       return
     }
-    spaces.initialize(services.settings.snapshot().layout)
-    wm.engine.frame.subscribe((frame) => {
-      const layout = frame.outputs.get(spaces.current().id)!.layout
-      services.settings.observeLayout(layout)
-    }, signal)
+    spaces.bindLayout(services.settings)
   }
 
   #retire() {

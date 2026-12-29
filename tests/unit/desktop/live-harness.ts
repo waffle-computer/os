@@ -85,7 +85,7 @@ export function desktop(loadFont?: FontFaceSet['load']) {
     if (spaces.primary) mounted.resolve()
     onRelease(signal, services.settings.bind(main, services.setTerminalAppearance))
     if (reject) throw new Error('Interrupted controls')
-    if (spaces.primary) spaces.initialize(services.settings.snapshot().layout)
+    if (spaces.primary) spaces.bindLayout(services.settings)
     return {
       clients: { closeRequested: close, focus },
       activePanel: () => (locked ? Panel.Lock : undefined),
