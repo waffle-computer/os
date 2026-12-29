@@ -1154,7 +1154,7 @@ export class RuntimeCompositorHost {
     return this.#windows.get(toplevelKey(connectionGen, parentToplevelId))?.windowId ?? null
   }
 
-  /** Edge-triggered: every request reaches the engine, which always answers with a configure. */
+  /** Collect state until mapping. Only maximize and fullscreen requests force a configure. */
   #requestToplevelState(
     connectionGen: number,
     toplevelId: number,
