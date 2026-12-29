@@ -1,6 +1,7 @@
 import type { BrowserDispatcher, ChordOutcome } from '@shaulavo/hotkeys'
 import { WindowKind, type LayoutModeValue } from '../contract'
 import { WmCommandKind } from '../engine/commands'
+import type { WmEngine } from '../engine/engine'
 import type { LayerEntry } from '../engine/layers'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { ExclusiveInput } from './exclusive-input'
@@ -24,6 +25,7 @@ const IME_KEY_CODE = 229
 const END_CHORD: ChordOutcome = 'superseded'
 
 export interface RouterEngine extends SensorEngine {
+  readonly frame: WmEngine['frame']
   readonly layers: readonly LayerEntry[]
   layoutOf(output: string): LayoutModeValue | undefined
 }

@@ -1,5 +1,11 @@
 import type { Platform } from '@shaulavo/hotkeys'
-import { ArrangeAction, WmShortcut, type CatalogueEntry, type HostedKeys } from '../wm'
+import {
+  ArrangeAction,
+  requiresWindowLayout,
+  WmShortcut,
+  type CatalogueEntry,
+  type HostedKeys,
+} from '../wm'
 import { fileShortcuts } from './files/shortcuts'
 
 export const Shortcut = {
@@ -122,12 +128,13 @@ function shortcutRow(keys: HostedKeys, [title, ...ids]: GuideEntry) {
 }
 
 /** Show common modifiers once, keeping the complete hosted labels for screen readers. */
-export function shortcuts(keys: HostedKeys, canOpenTerminal = true) {
+export function shortcuts(keys: HostedKeys, canOpenTerminal = true, phone = false) {
   return groups
     .map(({ name, rows }) => ({
       name,
       rows: rows.flatMap((row) => {
         if (row[1] === WmShortcut.NewTerminal && !canOpenTerminal) return []
+        if (phone && requiresWindowLayout(row[1])) return []
         return shortcutRow(keys, row)
       }),
     }))

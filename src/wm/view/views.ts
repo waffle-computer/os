@@ -11,9 +11,8 @@ import { WmCommandKind, type AddWindowCommand, type ArrangeCommand } from '../en
 import { draggable } from '../engine/drop'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
 import type { Point } from '../engine/geometry'
-import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
-import type { FrameClock, OutputStore } from '../engine/output'
+import type { FrameClock } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
 import type { CatalogueEntry } from '../sensors/catalogue'
 import { backgroundLayers, ExclusiveInput } from '../sensors/exclusive-input'
@@ -49,7 +48,6 @@ interface MovingMount {
 export interface ViewEngine extends RouterEngine {
   readonly prepareMove?: WmEngine['prepareMove']
   readonly prepareCold?: WmEngine['prepareCold']
-  readonly frame: OutputStore<WmFrame>
   /** Why `run` would refuse `command` now, or `null` when it would not. */
   check(command: ArrangeCommand): RefusalValue | null
   previewFloating(id: string, destination: string, corner: Point): WindowRect | null

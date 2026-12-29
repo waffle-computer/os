@@ -2,6 +2,7 @@ import fuzzysort from 'fuzzysort'
 import { CARD_LOOKS_TITLE } from '../../ui/shell/card-look'
 import {
   ARRANGE_ENTRIES,
+  requiresWindowLayout,
   WM_CATALOGUE,
   ArrangeAction,
   WmShortcut,
@@ -123,6 +124,7 @@ export function commandList(providers: CommandProviders): readonly Command[] {
     if (group === CommandGroup.Window && target === null) return
     const client = group === CommandGroup.Window ? target : null
     for (const { id, title } of catalogue.get(group) ?? []) {
+      if (providers.cards && requiresWindowLayout(id)) continue
       list.push({
         group,
         title,

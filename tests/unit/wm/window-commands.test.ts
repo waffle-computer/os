@@ -11,7 +11,7 @@ import {
   type LayerEntry,
 } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { addTerminal, createViews } from './harness'
+import { addTerminal, createViews, MOBILE_VIEWPORT } from './harness'
 
 const launcher: LayerEntry = {
   id: 'launcher',
@@ -114,5 +114,17 @@ test('output commands work on empty desktops and stop when the presentation ends
   expect(execute(WmShortcut.FocusNext)).toBe(false)
   expect(h.newTerminals).toBe(1)
   expect(h.log.closes).toEqual([])
+  h.abort.abort()
+})
+
+test('a phone rejects desktop layout commands even before its new frame is drawn', () => {
+  const { h, execute, dismiss } = open()
+  dismiss()
+  h.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT }])
+  const before = h.engine.serialize()
+  expect(execute(WmShortcut.CycleLayout)).toBe(false)
+  expect(execute(WmShortcut.ToggleMaximize)).toBe(false)
+  expect(execute(WmShortcut.ToggleFullscreen)).toBe(false)
+  expect(h.engine.serialize()).toEqual(before)
   h.abort.abort()
 })

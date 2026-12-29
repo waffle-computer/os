@@ -134,7 +134,7 @@ export class Clients {
         cards={services.cards}
         page={this.#page[0]()}
         lock={lock}
-        shortcuts={shortcuts(wm.keys, services.canOpenTerminal())}
+        shortcuts={shortcuts(wm.keys, services.canOpenTerminal(), spaces.phone())}
         phone={spaces.phone()}
         layout={(mode) => wm.setLayout(mode)}
       />

@@ -2,9 +2,10 @@ import type { CommandHandler } from '@shaulavo/hotkeys'
 import { LayoutMode, WindowStateKey, type LayoutModeValue } from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
 import type { WmEngine } from '../engine/engine'
-import { MAIN_OUTPUT } from '../engine/model'
+import { MAIN_OUTPUT, Presentation } from '../engine/model'
 import {
   ARRANGE_ENTRIES,
+  requiresWindowLayout,
   WM_CATALOGUE,
   WmShortcut,
   type ArrangeEntry,
@@ -24,7 +25,7 @@ const arrangements = new Map<CommandId, ArrangeEntry>(
 )
 
 export interface WindowCommandOptions {
-  readonly engine: Pick<WmEngine, 'focusedId' | 'layoutOf' | 'run'>
+  readonly engine: Pick<WmEngine, 'focusedId' | 'layoutOf' | 'run' | 'frame'>
   readonly output: string
   readonly local: (id: string) => boolean
   readonly onNewTerminal: () => boolean
@@ -56,6 +57,11 @@ export class WindowCommands {
 
   execute(id: CommandId, intended: string | null | typeof LIVE_FOCUS): boolean {
     const { engine, output, onNewTerminal, onToggleOverview } = this.#options
+    if (
+      requiresWindowLayout(id) &&
+      engine.frame.get().outputs.get(output)?.presentation !== Presentation.Windows
+    )
+      return false
     if (id === WmShortcut.NewTerminal) return onNewTerminal()
     if (id === WmShortcut.ToggleOverview) return output === MAIN_OUTPUT && onToggleOverview()
     if (id === WmShortcut.CycleLayout) {

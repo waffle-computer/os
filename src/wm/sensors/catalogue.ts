@@ -24,6 +24,14 @@ export const WmShortcut = {
 
 export type WmShortcutValue = (typeof WmShortcut)[keyof typeof WmShortcut]
 
+export function requiresWindowLayout(id: string): boolean {
+  return (
+    id === WmShortcut.CycleLayout ||
+    id === WmShortcut.ToggleMaximize ||
+    id === WmShortcut.ToggleFullscreen
+  )
+}
+
 /** The ones that move or size a window. Places that need another window's name have no id. */
 export const ArrangeAction = {
   StepLeft: 'wm.step-left',

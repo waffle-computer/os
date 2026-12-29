@@ -42,6 +42,7 @@ export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
 export {
   ARRANGE_ENTRIES,
   ArrangeAction,
+  requiresWindowLayout,
   WM_CATALOGUE,
   WmShortcut,
   type ArrangeActionValue,
