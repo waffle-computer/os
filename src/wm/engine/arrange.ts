@@ -103,6 +103,7 @@ export type ArrangePlan =
 /** The windows a command works among: its window's group, as that is laid out now. */
 export interface ArrangeGroup {
   readonly output: OutputState
+  readonly order: readonly string[]
   readonly work: WindowRect
   /** One app at a time, on a phone. */
   readonly single: boolean
@@ -139,8 +140,8 @@ export function planArrange(
   const { output } = group
   const other = otherOf(command)
   if (other === win.id) return refuse(Refusal.AlreadyThere)
-  if (other !== null && !output.order.includes(other)) return refuse(Refusal.Closed)
-  if (group.single) return planOrder(output, command)
+  if (other !== null && !group.order.includes(other)) return refuse(Refusal.Closed)
+  if (group.single) return planOrder(group, command)
   if (output.layout === LayoutMode.Floating) return planFloating(group, win, command)
   // A filled window covers the others, so nothing they did would show.
   if (group.windows.some(isFilled)) return refuse(Refusal.Filled)
@@ -153,14 +154,14 @@ function isFilled(win: WmWindow): boolean {
 }
 
 /** Where windows stand in a row: columns, and a phone's cards. */
-function planOrder(output: OutputState, command: ArrangeCommand): ArrangePlan {
+function planOrder(group: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
   switch (command.kind) {
     case WmCommandKind.Step:
-      return stepInOrder(output, command)
+      return stepInOrder(group, command)
     case WmCommandKind.Place:
-      return placeInOrder(output, command)
+      return placeInOrder(group, command)
     case WmCommandKind.Swap:
-      return swapInOrder(output, command)
+      return swapInOrder(group, command)
     case WmCommandKind.Size:
       return refuse(Refusal.WrongLayout)
   }
@@ -183,37 +184,39 @@ function besideIn(
   return moveBefore(order, id, others[others.indexOf(other) + 1] ?? null)
 }
 
-function reorder(output: OutputState, id: string, order: readonly string[]): ArrangePlan {
-  if (sameIds(order, output.order)) return refuse(Refusal.AlreadyThere)
+function reorder(group: ArrangeGroup, id: string, order: readonly string[]): ArrangePlan {
+  if (sameIds(order, group.order)) return refuse(Refusal.AlreadyThere)
   const place = order.indexOf(id) + 1
   return plan({ kind: ArrangeResultKind.Ordered, place, count: order.length }, () => {
-    output.order = order
+    group.output.order = order
   })
 }
 
-function stepInOrder(output: OutputState, { id, direction }: StepCommand): ArrangePlan {
+function stepInOrder(group: ArrangeGroup, { id, direction }: StepCommand): ArrangePlan {
   if (!isSideways(direction)) return refuse(Refusal.WrongLayout)
-  const { order } = output
+  const { order } = group
   const next = order[order.indexOf(id) + (direction === Direction.Left ? -1 : 1)]
   if (next === undefined) return refuse(Refusal.NothingThere)
-  return reorder(output, id, besideIn(order, id, next, direction))
+  return reorder(group, id, besideIn(order, id, next, direction))
 }
 
-function placeInOrder(output: OutputState, { id, to }: PlaceCommand): ArrangePlan {
+function placeInOrder(group: ArrangeGroup, { id, to }: PlaceCommand): ArrangePlan {
   if (to.kind !== DestinationKind.Beside || !isSideways(to.side)) return refuse(Refusal.WrongLayout)
-  return reorder(output, id, besideIn(output.order, id, to.windowId, to.side))
+  return reorder(group, id, besideIn(group.order, id, to.windowId, to.side))
 }
 
-function swapInOrder(output: OutputState, { id, other }: SwapCommand): ArrangePlan {
-  const order = output.order.with(output.order.indexOf(id), other)
-  order[output.order.indexOf(other)] = id
+function swapInOrder(group: ArrangeGroup, { id, other }: SwapCommand): ArrangePlan {
+  const { order, output } = group
+  const next = order.with(order.indexOf(id), other)
+  next[order.indexOf(other)] = id
   return plan({ kind: ArrangeResultKind.Swapped, other }, () => {
-    output.order = order
+    output.order = next
   })
 }
 
-function planColumn({ output, work }: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
-  if (command.kind !== WmCommandKind.Size) return planOrder(output, command)
+function planColumn(group: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
+  if (command.kind !== WmCommandKind.Size) return planOrder(group, command)
+  const { output, work } = group
   const { id, axis, delta } = command
   if (axis !== SplitAxis.Horizontal) return refuse(Refusal.WrongLayout)
   const share = nextScrollFraction(output.scroll.get(id) ?? DEFAULT_SCROLL_FRACTION, delta, work)

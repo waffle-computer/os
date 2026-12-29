@@ -138,6 +138,17 @@ function rowsAnswer(create: () => EngineHarness): void {
     }
   })
 
+  test('successive commands in one pass keep a minimized sibling in its slot', () => {
+    const h = create()
+    h.engine.run([
+      { kind: WmCommandKind.ToggleState, id: 'b', state: WindowStateKey.Minimized },
+      swap('a', 'd'),
+      step('a', Left),
+    ])
+    expect(h.engine.windowIds).toEqual(['d', 'b', 'a', 'c'])
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.windowIds).toEqual(['d', 'a', 'c'])
+  })
+
   test('two windows trade places', () => {
     const h = create()
     expect(run(h, swap('a', 'd'))).toEqual({ kind: ArrangeResultKind.Swapped, other: 'd' })

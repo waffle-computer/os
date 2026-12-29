@@ -640,11 +640,13 @@ export class WmEngine {
     const win = state.windows.get(command.id)
     if (!win || !state.presented(win)) return refuse(Refusal.Closed)
     const output = state.outputOf(win)
+    const order = output.order
     const group = {
       output,
+      order,
       work: computeWorkArea(output.viewport),
       single: state.single(output),
-      windows: state.windowsOf(output.order),
+      windows: state.windowsOf(order),
       floating: (each: WmWindow) => {
         const drawn = this.#resize.drawnRect(each, output)
         return {
