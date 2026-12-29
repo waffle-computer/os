@@ -13,7 +13,7 @@ import { fetchPayload, fetchUnit, SLOTS, type HydratedPayload, type Payload } fr
 import { publish, settle, Uncertain } from './publisher'
 import { fill, requestedProgram, sameIdentity, type PendingPrograms, type Target } from './pending'
 import { rooted } from './disk'
-import { management, retire, type Confirmation } from './ownership'
+import { management, retire, reviewRetirement, type Confirmation } from './ownership'
 import { describe } from './storage'
 
 const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
@@ -468,10 +468,21 @@ export class Provisioner {
   }
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
-      const removed = await rooted(this.fs, (root) =>
-        retire(root, this.image, this.record, id, signal, confirm),
-      )
-      if (removed) this.held = this.held.filter((held) => held !== id)
+      const review = await this.exclusive(() => {
+        signal.throwIfAborted()
+        return rooted(this.fs, (root) =>
+          reviewRetirement(root, this.image, this.record, id, signal),
+        )
+      })
+      // Publication can switch the selected image while the user reviews this hold.
+      if (review?.paths.length && !(await confirm(review.paths))) continue
+      await this.exclusive(async () => {
+        signal.throwIfAborted()
+        await rooted(this.fs, (root) =>
+          retire(root, this.image, this.record, id, signal, review?.fingerprint),
+        )
+        this.held = this.held.filter((held) => held !== id)
+      })
     }
   }
 }
