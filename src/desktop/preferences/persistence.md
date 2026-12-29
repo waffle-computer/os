@@ -8,7 +8,7 @@
 
 Settings owns the current choice, cancellation and object URLs. The image store writes each candidate to a fresh UUID in its own cache. Only after that write completes may the current choice publish the ID with its theme and wallpaper in one preference write. Keep the ID for the gallery when a built-in is selected. Retire the displaced ID on successful replacement or the candidate on cancellation or failed publication. Never publish a retired ID again. Remove the shared image slot and the queue that serialized large writes.
 
-Serialize only the short read, merge and write across browser tabs. Each edit changes just its own controls, layout or appearance. A delayed automatic fallback may replace only the selection it read. Restoration and local notifications alone never write preferences. A timeout keeps the temporary background until the next deliberate choice or reload.
+Serialize only the short read, merge and write across browser tabs. Each edit changes just its own controls, layout or appearance. A delayed automatic fallback may replace only the selection it read. Restoration and local notifications alone never write preferences. A failed cache read or a timeout keeps the temporary background until the next deliberate choice or reload.
 
 Each deliberate choice gets a fresh ID even when someone returns to the same wallpaper. An upload can publish only if the saved choice still matches the one at the click. Picking an image already loading at startup shares its decode and follows the same publication check. A font or layout edit keeps the choice ID.
 

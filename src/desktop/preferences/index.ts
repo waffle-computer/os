@@ -222,22 +222,28 @@ export class Settings {
     const { theme, wall } = this.#current
     const [fallback] = theme.wallpapers
     const custom = this.#restoreImage()
-    const failure = this.#restoreSelected ? await custom : await this.#restoreWall(wall)
+    const temporary = this.#restoreSelected ? await custom : await this.#restoreWall(wall)
     if (!this.#displayed && (this.#restoreSelected || wall !== fallback))
-      await this.#restoreWall(fallback, failure instanceof ImageTimeout)
+      await this.#restoreWall(fallback, temporary)
     // A picker selection may have superseded the last automatic attempt.
     while (!this.#displayed && this.#choice) await this.#choice.done.catch(() => {})
   }
 
   async #restoreImage() {
-    let wall: Wallpaper
+    const id = this.#initial.image
+    if (!id) return
+    let blob: Blob | undefined
     try {
-      const id = this.#initial.image
-      if (!id) return
-      const blob = this.#restoreSelected
+      blob = this.#restoreSelected
         ? await imageAttempt(this.#lifetime.signal, () => this.#images.read(id))
         : await this.#images.read(id)
-      if (!blob || !this.#load || this.#lifetime.signal.aborted || this.#current.custom) return
+    } catch {
+      // An unavailable cache tells us nothing about the saved image.
+      return true
+    }
+    if (!blob || !this.#load || this.#lifetime.signal.aborted || this.#current.custom) return
+    let wall: Wallpaper
+    try {
       wall = customImage(blob)
       this.#source = { id, blob }
       if (this.#restoreSelected) {
@@ -251,10 +257,13 @@ export class Settings {
         this.#source = undefined
         this.#pendingCustom = undefined
       }
-      return error
+      return error instanceof ImageTimeout
     }
     this.#pendingCustom = undefined
-    if (!this.#restoreSelected) return this.#commit({ custom: wall })
+    if (!this.#restoreSelected) {
+      this.#commit({ custom: wall })
+      return
+    }
     this.#restoreSelected = false
     this.#commit({ wall, custom: wall })
   }
@@ -270,7 +279,7 @@ export class Settings {
       await done
     } catch (error) {
       // The picker sees the decode error. Automatic restoration can still fall back.
-      return error
+      return error instanceof ImageTimeout
     } finally {
       this.#restoring = undefined
     }

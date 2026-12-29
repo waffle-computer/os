@@ -306,6 +306,24 @@ test('a tab reselecting an old photo publishes fresh bytes without reviving a re
   b.dispose()
 })
 
+test('a rejected cache read displays the default and retries the saved photo on reload', async () => {
+  const options = fixture()
+  const first = new Settings(options)
+  const image = photo()
+  await first.addWallpaper(image)
+  first.dispose()
+  const saved = options.storage.getItem()
+  const offline = new Settings({
+    ...options,
+    images: { ...options.images, read: () => Promise.reject(new Error('Unavailable')) },
+  })
+  await offline.ready
+  expect(offline.snapshot().wall).toBe(tokyo.wallpapers[0])
+  offline.dispose()
+  expect(options.storage.getItem()).toBe(saved)
+  await expectReopenedWallpaper(options, image)
+})
+
 test('a denied pointer write discards only the staged image and leaves the live selection intact', async () => {
   const options = fixture()
   const settings = new Settings(options)

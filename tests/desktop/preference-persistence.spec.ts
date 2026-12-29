@@ -199,3 +199,25 @@ test('a font edit in a second tab preserves the first tab’s theme and wallpape
     await other.close()
   }
 })
+
+wallpaperTest('a failed cache read keeps the photo for the next reload', async ({ page }) => {
+  await upload(page, 'Add wallpaper', original)
+  const first = await selectedImage(page)
+  const before = await saved(page)
+  await page.addInitScript((name) => {
+    if (sessionStorage.getItem(name)) return
+    const match = CacheStorage.prototype.match
+    CacheStorage.prototype.match = async function (request, options) {
+      if (options?.cacheName !== name) return match.call(this, request, options)
+      sessionStorage.setItem(name, 'unavailable')
+      throw new Error('Unavailable')
+    }
+  }, CACHE)
+  await page.reload()
+  await openAppearance(page)
+  await expect(myImage(page)).toHaveCount(0)
+  expect(await saved(page)).toEqual(before)
+  await page.reload()
+  await openAppearance(page)
+  await expectOriginal(page, first)
+})
