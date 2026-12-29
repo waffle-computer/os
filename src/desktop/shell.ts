@@ -270,7 +270,8 @@ export class Desktop {
     }
     this.dismiss()
     if (this.signal.aborted || this.activePanel()) return
-    const usesCards = item.group === CommandGroup.Cards || item.command === WmShortcut.ToggleOverview
+    const usesCards =
+      item.group === CommandGroup.Cards || item.command === WmShortcut.ToggleOverview
     if (!usesCards && this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
     if (!this.signal.aborted && !this.activePanel()) item.run()
   }

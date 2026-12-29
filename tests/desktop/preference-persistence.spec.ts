@@ -216,6 +216,7 @@ wallpaperTest('a failed cache read keeps the photo for the next reload', async (
   await page.reload()
   await openAppearance(page)
   await expect(myImage(page)).toHaveCount(0)
+  await expect(page.locator('#desktop')).toHaveCSS('background-image', /liftoff/)
   expect(await saved(page)).toEqual(before)
   await page.reload()
   await openAppearance(page)

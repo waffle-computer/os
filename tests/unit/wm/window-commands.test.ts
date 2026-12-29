@@ -120,7 +120,9 @@ test('output commands work on empty desktops and stop when the presentation ends
 test('a phone rejects desktop layout commands even before its new frame is drawn', () => {
   const { h, execute, dismiss } = open()
   dismiss()
-  h.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT }])
+  h.engine.run([
+    { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
+  ])
   const before = h.engine.serialize()
   expect(execute(WmShortcut.CycleLayout)).toBe(false)
   expect(execute(WmShortcut.ToggleMaximize)).toBe(false)
