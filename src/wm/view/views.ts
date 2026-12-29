@@ -82,6 +82,19 @@ interface DocumentSensors {
   readonly router: KeyboardRouter
 }
 
+function subscribe<Args extends unknown[]>(
+  listeners: Set<(...args: Args) => void>,
+  listener: (...args: Args) => void,
+  signal: AbortSignal,
+): void {
+  signal.throwIfAborted()
+  const notify = (...args: Args) => {
+    if (!signal.aborted) listener(...args)
+  }
+  listeners.add(notify)
+  signal.addEventListener('abort', () => listeners.delete(notify), { once: true })
+}
+
 function windowTimers(doc: Document): SensorTimers {
   const view = doc.defaultView
   return {
@@ -167,13 +180,11 @@ export class WmViews {
 
   /** A recovery can exchange registrations without publishing another engine frame. */
   onMountChange(listener: (id: string) => void, signal: AbortSignal): void {
-    signal.throwIfAborted()
-    this.#mountListeners.add(listener)
-    signal.addEventListener('abort', () => this.#mountListeners.delete(listener), { once: true })
+    subscribe(this.#mountListeners, listener, signal)
   }
 
   #mountChanged(id: string) {
-    for (const notify of this.#mountListeners) notify(id)
+    for (const notify of Array.from(this.#mountListeners)) notify(id)
   }
 
   /** One registration lifetime. A remapped client can reuse both its id and its element. */
@@ -395,16 +406,12 @@ export class WmViews {
 
   /** Runs after `isShown` may have changed for window `id`, and before the browser paints it. */
   onShownChange(listener: (id: string) => void, signal: AbortSignal): void {
-    signal.throwIfAborted()
-    this.#shownListeners.add(listener)
-    signal.addEventListener('abort', () => this.#shownListeners.delete(listener), { once: true })
+    subscribe(this.#shownListeners, listener, signal)
   }
 
   /** A power request can disable launching before any window or layer changes. */
   onNewTerminalAvailabilityChange(listener: () => void, signal: AbortSignal): void {
-    signal.throwIfAborted()
-    this.#terminalListeners.add(listener)
-    signal.addEventListener('abort', () => this.#terminalListeners.delete(listener), { once: true })
+    subscribe(this.#terminalListeners, listener, signal)
   }
 
   /** Update all outputs, including presentations mounted after this change. */
@@ -413,7 +420,7 @@ export class WmViews {
     this.#newTerminalAvailable = available
     for (const view of this.#views.values())
       view.setNewTerminalAvailable(this.#newTerminalAvailable)
-    for (const notify of this.#terminalListeners) notify()
+    for (const notify of Array.from(this.#terminalListeners)) notify()
   }
 
   #newTerminal(output: string): boolean {
@@ -496,7 +503,7 @@ export class WmViews {
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
         shownChanged: (id) => {
-          for (const notify of this.#shownListeners) notify(id)
+          for (const notify of Array.from(this.#shownListeners)) notify(id)
         },
       },
       {

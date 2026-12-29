@@ -150,12 +150,16 @@ export class TerminalTransfers implements OutputRetirementParticipant {
   }
 
   subscribe(listener: () => void, signal: AbortSignal): void {
-    this.#listeners.add(listener)
-    signal.addEventListener('abort', () => this.#listeners.delete(listener), { once: true })
+    if (signal.aborted) return
+    const notify = () => {
+      if (!signal.aborted) listener()
+    }
+    this.#listeners.add(notify)
+    signal.addEventListener('abort', () => this.#listeners.delete(notify), { once: true })
   }
 
   changed(): void {
-    for (const listener of this.#listeners) listener()
+    for (const listener of Array.from(this.#listeners)) listener()
   }
 
   available(id: string, mount: HTMLElement): boolean {
