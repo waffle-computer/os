@@ -1,5 +1,5 @@
 import { createRoot, createSignal } from 'solid-js'
-import { LayerKind, OVERVIEW_LAYER, WindowKind, type LayerEntry } from '../wm'
+import { LayerKind, OVERVIEW_LAYER, WindowKind, WmShortcut, type LayerEntry } from '../wm'
 import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
@@ -270,8 +270,8 @@ export class Desktop {
     }
     this.dismiss()
     if (this.signal.aborted || this.activePanel()) return
-    if (item.group !== CommandGroup.Cards && this.wm.isOpen(OVERVIEW_LAYER.id))
-      this.wm.toggleOverview()
+    const usesCards = item.group === CommandGroup.Cards || item.command === WmShortcut.ToggleOverview
+    if (!usesCards && this.wm.isOpen(OVERVIEW_LAYER.id)) this.wm.toggleOverview()
     if (!this.signal.aborted && !this.activePanel()) item.run()
   }
   hasContext(context: Context) {

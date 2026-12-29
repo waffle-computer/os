@@ -102,3 +102,18 @@ test('phone actions survive a height change and expire when windows return', asy
   await page.setViewportSize(phone)
   await expect(page.getByRole('dialog', { name: 'Locked' })).toContainText('Tap to unlock')
 })
+
+test('App Overview from the command bar over cards returns typing to the app', async ({ page }) => {
+  await page.goto('/')
+  const shortcut = await button(page, 'Command bar').getAttribute('aria-keyshortcuts')
+  await button(page, 'App overview').tap()
+  const cards = page.getByRole('group', { name: 'Open windows' })
+  await expect(cards).toBeVisible()
+  await page.keyboard.press(shortcut === 'Meta+P' ? 'Meta+p' : 'Alt+Shift+k')
+  await option(page, 'App Overview').tap()
+  await expect(cards).toBeHidden()
+  await page.locator('.fixture-terminal canvas').tap()
+  await expect(page.getByRole('textbox', { name: 'Terminal input' })).toBeFocused()
+  await page.keyboard.type('hello')
+  await expect(page.getByRole('list', { name: 'Terminal screen' })).toContainText('hello')
+})
