@@ -66,7 +66,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
     [
       [PageLoad.Session, named('browser')],
       [SystemLoad.Network, [graph(SystemLoad.Network)[0]!]],
-      [SystemLoad.Boot, named('system', 'terminals', 'first')],
+      [SystemLoad.Boot, named('system', 'terminals')],
     ],
   ] as const
   for (const chain of chains) {
