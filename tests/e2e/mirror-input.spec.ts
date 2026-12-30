@@ -2,14 +2,12 @@ import { expect, type Page } from '@playwright/test'
 import type { MirroredTerminalOffer } from '../../src/session/session'
 import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, rendered } from './console'
 import { openDesktop } from './desktop'
 import { softType } from './early'
-import { setVisibility, Visibility } from './visibility'
+import { leaveLeader, rejoinLeader, rejoinWhile } from './mirror-rejoin'
 import {
-  confirmBar,
   current,
   follower,
   mirrorReady,
@@ -43,11 +41,6 @@ async function lateCommit(page: Page) {
     )
     if (!document.execCommand('insertText', false, '旧')) throw new Error('Missing text input')
   })
-}
-
-async function disconnect(other: Page) {
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
 }
 
 /** Intercept the display sink before the host consumes the new offer. */
@@ -105,10 +98,10 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
         selectionStart: text.length,
         selectionEnd: text.length,
       })
-    await disconnect(other)
+    await leaveLeader(other)
     const gate = await delayReplay(other, mode === ShellMode.Console)
     try {
-      await setVisibility(other, Visibility.Visible)
+      await rejoinLeader(other)
       await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
       await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
       await compose('未')
@@ -126,8 +119,8 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await softType(other, 'y')
     await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
     await compose('旧')
-    await disconnect(other)
-    await setVisibility(other, Visibility.Visible)
+    await leaveLeader(other)
+    await rejoinLeader(other)
     await mirrorReady(other)
     await lateCommit(other)
     await softType(other, 'z')
@@ -161,14 +154,14 @@ test('a follower waiting notice leaves an outside field focused on reattachment'
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  await disconnect(other)
-  const outside = await other.evaluateHandle(() => {
-    const field = document.createElement('input')
-    document.body.append(field)
-    field.focus()
-    return field
-  })
-  await setVisibility(other, Visibility.Visible)
+  await leaveLeader(other)
+  const outside = await other.evaluateHandle(() => document.createElement('input'))
+  await rejoinWhile(other, () =>
+    outside.evaluate((field) => {
+      document.body.append(field)
+      field.focus()
+    }),
+  )
   await mirrorReady(other)
   expect(await outside.evaluate((field) => document.activeElement === field)).toBe(true)
   await other.keyboard.type('outside')

@@ -333,8 +333,9 @@ test('a page whose system was stopped before the clear runs one again', async ({
   await save(page, OLD_FILE, 'old')
   await closeSession(page)
   await clearSite(context, page)
-  // Nobody told this page of the clear. Its own start cannot work in Chromium, so it must reload.
-  expect(await runAgain(page)).toEqual(['Boot'])
+  // Nobody told this page of the clear. A start in it that fails says that the data is gone, and only
+  // a new page can start again.
+  expect([['Boot'], ['Boot', START_FRESH]]).toContainEqual(await runAgain(page))
   await expectUsable(page)
 })
 

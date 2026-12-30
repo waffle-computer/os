@@ -17,7 +17,7 @@ import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
 import { navigate, trackDocumentRoutes } from './navigation'
-import { trustVisibility } from './visibility'
+import { trustVisibility } from './trusted-visibility'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,

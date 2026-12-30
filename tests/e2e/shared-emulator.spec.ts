@@ -19,6 +19,8 @@ async function closeWindow(page: Page, id: string) {
   await expect(windowFrame(page, id)).toHaveCount(0)
 }
 
+const WINDOWS = 4
+
 /** The memories left once a finished command's last Worker is gone. */
 async function steadyFreeMemories(page: Page): Promise<number> {
   let last = -1
@@ -32,7 +34,7 @@ async function steadyFreeMemories(page: Page): Promise<number> {
   return last
 }
 
-test('a terminal window costs one WebAssembly memory and gives it back', async ({
+test('a terminal window costs at most one WebAssembly memory, and closed ones do not add up', async ({
   page,
   browserName,
 }) => {
@@ -46,12 +48,16 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
   await openTerminalWindow(page, desktop)
   const before = await steadyFreeMemories(page)
 
-  const opened: string[] = []
-  for (let count = 0; count < 4; count++) opened.push(await openTerminalWindow(page, desktop))
-  await expect.poll(() => freeMemories(page)).toBe(before - opened.length)
-
-  for (const id of opened.toReversed()) await closeWindow(page, id)
-  await expect.poll(() => freeMemories(page)).toBe(before)
+  // The kernel keeps memories of ended programs for the next ones, so a round can cost less than one
+  // for each window, and need not give all of them back.
+  for (let round = 0; round < 3; round++) {
+    const opened: string[] = []
+    for (let count = 0; count < WINDOWS; count++)
+      opened.push(await openTerminalWindow(page, desktop))
+    await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
+    for (const id of opened.toReversed()) await closeWindow(page, id)
+  }
+  await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
 })
 
 test('the first terminal requests its renderer before the emulator has loaded', async ({

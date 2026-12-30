@@ -185,7 +185,7 @@ async function gatePrompt(page: Page) {
   await page.reload()
   await loaded(page)
   await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
-  return release
+  return () => release(page)
 }
 
 /** From the next start on, no shell prompts until the function that this returns is called. */
@@ -199,8 +199,8 @@ async function holdPrompts(page: Page) {
   expect(code).toBe(0)
   const session = await current(page)
   expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
-  return async () => {
-    const live = await current(page)
+  return async (next: Page) => {
+    const live = await current(next)
     await live.evaluate(
       (s, path) => s.runtime.filesystem.writeFile(path, new Uint8Array(), { mode: 0o644 }),
       gate,
@@ -408,10 +408,12 @@ test.describe('init gave up on the page', () => {
   }
 
   test('a shell waiting for its first prompt is starting, and never ended', async ({ page }) => {
-    const release = await holdPrompts(page)
+    const earlier = await page.context().newPage()
+    const release = await holdPrompts(earlier)
+    await earlier.close()
     await startWithoutInit(page)
     await expectStarting(page)
-    await release()
+    await release(page)
     await ready(page)
     await expectOneShell(page)
     await expect.poll(() => screen(page)).toMatch(/waffle init: kernel/)

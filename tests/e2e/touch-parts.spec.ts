@@ -1,5 +1,4 @@
 import { expect, type Page } from '@playwright/test'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, submit } from './console'
 import { openDesktop } from './desktop'
@@ -10,7 +9,6 @@ import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
-import { setVisibility, Visibility } from './visibility'
 import {
   confirmBar,
   current,
@@ -230,9 +228,8 @@ test('a replacement console grant drops the old Ctrl latch and pending touch', a
   await expect(modifier(other)).toHaveAttribute('aria-pressed', 'true')
   await send('pointerdown', 8)
   await send('pointerup', 8)
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
-  await setVisibility(other, Visibility.Visible)
+  await leaveLeader(other)
+  await rejoinLeader(other)
   await mirrorReady(other)
   expect(await changed.evaluate((replaced) => replaced())).toBe(true)
   await expect(modifier(other)).toHaveAttribute('aria-pressed', 'false')

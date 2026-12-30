@@ -1,11 +1,9 @@
 import { expect, type Page } from '@playwright/test'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, paste, rendered } from './console'
+import { leaveLeader, rejoinLeader } from './mirror-rejoin'
 import { raw } from './raw'
-import { setVisibility, Visibility } from './visibility'
 import {
-  confirmBar,
   current,
   follower,
   mirrorReady,
@@ -76,7 +74,7 @@ async function inputs(page: Page) {
 async function checkAdmission(page: Page, other: Page) {
   const replay = await holdOutput(other)
   try {
-    await setVisibility(other, Visibility.Visible)
+    await rejoinLeader(other)
     await expect.poll(() => replay.evaluate((gate) => gate.entered())).toBe(true)
     await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
     await inputs(other)
@@ -125,8 +123,7 @@ test('replay admits input in the guest modes and only the leader answers cursor 
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+  await leaveLeader(other)
   await raw(page)
   const local = await grid(page)
   await query(page, page)
