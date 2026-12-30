@@ -57,6 +57,23 @@ test('a new release replaces its default /etc files and leaves the rest of /etc 
   expect(await versions()).toEqual(before)
 })
 
+/** The disk fixture writes as root. This view gives the user the entries that `owns` picks. */
+function guestOwned(
+  fs: Awaited<ReturnType<typeof fixture>['disk']>,
+  owns: (name: string) => boolean,
+) {
+  const open: typeof fs.root = async (path, options) => {
+    const root = await fs.root(path, options)
+    const read = root.stat.bind(root)
+    root.stat = async (name, opts) => {
+      const entry = await read(name, opts)
+      return owns(String(name)) ? { ...entry, uid: 1000, gid: 1000 } : entry
+    }
+    return root
+  }
+  return { root: open }
+}
+
 test('writeEtc keeps a default file the user owns and updates the ones root owns', async () => {
   const app = fixture()
   const fs = await app.disk
@@ -68,20 +85,9 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
     await write(root, 'etc/init.toml', encode('custom init\n'), Mode.Data, signal)
     await write(root, 'etc/hostname', Uint8Array.of(0xff), Mode.Data, signal)
   })
-  const open: typeof fs.root = async (path, options) => {
-    const root = await fs.root(path, options)
-    const stat = root.stat.bind(root)
-    root.stat = async (name, opts) => {
-      const entry = await stat(name, opts)
-      if (name === 'etc/.draft' || name === 'etc/motd' || name === 'etc/init.toml')
-        return { ...entry, uid: 1000, gid: 1000 }
-      return entry
-    }
-    return root
-  }
-
-  await writeEtc({ root: open }, 'programs-v0.0.40', signal, true)
-  await writeEtc({ root: open }, 'programs-v0.0.40', signal, false)
+  const guest = guestOwned(fs, (name) => ['etc/.draft', 'etc/motd', 'etc/init.toml'].includes(name))
+  await writeEtc(guest, 'programs-v0.0.40', signal, true)
+  await writeEtc(guest, 'programs-v0.0.40', signal, false)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/.draft')).bytes)).toBe('unfinished notes')
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
@@ -99,17 +105,8 @@ test('writeEtc stages beside a directory that the user keeps at its draft path',
     await root.mkdir('etc/.draft', { mode: Mode.Executable, recursive: true })
     await write(root, notes, encode('mine'), Mode.Data, signal)
   })
-  const open: typeof fs.root = async (path, options) => {
-    const root = await fs.root(path, options)
-    const stat = root.stat.bind(root)
-    root.stat = async (name, opts) => {
-      const entry = await stat(name, opts)
-      return name === 'etc/.draft' ? { ...entry, uid: 1000, gid: 1000 } : entry
-    }
-    return root
-  }
-
-  await writeEtc({ root: open }, 'programs-v0.0.40', signal)
+  const guest = guestOwned(fs, (name) => name === 'etc/.draft')
+  await writeEtc(guest, 'programs-v0.0.40', signal)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile(notes)).bytes)).toBe('mine')
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
