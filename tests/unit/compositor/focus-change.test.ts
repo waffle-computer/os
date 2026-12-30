@@ -60,9 +60,9 @@ describe('keys that are held while the focus goes to another window', () => {
     expect(await clientGets(page(), release)).toEqual(['key 42 up', 'modifiers 0'])
   })
 
-  test('a letter does not go along', async () => {
-    await clientGets(page(), () => host().handleKeyDown(key('keydown', 'KeyA', false)))
-    await clientGets(page(), () => focus(second))
+  test('neither a letter nor a Shift from before the first press goes along', async () => {
+    await clientGets(page(), () => host().handleKeyDown(key('keydown', 'KeyA', true)))
+    expect((await clientGets(page(), () => focus(second))).at(-1)).toBe('modifiers 0')
     expect(enteredKeys()).toEqual([NO_KEYS])
   })
 
