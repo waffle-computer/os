@@ -362,6 +362,85 @@ fn held_work_done_callbacks_run_before_later_ones() {
 }
 
 #[test]
+fn work_done_callbacks_keep_their_order_when_a_callback_cancels_a_map() {
+    let rig = rig(60);
+    let events = Events::default();
+    let first = rig.buffer(TWO_PARTS_BYTES, wgpu::BufferUsages::MAP_READ);
+    let second = rig.buffer(48, wgpu::BufferUsages::MAP_READ);
+    let (canceled, done) = (second.clone(), events.clone());
+    first
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            result.unwrap();
+            done.lock().unwrap().push("first");
+            canceled.unmap();
+        });
+    rig.on_work_done(&events, "one");
+    let names = ["second", "no second"];
+    map(&second, wgpu::MapMode::Read, &events, names);
+    rig.on_work_done(&events, "two");
+    // Both work-done replies arrive while the first read waits for its second part.
+    rig.device.poll(wgpu::PollType::Poll).unwrap();
+    assert!(events.lock().unwrap().is_empty());
+    rig.wait();
+    let expected = ["first", "no second", "one", "two"];
+    assert_eq!(*events.lock().unwrap(), expected);
+}
+
+#[test]
+fn a_forced_wait_finishes_maps_after_a_failed_submission() {
+    let rig = rig(61);
+    let events = Events::default();
+    let failed = waffle_gpu_sys::enums::QUEUE_WORK_DONE_STATUS_ERROR;
+    rig.gpu.state.lock().unwrap().work_done_status = Some(failed);
+    rig.queue.submit([]);
+    let buffer = rig.buffer(TWO_PARTS_BYTES, wgpu::BufferUsages::MAP_READ);
+    for _ in 0..2 {
+        read(&buffer, &events);
+        assert!(rig.instance.poll_all(true));
+        assert_eq!(events.lock().unwrap().split_off(0), ["mapped"]);
+        buffer.unmap();
+    }
+    let status = rig.device.poll(wgpu::PollType::Poll).unwrap();
+    assert!(status.is_queue_empty());
+}
+
+#[test]
+fn a_queue_is_not_empty_while_the_callback_of_a_failed_call_waits() {
+    let rig = rig(62);
+    let events = Events::default();
+    let buffer = rig.buffer(48, wgpu::BufferUsages::MAP_READ);
+    let too_large = rig.buffer(MAX_WRITE_MAP_BYTES + 8, wgpu::BufferUsages::MAP_WRITE);
+    let start = || {
+        let (too_large, events) = (too_large.clone(), events.clone());
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                result.unwrap();
+                let names = ["mapped", "failed"];
+                map(&too_large, wgpu::MapMode::Write, &events, names);
+            });
+    };
+    let polls: [fn(&Rig) -> bool; 3] = [
+        |rig| rig.wait().is_queue_empty(),
+        |rig| {
+            let status = rig.device.poll(wgpu::PollType::Poll).unwrap();
+            status.is_queue_empty()
+        },
+        |rig| rig.instance.poll_all(true),
+    ];
+    for poll in polls {
+        start();
+        assert!(!poll(&rig));
+        assert!(events.lock().unwrap().is_empty());
+        assert!(poll(&rig));
+        assert_eq!(events.lock().unwrap().split_off(0), ["failed"]);
+        buffer.unmap();
+        too_large.unmap();
+    }
+}
+
+#[test]
 fn a_part_that_fails_ends_the_read_and_the_buffer_can_be_mapped_again() {
     let rig = rig(51);
     let events = Events::default();
@@ -576,7 +655,8 @@ fn a_lost_connection_ends_a_wait_although_every_callback_maps_again() {
     let rig = rig(57);
     let readback = Readback::start(&rig, true);
     rig.gpu.state.lock().unwrap().fail_completions = true;
-    assert!(rig.instance.poll_all(true));
+    // The callback of the map that failed inside the first callback runs at the next poll.
+    assert!(!rig.instance.poll_all(true));
     assert_eq!(readback.take_rounds(), 1);
     assert!(
         rig.device

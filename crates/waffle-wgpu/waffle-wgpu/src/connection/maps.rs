@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use waffle_gpu_sys::{WireHandle, op, payload_arena};
 
-use super::{DeferredCallback, GpuConnection, TokenCallback};
+use super::{GpuConnection, TokenCallback};
 use crate::map_request::MapRequest;
 
 /// Bytes of map replies that wait in the arena together, and the largest part of a read. The rest
@@ -126,12 +126,12 @@ impl GpuConnection {
         Some(token)
     }
 
-    /// Queues work-done callbacks whose maps have finished. They waited longer than everything
-    /// that is queued now, so they go first.
+    /// Queues work-done callbacks whose maps have finished, behind those released earlier.
     pub(crate) fn resume_work_done(&self, callbacks: Vec<TokenCallback>) {
-        let ready = &mut self.inner.lock().unwrap().ready_user_callbacks;
-        for callback in callbacks.into_iter().rev() {
-            ready.push_front(DeferredCallback::Settled(callback));
-        }
+        self.inner
+            .lock()
+            .unwrap()
+            .released_work_done
+            .extend(callbacks);
     }
 }

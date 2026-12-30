@@ -287,6 +287,10 @@ impl WaffleDevice {
             .map_err(|_| PollError::CantWait)
     }
 
+    fn is_idle(&self) -> bool {
+        self.queue.timeline.is_idle() && !self.inner.conn.has_ready_callbacks()
+    }
+
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
     }
@@ -1057,7 +1061,7 @@ impl DeviceInterface for WaffleDevice {
         } = poll_type
         else {
             self.pump(Duration::ZERO)?;
-            return Ok(if timeline.is_idle() {
+            return Ok(if self.is_idle() {
                 PollStatus::QueueEmpty
             } else {
                 PollStatus::Poll
@@ -1076,7 +1080,7 @@ impl DeviceInterface for WaffleDevice {
                 return Err(PollError::CantWait);
             }
             if timeline.is_done(target) {
-                return Ok(if timeline.is_idle() {
+                return Ok(if self.is_idle() {
                     PollStatus::QueueEmpty
                 } else {
                     PollStatus::WaitSucceeded

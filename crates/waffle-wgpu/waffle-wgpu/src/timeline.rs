@@ -24,7 +24,8 @@ impl LastUse {
 #[derive(Default)]
 struct State {
     submitted: u64,
-    completed: u64,
+    /// Newest submission that finished or failed. The runtime reports them in order.
+    ended: u64,
     failed_from: Option<u64>,
     /// Numbers maps and work-done callbacks in the order they were started.
     next_id: u64,
@@ -58,7 +59,7 @@ pub(crate) struct WaitTarget {
     next_id: u64,
 }
 
-/// A submission counts as done once the runtime finished it and the callbacks of its maps and its
+/// A submission counts as done once it finished or failed and the callbacks of its maps and its
 /// work-done callbacks have started. A large read takes several replies, so that can be long after
 /// the work.
 #[derive(Default)]
@@ -71,7 +72,7 @@ impl std::fmt::Debug for Timeline {
         let state = self.state.lock().unwrap();
         f.debug_struct("Timeline")
             .field("submitted", &state.submitted)
-            .field("completed", &state.completed)
+            .field("ended", &state.ended)
             .field("failed_from", &state.failed_from)
             .field("maps", &state.maps)
             .field("work_done", &state.work_done)
@@ -88,11 +89,12 @@ impl Timeline {
 
     pub(crate) fn complete_submission(&self, index: u64) {
         let mut state = self.state.lock().unwrap();
-        state.completed = state.completed.max(index);
+        state.ended = state.ended.max(index);
     }
 
     pub(crate) fn fail_submission(&self, index: u64) {
         let mut state = self.state.lock().unwrap();
+        state.ended = state.ended.max(index);
         state.failed_from = Some(state.failed_from.map_or(index, |first| first.min(index)));
     }
 
@@ -121,7 +123,7 @@ impl Timeline {
             .maps
             .range(..target.next_id)
             .chain(state.work_done.range(..target.next_id));
-        state.completed >= target.submission
+        state.ended >= target.submission
             && callbacks.all(|(_, submission)| *submission > target.submission)
     }
 
