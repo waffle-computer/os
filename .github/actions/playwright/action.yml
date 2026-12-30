@@ -7,6 +7,11 @@ inputs:
 runs:
   using: composite
   steps:
+    # WebKit's page process can crash while a page closes. The tests don't notice, but the runner writes
+    # gigabytes of its memory to the disk each time, until the disk is full.
+    - name: Turn off crash dumps
+      shell: bash
+      run: sudo sysctl -w kernel.core_pattern='|/bin/false'
     - name: Read Playwright version
       id: pw
       shell: bash
