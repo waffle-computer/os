@@ -765,8 +765,9 @@ export class HostKeyboard {
     }
     this.#callbacks.noteKeyForwarded()
     this.flushPendingPasteKey()
-    if (this.#tracker.layout.version !== this.#sentLayout) this.sendKeymap()
     const timeMs = Math.round(event.timeStamp)
+    this.#postKeyReleases(win, timeMs, result.ended)
+    if (this.#tracker.layout.version !== this.#sentLayout) this.sendKeymap()
     if (this.#isPaste(event)) {
       this.#pendingPasteKey = {
         toldDepressed,
@@ -789,21 +790,13 @@ export class HostKeyboard {
     const result = this.#tracker.onKeyUp(event)
     if (!result) return false
     this.flushPendingPasteKey()
-    const target = inputTarget(win)
-    const { evdev } = result
+    const { ended, evdev } = result
     const isOwned = evdev !== null
-    if (isOwned) {
-      this.#callbacks.userInput.post({
-        type: WorkerInType.KeyboardKey,
-        ...target,
-        timeMs: Math.round(event.timeStamp),
-        key: evdev,
-        state: WlKeyboardKeyState.Released,
-      })
-    }
+    const released = isOwned ? ended.concat(evdev) : ended
+    this.#postKeyReleases(win, Math.round(event.timeStamp), released)
     this.#callbacks.userInput.post({
       type: WorkerInType.KeyboardModifiers,
-      ...target,
+      ...inputTarget(win),
       depressed: result.masks.depressed,
       latched: result.masks.latched,
       locked: result.masks.locked,
@@ -890,27 +883,29 @@ export class HostKeyboard {
     })
   }
 
-  #releaseHeldKeysOn(win: MountedWindow, unsent: PendingPasteKey | null): void {
+  #postKeyReleases(win: MountedWindow, timeMs: number, keys: readonly number[]): void {
     const target = inputTarget(win)
-    // A press may have told of a modifier whose own key was down before.
-    const toldDepressed = unsent?.toldDepressed ?? this.#tracker.masks.depressed
-    let sent = toldDepressed !== 0
-    const { releasedKeycodes } = this.#tracker.releaseAll()
-    for (const key of releasedKeycodes) {
-      if (key === unsent?.evdev) continue
-      sent = true
+    for (const key of keys) {
       this.#callbacks.userInput.post({
         type: WorkerInType.KeyboardKey,
         ...target,
-        timeMs: Math.round(performance.now()),
+        timeMs,
         key,
         state: WlKeyboardKeyState.Released,
       })
     }
-    if (!sent) return
+  }
+
+  #releaseHeldKeysOn(win: MountedWindow, unsent: PendingPasteKey | null): void {
+    // A press may have told of a modifier whose own key was down before.
+    const toldDepressed = unsent?.toldDepressed ?? this.#tracker.masks.depressed
+    const { releasedKeycodes } = this.#tracker.releaseAll()
+    const told = releasedKeycodes.filter((key) => key !== unsent?.evdev)
+    this.#postKeyReleases(win, Math.round(performance.now()), told)
+    if (told.length === 0 && toldDepressed === 0) return
     this.#callbacks.userInput.post({
       type: WorkerInType.KeyboardModifiers,
-      ...target,
+      ...inputTarget(win),
       depressed: 0,
       latched: 0,
       locked: 0,
