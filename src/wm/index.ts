@@ -24,6 +24,7 @@ export {
   type HitTestResult,
   type KeyEventLike,
   type KeyForwardResultValue,
+  type KeyPress,
   type ModifierMasks,
   type TextInputCommit,
 } from './input'
