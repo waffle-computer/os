@@ -4,6 +4,7 @@ import {
   WaffleWebgpuSurfaceV1Request,
   WlBufferRequest,
   WlCompositorRequest,
+  WlDataDeviceManagerRequest,
   WlPointerRequest,
   WlRegionRequest,
   WlSeatRequest,
@@ -60,6 +61,9 @@ export const Id = {
   ParentSub: 32,
   Touch: 33,
   Keyboard: 34,
+  DataDeviceManager: 35,
+  DataDevice: 36,
+  LateDataDevice: 37,
 } as const
 
 /** Buffer widths, which tell the pixel reads and the frames on screen apart. */
@@ -321,6 +325,20 @@ export const getPointer = encodeWaylandReq(
 export const getTouch = encodeWaylandReq(Id.Seat, InterfaceName.WlSeat, WlSeatRequest.GetTouch, [
   Id.Touch,
 ])
+
+export const bindDataDevices = bindWaylandGlobal(
+  7,
+  InterfaceName.WlDataDeviceManager,
+  3,
+  Id.DataDeviceManager,
+)
+export const getDataDevice = (id: number) =>
+  encodeWaylandReq(
+    Id.DataDeviceManager,
+    InterfaceName.WlDataDeviceManager,
+    WlDataDeviceManagerRequest.GetDataDevice,
+    [id, Id.Seat],
+  )
 
 export const getKeyboard = encodeWaylandReq(
   Id.Seat,
