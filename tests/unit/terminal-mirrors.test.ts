@@ -157,7 +157,7 @@ test('revoke during replay fences delayed output and a same-ID regrant needs a n
   await rebound
   expect(session.console).not.toBe(first.console!)
   expect(session.console.readiness).toBe(ShellReadiness.Starting)
-  fresh.push(encode('\x1bc'))
+  fresh.push(new Uint8Array())
   extra.push()
   await Promise.all([session.console.ready, live.io.ready])
   await session.writeInput(interrupt)
@@ -178,6 +178,64 @@ async function oneExtra() {
   await opened
   return { session, presence, view, a }
 }
+
+test('typing waits for the last frame of the first answer, and later output is not reset', async () => {
+  const { session, a } = await oneExtra()
+  const shown: Uint8Array[] = []
+  const held = Promise.withResolvers<void>()
+  const first = Promise.withResolvers<void>()
+  const { io } = session.mirrors!.extras[0]!.open(geometry, async (bytes) => {
+    shown.push(bytes)
+    first.resolve()
+    if (shown.length === 2) await held.promise
+  })!
+  a.push(encode('one '), false)
+  await first.promise
+  await idle()
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  await io.send(interrupt)
+  a.push(encode('two '))
+  await idle()
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  held.resolve()
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  a.push(encode('three'))
+  await idle()
+  expect(shown).toEqual([encode('\x1bcone '), encode('two '), encode('three')])
+  expect(a.writes).toEqual([])
+  await session.close()
+})
+
+test('a view that fell behind starts its display over and keeps accepting input', async () => {
+  const { session, a } = await oneExtra()
+  const shown: Uint8Array[] = []
+  const { io } = session.mirrors!.extras[0]!.open(geometry, (bytes) => {
+    shown.push(bytes)
+  })!
+  a.push(encode('before'))
+  await io.ready
+  a.cut()
+  a.push(encode('after'), false)
+  await idle()
+  expect(io.readiness).toBe(ShellReadiness.Ready)
+  await io.send(interrupt)
+  expect(a.writes).toEqual([interrupt])
+  expect(shown).toEqual([encode('\x1bcbefore'), encode('\x1bcafter')])
+  await session.close()
+})
+
+test('an answer that ends without bytes still makes the copy ready', async () => {
+  const { session, a } = await oneExtra()
+  const shown: Uint8Array[] = []
+  const { io } = session.mirrors!.extras[0]!.open(geometry, (bytes) => {
+    shown.push(bytes)
+  })!
+  a.push(encode('prompt'), false)
+  a.push(new Uint8Array())
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  expect(shown).toEqual([encode('\x1bcprompt')])
+  await session.close()
+})
 
 test('a dismissed offer stays closed across regrant until its ID leaves the publication', async () => {
   const { session, view, a } = await oneExtra()
@@ -298,7 +356,7 @@ test('a headless consumer remount keeps open decoders, reconciles while detached
   })
   oldType!(interrupt)
   await idle()
-  expect(texts).toEqual(['€', 'second'])
+  expect(texts).toEqual(['\x1bc€', '\x1bcsecond'])
   expect(a.writes).toEqual([interrupt])
   expect(page.opens).toBe(2)
   page.mount()

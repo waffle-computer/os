@@ -1,4 +1,4 @@
-import type { RemoteTerminal, SharedTerminal } from '@waffle-os/runtime/workspaces'
+import type { RemoteTerminal, SharedTerminal, TerminalFrame } from '@waffle-os/runtime/workspaces'
 import {
   ShellReadiness,
   ShellStartup,
@@ -14,6 +14,8 @@ const MAX_DIMENSION = 0xffff
 const DEFAULT_COLS = 80
 const DEFAULT_ROWS = 24
 export const INPUT_CAPACITY = 1024 * 1024
+/** RIS, the full reset of a terminal's screen, history and modes. */
+const FULL_RESET = Uint8Array.of(0x1b, 0x63)
 /** Ctrl+C, the interrupt key. */
 export const INTERRUPT = 0x03
 export const INPUT_QUEUE_FULL = 'Input queue full. Paste a smaller block.'
@@ -31,7 +33,7 @@ const validDimension = (value: number) =>
 type Local = SharedTerminal['local']
 type Endpoint = Local | RemoteTerminal
 
-/** A running shell needs no prompt detection. Its reset and replay set the encoder modes. */
+/** A running shell needs no prompt detection. Its reset and recent output set the encoder modes. */
 class Replay implements ShellSignal {
   private readonly first = Promise.withResolvers<ShellReadiness>()
   readonly ready = this.first.promise
@@ -49,19 +51,25 @@ class Replay implements ShellSignal {
   }
 }
 
-async function readOutput(
-  tty: Endpoint,
-  getSink: () => OutputSink | undefined,
-  shown: (bytes: Uint8Array) => void,
+async function readOutput<Chunk>(
+  output: ReadableStream<Chunk>,
+  show: (chunk: Chunk) => Promise<void>,
 ) {
-  const reader = tty.output.getReader()
+  const reader = output.getReader()
   for (;;) {
     const chunk = await reader.read()
     if (chunk.done) return
-    const sink = getSink()
-    if (sink) await sink(chunk.value)
-    shown(chunk.value)
+    await show(chunk.value)
   }
+}
+
+/** What a display writes for a frame. Whatever it showed before a cut is no longer true. */
+function frameBytes({ isCut, bytes }: TerminalFrame): Uint8Array {
+  if (!isCut) return bytes
+  const fresh = new Uint8Array(FULL_RESET.length + bytes.length)
+  fresh.set(FULL_RESET)
+  fresh.set(bytes, FULL_RESET.length)
+  return fresh
 }
 
 interface HeldChunk {
@@ -265,34 +273,45 @@ export class TerminalIo implements ShellSignal {
   }
 
   attach(tty: Local): void {
-    this.connect(tty, (bytes) => tty.reply(bytes))
+    const answer: Local['reply'] = (bytes) => tty.reply(bytes)
+    const abort = new AbortController()
+    const input = new BoundedInput(tty, abort.signal, answer)
+    const startup = new ShellStartup(this.startupOptions, (end) => {
+      if (end === StartupEnd.Gone) void input.stop()
+      else input.release(end === StartupEnd.LineEditor)
+    })
+    this.connect({ tty, abort, input, startup }, () =>
+      readOutput(tty.output, async (bytes) => {
+        await this.output?.(bytes)
+        startup.observe(bytes)
+      }),
+    )
   }
 
   attachMirror(tty: RemoteTerminal): ShellSignal {
     if (!this.output) throw new Error('A mirror needs a live output sink.')
-    return this.connect(tty)
+    const abort = new AbortController()
+    const input = new BoundedInput(tty, abort.signal)
+    const startup = new Replay()
+    this.connect({ tty, abort, input, startup }, () =>
+      readOutput(tty.output, async (frame) => {
+        const bytes = frameBytes(frame)
+        if (bytes.length && !abort.signal.aborted) await this.output?.(bytes)
+        if (frame.isCurrent) startup.observe()
+      }),
+    )
+    return startup
   }
 
-  private connect(tty: Endpoint, answer?: Local['reply']): ShellSignal {
+  private connect(terminal: Omit<AttachedTerminal, 'reader'>, read: () => Promise<void>): void {
     if (this.active) throw new Error('TerminalIo is already attached.')
+    const { tty, abort } = terminal
     tty.resize(this.grid.cols, this.grid.rows)
-    const abort = new AbortController()
-    const input = new BoundedInput(tty, abort.signal, answer)
-    const settle = (end: StartupEnd) => {
-      if (end === StartupEnd.Gone) void input.stop()
-      else input.release(end === StartupEnd.LineEditor)
-    }
-    const startup = answer ? new ShellStartup(this.startupOptions, settle) : new Replay()
-    const reader = readOutput(
-      tty,
-      () => (answer || !abort.signal.aborted ? this.output : undefined),
-      (bytes) => startup.observe(bytes),
-    ).then(
+    const reader = read().then(
       () => this.readerEnded(abort),
       (error) => this.readerEnded(abort, { error }),
     )
-    this.active = { tty, abort, input, startup, reader }
-    return startup
+    this.active = { ...terminal, reader }
   }
 
   private readerEnded(abort: AbortController, failure?: { error: unknown }): void {

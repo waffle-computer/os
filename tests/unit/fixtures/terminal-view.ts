@@ -1,9 +1,17 @@
-import type { JsonValue, RemoteTerminal, RuntimeView } from '@waffle-os/runtime/workspaces'
+import type {
+  JsonValue,
+  RemoteTerminal,
+  RuntimeView,
+  TerminalFrame,
+} from '@waffle-os/runtime/workspaces'
 import { fixture, joining } from '../fixture'
 
 export const geometry = { cols: 91, rows: 31 }
 export const encode = (text: string) => new TextEncoder().encode(text)
-export const replay = encode('\x1bc\x1b[?2004h\x1b[?1h\x1b[6n')
+const RECENT = '\x1b[?2004h\x1b[?1h\x1b[6n'
+export const recent = encode(RECENT)
+/** What the display is given for recent output that starts with a cut. */
+export const replay = encode('\x1bc' + RECENT)
 export const reply = encode('\x1b[1;1R')
 
 /** Give the session grants and metadata in either order, including synchronous detach notices. */
@@ -42,8 +50,8 @@ const WINDOW_BYTES = 16 * 1024
 
 /** Detect duplicate closes, stalled writes, and attempts to read a grant twice. */
 export class Remote implements RemoteTerminal {
-  private controller!: ReadableStreamDefaultController<Uint8Array>
-  readonly output = new ReadableStream<Uint8Array>(
+  private controller!: ReadableStreamDefaultController<TerminalFrame>
+  readonly output = new ReadableStream<TerminalFrame>(
     {
       start: (controller) => {
         this.controller = controller
@@ -56,6 +64,8 @@ export class Remote implements RemoteTerminal {
   readonly blocked = Promise.withResolvers<void>()
   private waiting?: PromiseWithResolvers<void>
   private ended = false
+  private at = 0
+  private started = false
   credit = WINDOW_BYTES
   closes = 0
 
@@ -66,8 +76,23 @@ export class Remote implements RemoteTerminal {
     private readonly detach: () => void,
   ) {}
 
-  push(bytes: Uint8Array = replay): void {
-    this.controller.enqueue(bytes)
+  /** Output as the kernel sends it: the first frame of a view without a state is a cut. */
+  push(bytes: Uint8Array = recent, isCurrent = true): void {
+    this.controller.enqueue({
+      ...geometry,
+      at: this.at,
+      generation: 0,
+      bytes,
+      isCurrent,
+      isCut: !this.started,
+    })
+    this.started = true
+    this.at += bytes.length
+  }
+
+  /** The view fell too far behind: what comes next starts afresh. */
+  cut(): void {
+    this.started = false
   }
 
   write(bytes: Uint8Array): number {
