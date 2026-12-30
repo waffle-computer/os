@@ -46,7 +46,7 @@ const prompt = `${LINE_EDITOR_READS}${PROMPT}`
 /** Everything queued before this call has run. */
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-test('input sent before the prompt reaches the shell once, in order, after it', async () => {
+test('input sent before the prompt reaches the shell once, in one piece, after it', async () => {
   const { io, events, show } = attached()
   const early = ['pwd', '\r', 'ls\r'].map((text) => io.send(encode(text)))
   show('Waffle OS\r\n')
@@ -62,9 +62,7 @@ test('input sent before the prompt reaches the shell once, in order, after it', 
   expect(events).toEqual([
     'out:Waffle OS\r\n',
     `out:${prompt}`,
-    'in:pwd',
-    'in:\r',
-    'in:ls\r',
+    'in:pwd\rls\r',
     'in:date\r',
   ])
 })
@@ -109,7 +107,7 @@ test('Ctrl+C discards the input held before it, and is spent once the shell prom
 
   show(prompt)
   await Promise.all(taken.concat(next))
-  expect(events).toEqual([`out:${prompt}`, 'in:echo', 'in: kept\r'])
+  expect(events).toEqual([`out:${prompt}`, 'in:echo kept\r'])
 })
 
 test('Ctrl+C frees the capacity of the input it discards', async () => {

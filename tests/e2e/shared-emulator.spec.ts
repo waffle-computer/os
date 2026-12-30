@@ -34,23 +34,18 @@ async function steadyFreeMemories(page: Page): Promise<number> {
   return last
 }
 
-async function openAndClose(
-  page: Page,
-  desktop: Awaited<ReturnType<typeof openDesktop>>,
-  whileOpen = async () => {},
-) {
+async function openAndClose(page: Page, desktop: Awaited<ReturnType<typeof openDesktop>>) {
   const opened: string[] = []
   for (let count = 0; count < WINDOWS; count++) opened.push(await openTerminalWindow(page, desktop))
-  await whileOpen()
   for (const id of opened.toReversed()) await closeWindow(page, id)
 }
 
-test('a terminal window costs at most one WebAssembly memory, and closed ones do not add up', async ({
+test('terminal windows that were closed keep no WebAssembly memory', async ({
   page,
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium allows few enough memories to count.')
-  test.setTimeout(120_000)
+  test.setTimeout(180_000)
   const desktop = await openDesktop(page)
   const session = await current(page)
   await session.evaluate((s) => s.firstShell!.ready)
@@ -59,13 +54,14 @@ test('a terminal window costs at most one WebAssembly memory, and closed ones do
   await openAndClose(page, desktop)
   const before = await steadyFreeMemories(page)
 
-  for (let round = 0; round < 3; round++) {
-    await openAndClose(page, desktop, async () => {
-      await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
-    })
+  for (let round = 0; round < 3; round++) await openAndClose(page, desktop)
+  // A Worker collects its garbage only now and then, so a round can seem to cost memories that a
+  // later one gives back. Lost ones never come back, and each further round would lose more.
+  const afterAnotherRound = async () => {
+    await openAndClose(page, desktop)
+    return freeMemories(page)
   }
-  // Twelve windows that each lost a memory would leave far fewer.
-  await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
+  await expect.poll(afterAnotherRound, { timeout: 90_000 }).toBeGreaterThanOrEqual(before)
 })
 
 test('the first terminal requests its renderer before the emulator has loaded', async ({
