@@ -13,7 +13,12 @@ export default defineConfig({
   timeout: 60000,
   expect: { timeout: 15000 },
   workers: 1,
-  use: { baseURL, reducedMotion: 'reduce' },
+  use: {
+    baseURL,
+    reducedMotion: 'reduce',
+    // With a screen recording the WebKit tests took about 15 percent longer, without it about 3.
+    trace: { mode: 'retain-on-failure', screenshots: false },
+  },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
     { name: 'webkit', use: { browserName: 'webkit' } },
@@ -24,7 +29,8 @@ export default defineConfig({
         command: development
           ? `bun run desktop:dev --host ${host} --port ${port} --strictPort`
           : 'bun run desktop:serve',
-        env: { PORT: port, HOST: host },
+        // The port keeps the logs of runs side by side apart. Vite's server writes none.
+        env: { PORT: port, HOST: host, REQUEST_LOG: `test-results/desktop-server-${port}.log` },
         url: baseURL,
         reuseExistingServer: false,
       },
