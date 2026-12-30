@@ -786,13 +786,17 @@ export class HostKeyboard {
     if (!result) return false
     this.flushPendingPasteKey()
     const target = inputTarget(win)
-    this.#callbacks.userInput.post({
-      type: WorkerInType.KeyboardKey,
-      ...target,
-      timeMs: Math.round(event.timeStamp),
-      key: result.evdev,
-      state: WlKeyboardKeyState.Released,
-    })
+    const { evdev } = result
+    const isOwned = evdev !== null
+    if (isOwned) {
+      this.#callbacks.userInput.post({
+        type: WorkerInType.KeyboardKey,
+        ...target,
+        timeMs: Math.round(event.timeStamp),
+        key: evdev,
+        state: WlKeyboardKeyState.Released,
+      })
+    }
     this.#callbacks.userInput.post({
       type: WorkerInType.KeyboardModifiers,
       ...target,
@@ -801,7 +805,7 @@ export class HostKeyboard {
       locked: result.masks.locked,
       group: result.masks.group,
     })
-    return true
+    return isOwned
   }
 
   /** Tells apps what the keyboard types, ahead of everything that is posted after this. */
@@ -884,8 +888,9 @@ export class HostKeyboard {
 
   #releaseHeldKeysOn(win: MountedWindow, unsent?: number): void {
     const target = inputTarget(win)
+    // A press may have told of a modifier whose own key was down before.
+    let sent = this.#tracker.masks.depressed !== 0
     const { releasedKeycodes } = this.#tracker.releaseAll()
-    let sent = false
     for (const key of releasedKeycodes) {
       if (key === unsent) continue
       sent = true

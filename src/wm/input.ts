@@ -321,6 +321,9 @@ const MODIFIER_KEYS: readonly (readonly [bit: number, codes: readonly string[]])
   [XkbModBit.Mod4, ['MetaLeft', 'MetaRight']],
 ]
 
+const bitsOf = (modifiers: typeof MODIFIER_KEYS): number =>
+  modifiers.reduce((bits, [bit]) => bits | bit, 0)
+
 const withoutModifiers = (group: LayoutGroupValue): ModifierMasks => ({
   depressed: 0,
   latched: 0,
@@ -363,14 +366,16 @@ export class KeyboardStateTracker {
    * release while Command is down, so one could stay held for good.
    */
   get heldModifiers(): HeldModifiers {
-    const held = MODIFIER_KEYS.filter(([, codes]) =>
-      codes.some((code) => this.#heldCodes.has(code)),
-    )
+    const held = this.#modifiersWithKeys()
     const heldCodes = new Set(held.flatMap(([, codes]) => codes))
     const codes = Array.from(this.#heldCodes).filter(([code]) => heldCodes.has(code))
     // A modifier from before the first press here has no key to let go of.
-    const bits = held.reduce((all, [bit]) => all | bit, 0)
-    return { codes, masks: { ...this.#masks, depressed: this.#masks.depressed & bits } }
+    const depressed = this.#masks.depressed & bitsOf(held)
+    return { codes, masks: { ...this.#masks, depressed } }
+  }
+
+  #modifiersWithKeys(): typeof MODIFIER_KEYS {
+    return MODIFIER_KEYS.filter(([, codes]) => codes.some((code) => this.#heldCodes.has(code)))
   }
 
   /** Goes on with modifiers from before `releaseAll`. */
@@ -436,12 +441,26 @@ export class KeyboardStateTracker {
     return this.layout.shortcutCharacter(this.#typedKey(event, this.deriveModifiers(event)))
   }
 
-  onKeyUp(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
-    const evdev = this.#heldCodes.get(event.code)
-    if (evdev === undefined) return null
+  /**
+   * `evdev` is `null` for a key whose press was not told of here. It may still end a modifier that
+   * the press of another key told of.
+   */
+  onKeyUp(event: KeyEventLike): { evdev: number | null; masks: ModifierMasks } | null {
+    const evdev = this.#heldCodes.get(event.code) ?? null
     this.#heldCodes.delete(event.code)
-    this.#masks = this.deriveModifiers(event)
+    const before = this.#masks
+    this.#masks = this.#releaseModifiers(event)
+    const { depressed, locked } = this.#masks
+    if (evdev === null && depressed === before.depressed && locked === before.locked) return null
     return { evdev, masks: this.#masks }
+  }
+
+  /** A release brings in no modifier. The event also has those that were left behind on entry. */
+  #releaseModifiers(event: KeyEventLike): ModifierMasks {
+    const known = MODIFIER_KEYS.filter(([bit]) => this.#masks.depressed & bit)
+    const allowed = bitsOf(known) | bitsOf(this.#modifiersWithKeys())
+    const masks = this.deriveModifiers(event)
+    return { ...masks, depressed: masks.depressed & allowed }
   }
 
   releaseAll(): { releasedKeycodes: number[]; masks: ModifierMasks } {
