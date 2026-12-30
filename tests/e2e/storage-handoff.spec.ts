@@ -149,26 +149,29 @@ async function spoilRoots(page: Page, state: RootState) {
   const session = await current(page)
   await session.evaluate((s) => s.close())
   await navigate(page, MISSING)
-  await page.evaluate(async ({ name, isForeign }) => {
-    const blockBytes = 4096
-    const markerBytes = 8
-    const directory = await navigator.storage.getDirectory()
-    const handle = await directory.getFileHandle(name)
-    const before = await handle.getFile()
-    const roots = new Uint8Array(await before.slice(0, 2 * blockBytes).arrayBuffer())
-    const writer = await handle.createWritable({ keepExistingData: true })
-    try {
-      for (const offset of [0, blockBytes]) {
-        const at = isForeign ? offset : offset + markerBytes
-        await writer.seek(at)
-        await writer.write(isForeign ? 'foreign!' : Uint8Array.of(roots[at]! + 1))
+  await page.evaluate(
+    async ({ name, isForeign }) => {
+      const blockBytes = 4096
+      const markerBytes = 8
+      const directory = await navigator.storage.getDirectory()
+      const handle = await directory.getFileHandle(name)
+      const before = await handle.getFile()
+      const roots = new Uint8Array(await before.slice(0, 2 * blockBytes).arrayBuffer())
+      const writer = await handle.createWritable({ keepExistingData: true })
+      try {
+        for (const offset of [0, blockBytes]) {
+          const at = isForeign ? offset : offset + markerBytes
+          await writer.seek(at)
+          await writer.write(isForeign ? 'foreign!' : Uint8Array.of(roots[at]! + 1))
+        }
+        await writer.close()
+      } catch (error) {
+        await writer.abort().catch(() => {})
+        throw error
       }
-      await writer.close()
-    } catch (error) {
-      await writer.abort().catch(() => {})
-      throw error
-    }
-  }, { name: file, isForeign: state === RootState.Foreign })
+    },
+    { name: file, isForeign: state === RootState.Foreign },
+  )
   return file
 }
 
