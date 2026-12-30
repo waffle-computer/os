@@ -24,6 +24,7 @@ use crate::resources::{
     WaffleBindGroup, WaffleBuffer, WaffleCommandBuffer, WaffleComputePipeline, WaffleQuerySet,
     WaffleRenderBundle, WaffleRenderPipeline, WaffleTexture, WaffleTextureView,
 };
+use crate::timeline::LastUse;
 
 fn api_buffer_handle(buf: &wgpu::Buffer) -> WireHandle {
     buf.as_custom::<WaffleBuffer>()
@@ -86,6 +87,8 @@ impl<T: std::any::Any> Kept for T {}
 pub(crate) struct Recording {
     writer: WireWriter,
     kept: Vec<Box<dyn Kept>>,
+    /// The mappable buffers the commands use. Only copies and clears can use one.
+    mappable: Vec<LastUse>,
 }
 
 impl std::fmt::Debug for Recording {
@@ -135,6 +138,12 @@ where
 
 fn keep(nested: &Mutex<Recording>, resource: impl Kept) {
     nested.lock().unwrap().keep(resource);
+}
+
+fn track_mappable(nested: &Mutex<Recording>, buffer: Option<&WaffleBuffer>) {
+    if let Some(last_use) = buffer.and_then(WaffleBuffer::mappable) {
+        nested.lock().unwrap().mappable.push(last_use.clone());
+    }
 }
 
 fn write_timestamps_parts(
@@ -367,6 +376,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         let dst = handle_of_buffer(destination);
         keep(&self.nested, source.clone());
         keep(&self.nested, destination.clone());
+        track_mappable(&self.nested, source.as_custom());
+        track_mappable(&self.nested, destination.as_custom());
         let size = copy_size.unwrap_or_else(|| src.size().saturating_sub(source_offset));
         write_nested_record(
             &self.nested,
@@ -390,6 +401,7 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         let src_buf = api_buffer_handle(source.buffer);
         let dst_tex = api_texture_handle(destination.texture);
         keep(&self.nested, source.buffer.clone());
+        track_mappable(&self.nested, source.buffer.as_custom());
         keep(&self.nested, destination.texture.clone());
         write_nested_record(
             &self.nested,
@@ -424,6 +436,7 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         let dst_buf = api_buffer_handle(destination.buffer);
         keep(&self.nested, source.texture.clone());
         keep(&self.nested, destination.buffer.clone());
+        track_mappable(&self.nested, destination.buffer.as_custom());
         write_nested_record(
             &self.nested,
             op::COMMAND_ENCODER_COPY_TEXTURE_TO_BUFFER,
@@ -607,11 +620,10 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             w.write_handle(cmd_buf_handle);
             w.write_u32(0);
         });
-        let (written, kept) =
-            self.nested
-                .lock()
-                .unwrap()
-                .emit(&self.inner.conn, op::ENCODE, self.inner.handle);
+        let mut nested = self.nested.lock().unwrap();
+        let (written, kept) = nested.emit(&self.inner.conn, op::ENCODE, self.inner.handle);
+        let mappable = core::mem::take(&mut nested.mappable);
+        drop(nested);
         drop(kept);
         let pass_handles = core::mem::take(&mut *self.pass_handles.lock().unwrap());
         for (kind, handle) in pass_handles {
@@ -623,8 +635,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         }
         DispatchCommandBuffer::custom(WaffleCommandBuffer::new(
             self.inner.conn.clone(),
-            object_kind::COMMAND_BUFFER,
             cmd_buf_handle,
+            mappable,
         ))
     }
 
@@ -643,6 +655,7 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let buf = handle_of_buffer(buffer);
         keep(&self.nested, buffer.clone());
+        track_mappable(&self.nested, buffer.as_custom());
         write_nested_record(&self.nested, op::COMMAND_ENCODER_CLEAR_BUFFER, |w| {
             w.write_handle(buf);
             w.write_u64(offset);
