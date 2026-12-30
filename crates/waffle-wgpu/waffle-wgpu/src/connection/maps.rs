@@ -83,10 +83,13 @@ impl GpuConnection {
             let Err(unsent) = request.send(self) else {
                 continue;
             };
-            // This can run in the middle of a batch, so it leaves the callback to the next drain.
+            let canceled = unsent.is_canceled();
             let mut inner = self.inner.lock().unwrap();
             inner.maps.reply_done();
-            inner.push_failed_call(unsent.into_failure());
+            // This can run in the middle of a batch, so it leaves the callback to the next drain.
+            if !canceled {
+                inner.push_failed_call(unsent.into_failure());
+            }
         }
     }
 

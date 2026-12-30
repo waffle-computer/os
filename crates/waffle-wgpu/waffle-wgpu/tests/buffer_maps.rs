@@ -106,6 +106,12 @@ impl Rig {
             .collect()
     }
 
+    /// A forced wait leaves the instance idle, and `expected` has run by then.
+    fn assert_all_work_ends(&self, events: &Events, expected: &[&str]) {
+        assert!(self.instance.poll_all(true));
+        assert_eq!(*events.lock().unwrap(), expected);
+    }
+
     fn assert_arena_empty(&self) {
         assert!(self.gpu.state.lock().unwrap().payloads.is_empty());
     }
@@ -122,6 +128,15 @@ fn map(buffer: &wgpu::Buffer, mode: wgpu::MapMode, events: &Events, names: [&'st
 
 fn read(buffer: &wgpu::Buffer, events: &Events) {
     map(buffer, wgpu::MapMode::Read, events, ["mapped", "failed"]);
+}
+
+/// The second read doesn't fit in the arena beside the first. The reply to the first makes room.
+fn two_reads_in_turn(rig: &Rig, events: &Events) -> [wgpu::Buffer; 2] {
+    let buffers = [(); 2].map(|()| rig.buffer(400 * 1024, wgpu::BufferUsages::MAP_READ));
+    for buffer in &buffers {
+        read(buffer, events);
+    }
+    buffers
 }
 
 fn numbered_words(bytes: u64) -> Vec<u8> {
@@ -277,8 +292,7 @@ fn a_forced_instance_poll_finishes_a_read_in_parts() {
     let events = Events::default();
     let buffer = rig.buffer(TWO_PARTS_BYTES, wgpu::BufferUsages::MAP_READ);
     read(&buffer, &events);
-    assert!(rig.instance.poll_all(true));
-    assert_eq!(*events.lock().unwrap(), ["mapped"]);
+    rig.assert_all_work_ends(&events, &["mapped"]);
 }
 
 /// Two buffers to read, `first` in two parts and `second` in many. `earlier` writes to `first`.
@@ -508,6 +522,36 @@ fn a_work_done_callback_behind_a_map_that_never_reports_is_dropped_with_the_conn
     assert!(kept.upgrade().is_none());
 }
 
+/// Programs for Waffle end at a panic. Here the caller goes on after it.
+#[test]
+fn a_work_done_callback_is_kept_when_an_earlier_callback_panics_during_its_registration() {
+    let rig = rig(66);
+    let events = Events::default();
+    let [first, second] = [(); 2].map(|()| rig.buffer(48, wgpu::BufferUsages::MAP_READ));
+    first.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+        // The connection is lost, so this fails at the next drain.
+        let second = second.slice(..);
+        second.map_async(wgpu::MapMode::Read, |_| panic!("the second map failed"));
+    });
+    rig.gpu.state.lock().unwrap().fail_completions = true;
+    rig.instance.poll_all(false);
+    let register = || rig.on_work_done(&events, "first");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(register));
+    assert!(caught.is_err());
+    rig.on_work_done(&events, "second");
+    rig.assert_all_work_ends(&events, &["first", "second"]);
+}
+
+#[test]
+fn a_map_canceled_while_it_waits_for_room_leaves_nothing_behind() {
+    let rig = rig(67);
+    let events = Events::default();
+    let [_first, second] = two_reads_in_turn(&rig, &events);
+    second.unmap();
+    assert_eq!(*events.lock().unwrap(), ["failed"]);
+    rig.assert_all_work_ends(&events, &["failed", "mapped"]);
+}
+
 #[test]
 fn a_part_that_fails_ends_the_read_and_the_buffer_can_be_mapped_again() {
     let rig = rig(51);
@@ -622,11 +666,7 @@ fn empty_maps_with_a_payload_give_their_slot_back() {
 fn a_waiting_thread_lets_another_one_ask_for_the_next_map() {
     let rig = rig(55);
     let events = Events::default();
-    // The second read doesn't fit in the arena beside the first.
-    let buffers = [(); 2].map(|()| rig.buffer(400 * 1024, wgpu::BufferUsages::MAP_READ));
-    for buffer in &buffers {
-        read(buffer, &events);
-    }
+    let _buffers = two_reads_in_turn(&rig, &events);
     let (pause, entered, release) = payload_pause_pair();
     *rig.gpu.payload_pause.lock().unwrap() = Some(pause);
     let device = rig.device.clone();
@@ -741,20 +781,14 @@ fn a_forced_wait_runs_the_work_done_callbacks_that_exist() {
     rig.queue.submit([]);
     rig.on_work_done(&events, "first");
     rig.on_work_done(&events, "second");
-    assert!(rig.instance.poll_all(true));
-    assert_eq!(*events.lock().unwrap(), ["first", "second"]);
+    rig.assert_all_work_ends(&events, &["first", "second"]);
 }
 
 #[test]
 fn a_work_done_callback_can_wait_for_its_own_submission() {
     let rig = rig(59);
     let events = Events::default();
-    // The second read doesn't fit beside the first. The reply to the first makes room for it.
-    let reads = [(); 2].map(|()| rig.buffer(400 * 1024, wgpu::BufferUsages::MAP_READ));
-    for buffer in &reads {
-        read(buffer, &events);
-    }
-    drop(reads);
+    drop(two_reads_in_turn(&rig, &events));
     assert_eq!(*events.lock().unwrap(), ["failed"; 2]);
     let submission = rig.queue.submit([]).unwrap();
     let (device, done) = (rig.device.clone(), events.clone());

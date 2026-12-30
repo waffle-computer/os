@@ -174,6 +174,11 @@ impl MapRequest {
         Some(pending.next_part_bytes())
     }
 
+    /// Whether the map's callback has already run because it was canceled.
+    pub(crate) fn is_canceled(&self) -> bool {
+        self.mapping.lock().unwrap().pending_map(self.id).is_none()
+    }
+
     /// The callback for a map whose next part was never asked for. It does nothing if the map was
     /// canceled.
     pub(crate) fn into_failure(self) -> TokenCallback {

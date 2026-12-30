@@ -1312,19 +1312,19 @@ impl QueueInterface for WaffleQueueRef {
         let timeline = self.queue.timeline.clone();
         let id = timeline.start_work_done();
         let arrived = Box::new(move |_| timeline.work_done_arrived(id, callback));
-        let token = conn.alloc_token().and_then(|token| {
-            conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
-                w.write_token(token);
-                w.write_handle(self.queue.inner.handle);
-            })?;
-            Ok(token)
-        });
-        let Ok(token) = token else {
+        let Ok(token) = conn.alloc_token() else {
             conn.enqueue_user_callback(arrived);
             return;
         };
+        // First, because a command that fails settles all registered callbacks and runs them.
         conn.register_token_callback(token, arrived);
-        let _ = conn.flush();
+        let written = conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+            w.write_token(token);
+            w.write_handle(self.queue.inner.handle);
+        });
+        if written.is_ok() {
+            let _ = conn.flush();
+        }
     }
 
     fn compact_blas(&self, _blas: &DispatchBlas) -> (Option<u64>, DispatchBlas) {
