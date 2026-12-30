@@ -13,6 +13,7 @@ import {
   type RuntimeSupport,
   type RootedFilesystem,
   RuntimeStartupStage,
+  UnsupportedFormatError,
   VfsErrorCode,
 } from '@waffle-os/runtime'
 import { checkContext, describe, Remedy, sentences, Wait, type State } from './state'
@@ -45,9 +46,9 @@ interface Advice {
 }
 
 const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
+  // An older or a newer version may have written it. The runtime's own text says what helps.
   [VfsErrorCode.UnsupportedFormat]: {
     lead: 'This version of Waffle OS cannot open the workspace.',
-    hint: 'Open it with the latest version of Waffle OS.',
   },
   [VfsErrorCode.CorruptDisk]: {
     lead: 'The Waffle OS workspace is damaged.',
@@ -76,6 +77,8 @@ function classify(error: unknown): StorageVerdict | undefined {
       ? { code: VfsErrorCode.IoError, detail: error.message }
       : undefined
   }
+  // It has a code like a `VfsError`, but is none.
+  if (error instanceof UnsupportedFormatError) return { code: error.code }
   if (!(error instanceof VfsError)) return undefined
   if (!error.detail) return { code: error.code }
   return { code: error.code, detail: `${error.detail.name}: ${error.detail.message}` }
