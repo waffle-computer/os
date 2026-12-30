@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test'
 import { WlDataDeviceEvent, WlKeyboardEvent, WorkerInType } from '../../../src/compositor'
 import { WmCommandKind } from '../../../src/wm'
 import { FakeDocument, FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
+import { System } from '../wm/keyboards'
 import { SECOND_OUTPUT } from './desktop'
 import { clientGets } from './input-events'
 import { installDrawnPage, installPage, layer, type Page } from './page-harness'
@@ -25,9 +26,11 @@ import {
 const CONTROL_LEFT = 29
 const SHIFT_LEFT = 42
 const ALT_LEFT = 56
+const META_LEFT = 125
 const SHIFT_MASK = 1
 const CONTROL_MASK = 4
 const ALT_MASK = 8
+const COMMAND_MASK = 64
 const NO_OFFER = 0
 const NO_KEYS = 0
 
@@ -142,6 +145,33 @@ describe('keys that are held while the focus goes to another window', () => {
       expect(enteredKeys(page())).toEqual([NO_KEYS])
       await clientGets(page(), () => focus(first))
     }
+  })
+})
+
+describe('a key that repeats with Command on a Mac while the focus moves', () => {
+  const page = installPage({ platform: System.Mac })
+  const host = () => page().host.host
+  const press = (code: string, repeat = false) => {
+    const event = new FakeEvent('keydown', { key: code, code, metaKey: true, repeat })
+    return clientGets(page(), () => host().handleKeyDown(event as unknown as KeyboardEvent))
+  }
+
+  test('does not reach the next window until it is pressed there', async () => {
+    await page().send([getKeyboard], draw(Id.Parent, Id.WideBuffer))
+    await openSecondWindow(page())
+    const [first, second] = Array.from(page().host.mounts.keys()) as [string, string]
+    const focus = (id: string) => clientGets(page(), () => host().handleWindowFocusChanged(id))
+    const once = [`modifiers ${COMMAND_MASK}`, 'key 17 down', 'key 17 up']
+    await focus(first)
+    await press('MetaLeft')
+    expect(await press('KeyW')).toEqual(once)
+    expect(await press('KeyW', true)).toEqual(once)
+
+    expect((await focus(second)).slice(-2)).toEqual(['keys enter 28', `modifiers ${COMMAND_MASK}`])
+    expect(enteredKeys(page())).toEqual([4, META_LEFT])
+    expect(await press('KeyW', true)).toEqual([])
+    expect(await press('KeyW')).toEqual(once)
+    expect(await press('KeyW', true)).toEqual(once)
   })
 })
 
