@@ -11,7 +11,7 @@ import {
   STAMP,
   type Image,
 } from '../../src/session/catalog'
-import { decode, digest, encode, rooted, stat, write } from '../../src/session/disk'
+import { decode, digest, encode, names, rooted, stat, write } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
@@ -228,6 +228,34 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+  })
+})
+
+test('writeEtc keeps a .draft of the user while it adds a missing default file', async () => {
+  const app = fixture()
+  const fs = await app.disk
+  const { signal } = new AbortController()
+  await writeEtc(fs, 'programs-v0.0.40', signal)
+  await rooted(fs, async (root) => {
+    await root.unlink('etc/hostname')
+    await write(root, 'etc/.draft', encode('unfinished notes'), Mode.Data, signal)
+  })
+  // The disk fixture writes as root. Here the user has an /etc of their own.
+  const open: typeof fs.root = async (path, options) => {
+    const root = await fs.root(path, options)
+    const stat = root.stat.bind(root)
+    root.stat = async (name, opts) => {
+      const entry = await stat(name, opts)
+      return String(name).startsWith('etc') ? { ...entry, uid: 1000, gid: 1000 } : entry
+    }
+    return root
+  }
+
+  await writeEtc({ root: open }, 'programs-v0.0.40', signal)
+  await rooted(fs, async (root) => {
+    expect(decode((await root.readFile('etc/.draft')).bytes)).toBe('unfinished notes')
+    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+    expect((await names(root, 'etc')).filter((name) => name.startsWith('.draft-'))).toEqual([])
   })
 })
 
