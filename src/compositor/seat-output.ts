@@ -1,4 +1,4 @@
-import type { ModifierMasks } from '../wm/input'
+import type { ModifierMasks } from '../wm'
 import type { OutputConfig } from './ports'
 import {
   WlDataDeviceManagerDndAction,
