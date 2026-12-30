@@ -14,6 +14,7 @@ import {
   type ConfigureSerial,
   type HeldModifiers,
   type KeyForwardResultValue,
+  type KeyPress,
   type ModifierMasks,
   type ResizeEdgeValue,
   type Size,
@@ -688,11 +689,7 @@ interface PendingPasteKey {
   readonly toldDepressed: number
   readonly window: MountedWindow
   readonly timeMs: number
-  readonly evdev: number
-  readonly depressed: number
-  readonly latched: number
-  readonly locked: number
-  readonly group: number
+  readonly press: KeyPress
   readonly timer: ReturnType<typeof setTimeout>
 }
 
@@ -755,8 +752,8 @@ export class HostKeyboard {
     }
     if (event.key === ESCAPE_KEY) this.#callbacks.onEscape(win.connectionGen)
     const { depressed: toldDepressed } = this.#tracker.masks
-    const result = this.#tracker.onKeyDown(event)
-    if (!result) {
+    const press = this.#tracker.onKeyDown(event)
+    if (!press) {
       if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
       this.#callbacks.noteKeyForwarded()
       return this.#isBrowserShortcut(event)
@@ -766,23 +763,19 @@ export class HostKeyboard {
     this.#callbacks.noteKeyForwarded()
     this.flushPendingPasteKey()
     const timeMs = Math.round(event.timeStamp)
-    this.#postKeyReleases(win, timeMs, result.ended)
+    this.#postKeyReleases(win, timeMs, press.ended)
     if (this.#tracker.layout.version !== this.#sentLayout) this.sendKeymap()
     if (this.#isPaste(event)) {
       this.#pendingPasteKey = {
         toldDepressed,
         window: win,
         timeMs,
-        evdev: result.evdev,
-        depressed: result.masks.depressed,
-        latched: result.masks.latched,
-        locked: result.masks.locked,
-        group: result.masks.group,
+        press,
         timer: setTimeout(() => this.flushPendingPasteKey(), 0),
       }
       return KeyForwardResult.KeepDefault
     }
-    this.#postKeyPress(win, timeMs, result.evdev, result.masks)
+    this.#postKeyPress(win, timeMs, press)
     return this.#isBrowserShortcut(event) ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
   }
 
@@ -832,7 +825,7 @@ export class HostKeyboard {
     clearTimeout(pending.timer)
     this.#pendingPasteKey = null
     if (this.#callbacks.liveFocusedWindow() !== pending.window) return
-    this.#postKeyPress(pending.window, pending.timeMs, pending.evdev, pending)
+    this.#postKeyPress(pending.window, pending.timeMs, pending.press)
   }
 
   releaseAll(win: MountedWindow | null): void {
@@ -859,12 +852,8 @@ export class HostKeyboard {
     return this.#tracker.shortcutCharacter(event) === PASTE_LETTER
   }
 
-  #postKeyPress(
-    win: MountedWindow,
-    timeMs: number,
-    evdev: number,
-    masks: { depressed: number; latched: number; locked: number; group: number },
-  ): void {
+  #postKeyPress(win: MountedWindow, timeMs: number, press: KeyPress): void {
+    const { evdev, masks, isOver } = press
     const target = inputTarget(win)
     this.#callbacks.userInput.post({
       type: WorkerInType.KeyboardModifiers,
@@ -881,6 +870,7 @@ export class HostKeyboard {
       key: evdev,
       state: WlKeyboardKeyState.Pressed,
     })
+    if (isOver) this.#postKeyReleases(win, timeMs, [evdev])
   }
 
   #postKeyReleases(win: MountedWindow, timeMs: number, keys: readonly number[]): void {
@@ -900,7 +890,7 @@ export class HostKeyboard {
     // A press may have told of a modifier whose own key was down before.
     const toldDepressed = unsent?.toldDepressed ?? this.#tracker.masks.depressed
     const { releasedKeycodes } = this.#tracker.releaseAll()
-    const told = releasedKeycodes.filter((key) => key !== unsent?.evdev)
+    const told = releasedKeycodes.filter((key) => key !== unsent?.press.evdev)
     this.#postKeyReleases(win, Math.round(performance.now()), told)
     if (told.length === 0 && toldDepressed === 0) return
     this.#callbacks.userInput.post({
