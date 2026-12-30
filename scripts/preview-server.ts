@@ -303,7 +303,11 @@ async function serveFile(site: Site, request: Request): Promise<Response> {
   return new Response(Bun.file(rep.path), { status: Status.Ok, headers })
 }
 
-export function preview(directory: string, port = Number(process.env.PORT ?? DEFAULT_PORT)) {
+export function preview(
+  directory: string,
+  port = Number(process.env.PORT ?? DEFAULT_PORT),
+  onRequest?: (request: Request, response: Promise<Response>) => void,
+) {
   const root = realpathSync(directory)
   const index = join(root, INDEX)
   const id = lstatSync(index, { throwIfNoEntry: false }) && buildId(readMetadata(index))
@@ -312,7 +316,11 @@ export function preview(directory: string, port = Number(process.env.PORT ?? DEF
     hostname: process.env.HOST ?? '127.0.0.1',
     port,
     idleTimeout: PREVIEW_IDLE_TIMEOUT_SECONDS,
-    fetch: (request) => serveFile(site, request),
+    fetch(request) {
+      const response = serveFile(site, request)
+      onRequest?.(request, response)
+      return response
+    },
     error: () => new Response(null, { status: Status.Error, headers: isolation }),
   })
 }

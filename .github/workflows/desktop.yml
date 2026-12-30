@@ -46,4 +46,14 @@ jobs:
         with:
           browsers: chromium webkit
       - run: bun run desktop:e2e
+        env: &browser-output
+          DEBUG: pw:browser
       - run: bun run desktop:smoke
+        env: *browser-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: desktop-test-results
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 7

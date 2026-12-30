@@ -13,7 +13,7 @@ export default defineConfig({
   timeout: 60000,
   expect: { timeout: 15000 },
   workers: 1,
-  use: { baseURL, reducedMotion: 'reduce' },
+  use: { baseURL, reducedMotion: 'reduce', trace: 'retain-on-failure' },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
     { name: 'webkit', use: { browserName: 'webkit' } },
@@ -24,7 +24,7 @@ export default defineConfig({
         command: development
           ? `bun run desktop:dev --host ${host} --port ${port} --strictPort`
           : 'bun run desktop:serve',
-        env: { PORT: port, HOST: host },
+        env: { PORT: port, HOST: host, REQUEST_LOG: 'test-results/desktop-server.log' },
         url: baseURL,
         reuseExistingServer: false,
       },
