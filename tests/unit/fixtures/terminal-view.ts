@@ -78,14 +78,11 @@ export class Remote implements RemoteTerminal {
 
   /** Output as the kernel sends it: the first frame of a view without a state is a cut. */
   push(bytes: Uint8Array = recent, isCurrent = true): void {
-    this.controller.enqueue({
-      ...geometry,
-      at: this.at,
-      generation: 0,
-      bytes,
-      isCurrent,
-      isCut: !this.started,
-    })
+    const chunk = { ...geometry, at: this.at, generation: 0, bytes, isCurrent }
+    const frame: TerminalFrame = this.started
+      ? { ...chunk, isCut: false }
+      : { ...chunk, isCut: true }
+    this.controller.enqueue(frame)
     this.started = true
     this.at += bytes.length
   }
