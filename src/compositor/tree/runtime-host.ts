@@ -13,6 +13,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   type ConfigureSerial,
+  type HeldModifiers,
   type KeyForwardResultValue,
   type LayerEntry,
   type ResizeEdgeValue,
@@ -143,7 +144,8 @@ export class RuntimeCompositorHost {
   /** The focused window, until its app says whether one of its text fields takes typing. */
   #undecided: MountedWindow | null = null
   #inputEnabled = true
-  #keyboardEntered = false
+  /** Where the page hears the keys of the focused window, while its keyboard is entered. */
+  #keyboardDoc: Document | null = null
   #keyboardFocusGen = 0
   #hasSuspended = false
   /** A lock or move sent before the worker saw the swap belongs to the old view. */
@@ -182,7 +184,7 @@ export class RuntimeCompositorHost {
         const win = this.#focusedWayland
         if (
           this.#disposed ||
-          !this.#keyboardEntered ||
+          !this.#keyboardDoc ||
           !win ||
           win.connectionGen !== route.connectionGen ||
           win.surfaceId !== route.surfaceId ||
@@ -493,7 +495,7 @@ export class RuntimeCompositorHost {
     })
     if (enabled) {
       this.#ime.resume()
-      if (this.#focusedWayland && !this.#keyboardEntered)
+      if (this.#focusedWayland && !this.#keyboardDoc)
         this.#enterKeyboard(this.#focusedWayland, false)
       return
     }
@@ -591,17 +593,20 @@ export class RuntimeCompositorHost {
     if (this.#focusedWayland === next) {
       if (
         !next ||
-        (this.#keyboardEntered &&
+        (this.#keyboardDoc &&
           !this.#ime.isDead &&
           this.#ime.document === next.surfaceHost.ownerDocument)
       )
         return
     }
+    // Another desktop would not hear of their release.
+    const hearsRelease = this.#keyboardDoc === next?.surfaceHost.ownerDocument
+    const held = hearsRelease ? this.#keyboard.heldModifiers : undefined
     this.#leaveFocusedKeyboard()
     this.#focusedWayland = next
     if (!next) return
     this.#retiredHosts.delete(next.surfaceHost)
-    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
+    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus, held)
   }
 
   #leaveFocusedKeyboard(): void {
@@ -609,7 +614,7 @@ export class RuntimeCompositorHost {
       this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
       this.#releaseKeyboard()
     }
-    if (this.#focusedWayland && this.#keyboardEntered) {
+    if (this.#focusedWayland && this.#keyboardDoc) {
       this.#ime.leaveFocus()
       this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
@@ -617,11 +622,11 @@ export class RuntimeCompositorHost {
         surfaceId: this.#focusedWayland.surfaceId,
       })
     }
-    this.#keyboardEntered = false
+    this.#keyboardDoc = null
     this.#undecided = null
   }
 
-  #enterKeyboard(next: MountedWindow, takeFocus: boolean): void {
+  #enterKeyboard(next: MountedWindow, takeFocus: boolean, held?: HeldModifiers): void {
     const doc = next.surfaceHost.ownerDocument
     if (!this.#docs.watch(doc)) return
     const focusGen = ++this.#keyboardFocusGen
@@ -635,12 +640,14 @@ export class RuntimeCompositorHost {
       !this.#ime.beginFocus({ ...inputTarget(next), focusGen, windowId: next.windowId }, hostRoot)
     )
       return
-    this.#keyboardEntered = true
+    this.#keyboardDoc = doc
+    if (held) this.#keyboard.hold(held)
     this.#undecided = keepsTextField ? next : null
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       ...inputTarget(next),
       keys: this.#keyboard.heldKeycodes,
+      modifiers: this.#keyboard.modifiers,
       focusGen,
     })
     if (keepsTextField) {
@@ -653,7 +660,7 @@ export class RuntimeCompositorHost {
   }
 
   #liveFocusedWindow(): MountedWindow | null {
-    if (this.#disposed || !this.#inputEnabled || !this.#keyboardEntered) return null
+    if (this.#disposed || !this.#inputEnabled || !this.#keyboardDoc) return null
     const win = this.#focusedWayland
     if (!win) return null
     const doc = win.surfaceHost.ownerDocument
@@ -1214,7 +1221,7 @@ export class RuntimeCompositorHost {
   #canCross(): boolean {
     if (this.#disposed || !this.#inputEnabled || this.#pendingResumes || this.#heldWindowId)
       return false
-    if (!this.#focusedWayland || !this.#keyboardEntered || this.#keyboard.heldKeycodes.length)
+    if (!this.#focusedWayland || !this.#keyboardDoc || this.#keyboard.heldKeycodes.length)
       return false
     if (
       this.#ime.composing ||

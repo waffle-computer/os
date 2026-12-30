@@ -572,7 +572,7 @@ function handleDataDeviceManager(
       activeSelectionOfferId: null,
     }
     conn.objects.registerClient(id, InterfaceName.WlDataDevice, obj.version, device, obj.id)
-    conn.dataDevices.set(id, device)
+    conn.addDataDevice(device)
     return
   }
   throw new ProtocolError(

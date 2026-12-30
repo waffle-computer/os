@@ -7,6 +7,7 @@ import {
   ZwpTextInputV3Request,
   type WorkerInMessage,
 } from '../../../src/compositor/index'
+import { NO_MODIFIERS } from '../../../src/compositor/seat-output'
 import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { clientGets } from './input-events'
@@ -471,6 +472,7 @@ describe('input of a window with subsurfaces', () => {
             type: WorkerInType.KeyboardEnter,
             ...target,
             keys: [],
+            modifiers: NO_MODIFIERS,
             focusGen: 1,
           })
           return

@@ -10,7 +10,7 @@ import {
   type SelectionOfferEvent,
 } from './ports'
 import { InterfaceName } from './protocol/enums'
-import type { DataSourceState } from './seat-output'
+import type { DataDeviceState, DataSourceState } from './seat-output'
 import { ServedKeymap } from './served-keymap'
 
 export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
@@ -123,6 +123,13 @@ export class WaylandServer {
       outputConfig: this.#outputConfig,
       keymap: this.#keymap,
       resolveConnection: (gen) => this.#connections.get(gen),
+      onKeyboardLeft: () => {
+        if (this.#focusedConnectionGen === connectionGen) this.#focusedConnectionGen = null
+      },
+      onDataDevice: (device) => {
+        if (this.#focusedConnectionGen !== connectionGen) return
+        this.#deliverSelectionToConnection(connectionGen, [device])
+      },
       gpuPeer,
       nextSerial: () => this.#allocateSerial(),
       nextIncarnation: () => this.#nextIncarnation++,
@@ -214,11 +221,10 @@ export class WaylandServer {
     }
   }
 
-  notifyKeyboardFocus(connectionGen: number | null): void {
+  /** The client gets the keyboard next. It has it until its connection says that it left. */
+  notifyKeyboardFocus(connectionGen: number): void {
     this.#focusedConnectionGen = connectionGen
-    if (connectionGen !== null) {
-      this.#deliverSelectionToConnection(connectionGen)
-    }
+    this.#deliverSelectionToConnection(connectionGen)
   }
 
   #handleClientSelectionChanged(event: SelectionOfferEvent): void {
@@ -263,15 +269,16 @@ export class WaylandServer {
     }
   }
 
-  #deliverSelectionToConnection(connectionGen: number): void {
+  /** Offers the selection to these data devices of the client, or to all it has. */
+  #deliverSelectionToConnection(connectionGen: number, devices?: readonly DataDeviceState[]): void {
     const target = this.#connections.get(connectionGen)
     if (!target || target.dead) return
     if (!this.#selection) {
-      target.publishSelectionOffer(null, [], null, false)
+      target.publishSelectionOffer(null, [], null, false, devices)
       return
     }
     if (this.#selection.kind === 'host') {
-      target.publishSelectionOffer(null, this.#selection.mimeTypes, null, true)
+      target.publishSelectionOffer(null, this.#selection.mimeTypes, null, true, devices)
       return
     }
     target.publishSelectionOffer(
@@ -279,6 +286,7 @@ export class WaylandServer {
       this.#selection.mimeTypes,
       this.#selection.connectionGen,
       false,
+      devices,
     )
   }
 
