@@ -17,9 +17,9 @@ import {
   checkPayloadArtifact,
   fetchVerifiedCatalog,
   forkFiles,
-  requireArtifact,
   selectFamilies,
   sha256Hex,
+  wasmArtifact,
   type CatalogFamily,
   type ProgramReleaseCatalog,
   type ReleaseFetch,
@@ -106,7 +106,7 @@ function appendFamilyUnits(
     assert.equal(stdlib.mountPath, ROOT_MOUNT, 'stdlib mount path')
   }
   for (const program of family.programs) {
-    const wasm = requireArtifact(family, program.wasm)
+    const wasm = wasmArtifact(family, program, `${program.id}.wasm`)
     assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
     assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
     const links = program.aliases.map((alias) => ({

@@ -1,3 +1,4 @@
+import { catalogProgram } from './fixtures/catalog-program'
 import { receipt } from './fixtures/receipt'
 import { expect, test } from 'bun:test'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
@@ -53,22 +54,7 @@ const signal = new AbortController().signal
 
 function syntheticProgram(id: string) {
   const bytes = encode(id + '-wasm')
-  const output = { bytes: bytes.byteLength, sha256: sha256Hex(bytes) }
-  const prepared = receipt(output)
-  const wasm = `${id}.wasm`
-  return {
-    bytes,
-    program: {
-      id,
-      target: 'wasm32-wasip1-threads',
-      path: `/usr/bin/${id}`,
-      aliases: ['/bin/' + id],
-      copies: [] as { wasm: string }[],
-      wasm,
-      prepared,
-    },
-    artifact: { filename: wasm, mediaType: 'application/wasm', ...output },
-  }
+  return catalogProgram(id, { bytes: bytes.byteLength, sha256: sha256Hex(bytes) })
 }
 
 function catalogPayloadEntry(
@@ -129,21 +115,21 @@ function syntheticCatalog() {
   const pythonFamily: CatalogFamily = {
     name: PYTHON,
     programs: [pythonExec.program],
-    artifacts: [pythonExec.artifact, stdlib.artifact],
+    artifacts: pythonExec.artifacts.concat(stdlib.artifact),
     payloads: [stdlib.payload],
     requires: [],
   }
   const blenderFamily: CatalogFamily = {
     name: BLENDER,
     programs: [blenderExec.program],
-    artifacts: [blenderExec.artifact, resources.artifact],
+    artifacts: blenderExec.artifacts.concat(resources.artifact),
     payloads: [resources.payload],
     requires: [{ family: PYTHON, payload: 'stdlib' }],
   }
   const btopFamily: CatalogFamily = {
     name: 'btop',
     programs: [btopExec.program],
-    artifacts: [btopExec.artifact, btopArtifact],
+    artifacts: btopExec.artifacts.concat(btopArtifact),
     payloads: [btopPayload],
     requires: [],
   }

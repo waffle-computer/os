@@ -1,4 +1,4 @@
-import { receipt } from './fixtures/receipt'
+import { catalogProgram } from './fixtures/catalog-program'
 import { expect, test } from 'bun:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
@@ -26,22 +26,7 @@ const ARCHIVE = createDeterministicTarGz([MEMBER])
 const SELECTION = ['python', 'btop']
 const TARBALL = 'btop-home-defaults.tgz'
 
-function executable(id: string) {
-  const output = { bytes: id.length, sha256: sha256Hex(id) }
-  const prepared = receipt(output)
-  const wasm = `${id}.wasm`
-  const program = {
-    id,
-    path: `/usr/bin/${id}`,
-    target: 'wasm32-wasip1-threads',
-    aliases: ['/bin/' + id],
-    wasm,
-    copies: [],
-    prepared,
-  }
-  const artifact = { filename: wasm, mediaType: 'application/wasm', ...output }
-  return { program, artifact }
-}
+const executable = (id: string) => catalogProgram(id, { bytes: id.length, sha256: sha256Hex(id) })
 
 function archive(name: string, filename: string, mountPath: string, bytes: Uint8Array) {
   const artifact = {
@@ -66,19 +51,19 @@ const stdlib = archive('stdlib', 'python-stdlib.tgz', '/', Buffer.from('stdlib')
 const PYTHON: CatalogFamily = {
   name: 'python',
   programs: [python.program],
-  artifacts: [python.artifact, stdlib.artifact],
+  artifacts: python.artifacts.concat(stdlib.artifact),
   payloads: [stdlib.payload],
   requires: [],
 }
 
 function fixture(bytes = ARCHIVE) {
-  const { program, artifact: wasm } = executable('btop')
+  const { program, artifacts } = executable('btop')
   const { payload, artifact } = archive('home-defaults', TARBALL, '/etc/skel', bytes)
   const btop = {
     name: 'btop',
     programs: [program],
     payloads: [payload],
-    artifacts: [wasm, artifact],
+    artifacts: artifacts.concat(artifact),
     requires: [],
   }
   const families: CatalogFamily[] = [PYTHON, btop]
@@ -163,7 +148,7 @@ const invalid: [string, (input: Fixture) => void][] = [
     'executable name',
     ({ program, btop }) => {
       program.wasm = 'other.wasm'
-      btop.artifacts[0]!.filename = program.wasm
+      Object.assign(btop.artifacts[0]!, { filename: program.wasm })
     },
   ],
   [

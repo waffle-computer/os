@@ -49,13 +49,20 @@ export interface CatalogArtifact {
   readonly path?: string
 }
 
-export interface CatalogProgram {
+/** A WebAssembly file of a release. All three names are artifacts of the program's family. */
+export interface CatalogWasmFile {
+  readonly wasm: string
+  readonly gzip: string
+  readonly brotli: string
+}
+
+export interface CatalogProgram extends CatalogWasmFile {
   readonly id: string
   readonly target: string
   readonly path: string
   readonly aliases: readonly string[]
-  readonly copies: readonly { readonly wasm: string }[]
-  readonly wasm: string
+  /** What a process continues in after `fork`: the usual functions first, then the rest. */
+  readonly copies: readonly CatalogWasmFile[]
   readonly prepared: PreparedReceipt
 }
 
@@ -256,22 +263,39 @@ export function requireArtifact(family: CatalogFamily, filename: string): Catalo
 
 const COPY_SUFFIXES = ['.fork.wasm', '.fork-rest.wasm']
 export const WASM_MEDIA_TYPE = 'application/wasm'
+export const BROTLI_MEDIA_TYPE = 'application/octet-stream'
+
+/** The names a release gives a WebAssembly file and its compressed forms. */
+export function wasmFile(wasm: string): CatalogWasmFile {
+  return { wasm, gzip: `${wasm}.gz`, brotli: `${wasm}.br` }
+}
+
+function checkedArtifact(family: CatalogFamily, filename: string, mediaType: string) {
+  const file = requireArtifact(family, filename)
+  assert.equal(file.mediaType, mediaType, `${filename} media type`)
+  assert(Number.isSafeInteger(file.bytes) && file.bytes > 0, `${filename} invalid size`)
+  assert(SHA256_PATTERN.test(file.sha256), `${filename} invalid sha256`)
+  return file
+}
+
+/** Checks a file record against the name it must have, and returns its uncompressed artifact. */
+export function wasmArtifact(
+  family: CatalogFamily,
+  { wasm, gzip, brotli }: CatalogWasmFile,
+  name: string,
+): CatalogArtifact {
+  assert.deepEqual({ wasm, gzip, brotli }, wasmFile(name), `${name}: unexpected file record`)
+  checkedArtifact(family, gzip, GZIP_MEDIA_TYPE)
+  checkedArtifact(family, brotli, BROTLI_MEDIA_TYPE)
+  return checkedArtifact(family, wasm, WASM_MEDIA_TYPE)
+}
 
 /** The kernel checks each download against the digest embedded in the packed program. */
 export function forkFiles(family: CatalogFamily, program: CatalogProgram): CatalogArtifact[] {
   const { id, copies, prepared } = program
   assert(!Object.hasOwn(prepared, 'copies'), `${id}: unexpected addresses in receipt`)
   assert(Array.isArray(copies) && copies.length <= COPY_SUFFIXES.length, `${id}: invalid copies`)
-  return copies.map(({ wasm }, index) => {
-    assert.equal(wasm, id + COPY_SUFFIXES[index], `${id}: unexpected fork file`)
-    const file = requireArtifact(family, wasm)
-    assert.equal(file.mediaType, WASM_MEDIA_TYPE, wasm)
-    assert(
-      Number.isSafeInteger(file.bytes) && file.bytes > 0 && SHA256_PATTERN.test(file.sha256),
-      wasm,
-    )
-    return file
-  })
+  return copies.map((file, index) => wasmArtifact(family, file, id + COPY_SUFFIXES[index]))
 }
 
 export function checkPayloadArtifact(family: CatalogFamily, payload: CatalogPayload) {
