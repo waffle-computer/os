@@ -1,8 +1,8 @@
 //! `WaffleAdapter`, `WaffleDevice`, and `WaffleQueue` implementations.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use waffle_gpu_sys::{
@@ -45,6 +45,7 @@ use crate::resources::{
     WaffleTextureView,
 };
 use crate::surface::WaffleSurfaceOutputDetail;
+use crate::timeline::{LastUse, Timeline};
 
 fn default_adapter_info() -> AdapterInfo {
     AdapterInfo {
@@ -180,9 +181,11 @@ impl AdapterInterface for WaffleAdapter {
                 .and_then(|b| convert::decode_limits_payload(&b).ok())
                 .unwrap_or_else(|| req_limits.clone());
 
+            let timeline = Arc::default();
+            conn.add_timeline(&timeline);
             let queue = Arc::new(WaffleQueue {
                 inner: OwnedGpuHandle::new(conn.clone(), object_kind::QUEUE, queue_handle),
-                submissions: Arc::default(),
+                timeline,
                 _driver: driver.clone(),
             });
             let device = WaffleDevice {
@@ -281,7 +284,6 @@ impl WaffleDevice {
         self.inner
             .conn
             .poll(timeout_ns)
-            .map(|_| ())
             .map_err(|_| PollError::CantWait)
     }
 
@@ -796,6 +798,7 @@ impl DeviceInterface for WaffleDevice {
             });
         DispatchBuffer::custom(WaffleBuffer::new(
             self.inner.conn.clone(),
+            self.queue.timeline.clone(),
             handle,
             desc.size,
             desc.usage,
@@ -1047,39 +1050,33 @@ impl DeviceInterface for WaffleDevice {
     unsafe fn stop_graphics_debugger_capture(&self) {}
 
     fn poll(&self, poll_type: wgpu::wgt::PollType<u64>) -> Result<PollStatus, PollError> {
+        let timeline = &self.queue.timeline;
         let wgpu::wgt::PollType::Wait {
             submission_index,
             timeout,
         } = poll_type
         else {
             self.pump(Duration::ZERO)?;
-            let progress = self.queue.progress();
-            let idle = progress.is_idle() && self.inner.conn.maps_in_flight() == 0;
-            return Ok(if idle {
+            return Ok(if timeline.is_idle() {
                 PollStatus::QueueEmpty
             } else {
                 PollStatus::Poll
             });
         };
-        let submitted = self.queue.progress().submitted;
-        let target = submission_index.unwrap_or(submitted);
-        if target > submitted {
-            return Err(PollError::WrongSubmissionIndex(target, submitted));
+        let submitted = timeline.submitted();
+        if let Some(index) = submission_index.filter(|index| *index > submitted) {
+            return Err(PollError::WrongSubmissionIndex(index, submitted));
         }
+        let target = timeline.wait_target(submission_index);
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         // Deliver what has already arrived before deciding whether to wait.
         self.pump(Duration::ZERO)?;
         loop {
-            let progress = self.queue.progress();
-            if progress.failed_at(target) {
+            if timeline.has_failed(target) {
                 return Err(PollError::CantWait);
             }
-            let maps_in_flight = self.inner.conn.maps_in_flight();
-            let target_done =
-                progress.completed >= target && (submission_index.is_some() || maps_in_flight == 0);
-            if target_done {
-                let idle = progress.is_idle() && maps_in_flight == 0;
-                return Ok(if idle {
+            if timeline.is_done(target) {
+                return Ok(if timeline.is_idle() {
                     PollStatus::QueueEmpty
                 } else {
                     PollStatus::WaitSucceeded
@@ -1126,32 +1123,6 @@ fn decode_gpu_error(error_type: u32, message: String) -> Error {
     }
 }
 
-/// Submission indices the queue handed out, the highest one the runtime finished, and the
-/// earliest one that failed (if any).
-#[derive(Debug, Default, Clone, Copy)]
-struct Submissions {
-    submitted: u64,
-    completed: u64,
-    failed_from: Option<u64>,
-}
-
-impl Submissions {
-    fn is_idle(self) -> bool {
-        self.completed >= self.submitted
-    }
-
-    fn record_failure(&mut self, index: u64) {
-        self.failed_from = Some(match self.failed_from {
-            Some(prev) => prev.min(index),
-            None => index,
-        });
-    }
-
-    fn failed_at(self, target: u64) -> bool {
-        self.failed_from.is_some_and(|first| target >= first)
-    }
-}
-
 fn is_work_done_success(record: &CompletionRecord) -> bool {
     if record.header.status != 0 {
         return false;
@@ -1168,19 +1139,11 @@ fn is_work_done_success(record: &CompletionRecord) -> bool {
 #[derive(Debug)]
 struct WaffleQueue {
     inner: OwnedGpuHandle,
-    submissions: Arc<Mutex<Submissions>>,
+    timeline: Arc<Timeline>,
     _driver: ConnectionDriver,
 }
 
 impl WaffleQueue {
-    fn progress(&self) -> Submissions {
-        *self.submissions.lock().unwrap()
-    }
-
-    fn fail_submission(&self, index: u64) {
-        self.submissions.lock().unwrap().record_failure(index);
-    }
-
     /// Asks the runtime to report when the submission finishes and records its index only if the
     /// tracking request was queued. The internal callback runs in Phase 1 before user callbacks.
     fn begin_submission(&self) -> Option<u64> {
@@ -1191,20 +1154,15 @@ impl WaffleQueue {
             w.write_handle(self.inner.handle);
         })
         .ok()?;
-        let index = {
-            let mut submissions = self.submissions.lock().unwrap();
-            submissions.submitted += 1;
-            submissions.submitted
-        };
-        let submissions = self.submissions.clone();
+        let index = self.timeline.begin_submission();
+        let timeline = self.timeline.clone();
         conn.register_internal_token_callback(
             token,
             Box::new(move |record| {
-                let mut submissions = submissions.lock().unwrap();
                 if record.as_ref().is_some_and(is_work_done_success) {
-                    submissions.completed = submissions.completed.max(index);
+                    timeline.complete_submission(index);
                 } else {
-                    submissions.record_failure(index);
+                    timeline.fail_submission(index);
                 }
             }),
         );
@@ -1219,17 +1177,19 @@ pub struct WaffleQueueRef {
 
 impl QueueInterface for WaffleQueueRef {
     fn write_buffer(&self, buffer: &DispatchBuffer, offset: BufferAddress, data: &[u8]) {
-        let buf = buffer
+        let buffer = buffer
             .as_custom::<WaffleBuffer>()
-            .expect("foreign wgpu buffer")
-            .handle();
+            .expect("foreign wgpu buffer");
+        if let Some(last_use) = buffer.mappable() {
+            last_use.note(self.queue.timeline.submitted());
+        }
         let _ = self
             .queue
             .inner
             .conn
             .write_command(op::QUEUE_WRITE_BUFFER, |w| {
                 w.write_handle(self.queue.inner.handle);
-                w.write_handle(buf);
+                w.write_handle(buffer.handle());
                 w.write_u64(offset);
                 w.write_bytes(data);
             });
@@ -1320,6 +1280,11 @@ impl QueueInterface for WaffleQueueRef {
                 w.write_handle(*h);
             }
         });
+        let mappable: Vec<LastUse> = buffers
+            .iter()
+            .filter_map(|cb| cb.as_custom::<WaffleCommandBuffer>())
+            .flat_map(|cb| cb.mappable().iter().cloned())
+            .collect();
         drop(buffers);
         if submit_res.is_err() {
             return None;
@@ -1328,8 +1293,11 @@ impl QueueInterface for WaffleQueueRef {
             let _ = self.queue.inner.conn.flush();
             return None;
         };
+        for last_use in &mappable {
+            last_use.note(index);
+        }
         if self.queue.inner.conn.flush().is_err() {
-            self.queue.fail_submission(index);
+            self.queue.timeline.fail_submission(index);
             return None;
         }
         Some(index)
@@ -1355,7 +1323,9 @@ impl QueueInterface for WaffleQueueRef {
             conn.enqueue_user_callback(Box::new(move |_| callback()));
             return;
         }
-        conn.register_token_callback(token, Box::new(move |_| callback()));
+        let callback = Box::new(move |_| callback());
+        let callback = self.queue.timeline.start_work_done(callback);
+        conn.register_token_callback(token, callback);
         let _ = conn.flush();
     }
 
