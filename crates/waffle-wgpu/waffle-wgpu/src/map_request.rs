@@ -9,6 +9,7 @@ use wgpu::{BufferAddress, BufferAsyncError, MapMode};
 
 use crate::connection::{GpuConnection, MAP_PART_BYTES, TokenCallback};
 use crate::resources::BufferMappingState;
+use crate::timeline::Timeline;
 
 /// A `map_async` on its way. The bytes of a large read arrive in parts, one map command each.
 pub(crate) struct PendingMap {
@@ -62,10 +63,18 @@ impl PendingMap {
         }
     }
 
+    /// Makes room for a read that takes several parts, before the first of them is asked for.
+    fn reserve(&mut self, part: u64) -> bool {
+        let total = self.range.end - self.range.start;
+        if part == total || !self.data.is_empty() {
+            return true;
+        }
+        usize::try_from(total).is_ok_and(|total| self.data.try_reserve_exact(total).is_ok())
+    }
+
     fn append(&mut self, bytes: Vec<u8>) {
-        if self.data.is_empty() {
+        if self.data.capacity() == 0 {
             self.data = bytes;
-            self.data.reserve_exact(self.missing_bytes() as usize);
             return;
         }
         self.data.extend_from_slice(&bytes);
@@ -78,6 +87,7 @@ pub(crate) struct MapRequest {
     id: u64,
     /// The reply callback lives in the connection's table, so it holds the connection weakly.
     conn: Weak<GpuConnection>,
+    timeline: Arc<Timeline>,
     buffer: WireHandle,
     mapping: Arc<Mutex<BufferMappingState>>,
     pub(crate) bytes: u64,
@@ -87,24 +97,35 @@ impl MapRequest {
     pub(crate) fn new(
         pending: &PendingMap,
         conn: &Arc<GpuConnection>,
+        timeline: &Arc<Timeline>,
         buffer: WireHandle,
         mapping: &Arc<Mutex<BufferMappingState>>,
     ) -> Self {
         Self {
             id: pending.id,
             conn: Arc::downgrade(conn),
+            timeline: timeline.clone(),
             buffer,
             mapping: mapping.clone(),
             bytes: pending.next_part_bytes(),
         }
     }
 
-    /// Returns `false` if no reply will come: the map was canceled or the connection has closed.
-    pub(crate) fn send(self, conn: &GpuConnection) -> bool {
+    /// Gives the request back if no reply will come: the map was canceled, its bytes don't fit in
+    /// memory, or the connection has closed.
+    pub(crate) fn send(self, conn: &GpuConnection) -> Result<(), Self> {
+        let sent = self.write_command(conn);
+        if sent { Ok(()) } else { Err(self) }
+    }
+
+    fn write_command(&self, conn: &GpuConnection) -> bool {
         let mut state = self.mapping.lock().unwrap();
         let Some(pending) = state.pending_map(self.id) else {
             return false;
         };
+        if !pending.reserve(self.bytes) {
+            return false;
+        }
         let start = pending.range.start + pending.data.len() as u64;
         let mode_bits = match pending.mode {
             MapMode::Read => bitflags::MAP_MODE_READ,
@@ -118,49 +139,43 @@ impl MapRequest {
             !pending.data.is_empty(),
             move |token| Box::new(move |record| reply.receive(token, record)) as TokenCallback,
         );
-        if pending.token.is_some() {
-            return true;
-        }
-        drop(state);
-        conn.enqueue_user_callback(Box::new(move |_| self.finish(false)));
-        false
+        pending.token.is_some()
     }
 
     /// Copies the bytes out before locking `mapping`, so a terminal payload error can settle other
     /// callbacks without holding this buffer's lock.
-    fn receive(mut self, token: u32, record: Option<CompletionRecord>) {
-        let conn = self.conn.upgrade();
-        let bytes = record
-            .zip(conn.as_deref())
-            .and_then(|(record, conn)| read_map_reply(conn, record))
-            .filter(|bytes| bytes.len() as u64 == self.bytes);
-        if let Some(conn) = &conn {
-            conn.map_reply_done();
-        }
-        let (Some(conn), Some(bytes)) = (conn, bytes) else {
+    fn receive(self, token: u32, record: Option<CompletionRecord>) {
+        let Some(conn) = self.conn.upgrade() else {
             self.finish(false);
             return;
         };
-        let next_part = {
-            let mut state = self.mapping.lock().unwrap();
-            let Some(pending) = state.pending_map(self.id) else {
-                return;
-            };
-            debug_assert_eq!(pending.token, Some(token));
-            pending.token = None;
-            pending.append(bytes);
-            pending.next_part_bytes()
-        };
-        if next_part == 0 {
-            self.finish(true);
-            return;
+        let missing = record
+            .and_then(|record| read_map_reply(&conn, record))
+            .filter(|bytes| bytes.len() as u64 == self.bytes)
+            .and_then(|bytes| self.store(token, bytes));
+        let next_part = missing.filter(|bytes| *bytes > 0).map(|bytes| Self {
+            bytes,
+            ..self.clone()
+        });
+        let has_next_part = next_part.is_some();
+        conn.map_reply_done(next_part);
+        if !has_next_part {
+            self.finish(missing.is_some());
         }
-        self.bytes = next_part;
-        conn.request_map(self);
+    }
+
+    /// Returns the size of the next part, or `None` if the map was canceled.
+    fn store(&self, token: u32, bytes: Vec<u8>) -> Option<u64> {
+        let mut state = self.mapping.lock().unwrap();
+        let pending = state.pending_map(self.id)?;
+        debug_assert_eq!(pending.token, Some(token));
+        pending.token = None;
+        pending.append(bytes);
+        Some(pending.next_part_bytes())
     }
 
     /// Ends the map and runs its callback, unless it was canceled.
-    fn finish(self, mapped: bool) {
+    pub(crate) fn finish(self, mapped: bool) {
         let mut state = self.mapping.lock().unwrap();
         if state.pending_map(self.id).is_none() {
             return;
@@ -173,8 +188,9 @@ impl MapRequest {
             *state = BufferMappingState::mapped(writable, pending.range.start, pending.data);
         }
         drop(state);
+        let work_done = self.timeline.finish_map(self.id);
         if let Some(conn) = self.conn.upgrade() {
-            conn.finish_map(self.id);
+            conn.resume_work_done(work_done);
         }
         (pending.callback)(if mapped {
             Ok(())

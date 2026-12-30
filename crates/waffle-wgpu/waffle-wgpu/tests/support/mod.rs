@@ -33,8 +33,12 @@ pub struct MockGpuState {
     pub released: Vec<(u32, WireHandle)>,
     pub pending_completions: VecDeque<Vec<u8>>,
     pub payloads: HashMap<[u8; 8], Vec<u8>>,
-    /// What every buffer contains. Maps past its end return `0xAB` bytes.
-    pub contents: Vec<u8>,
+    /// What single buffers contain. Maps of all others return `0xAB` bytes.
+    pub contents: HashMap<[u8; HANDLE_BYTES], Vec<u8>>,
+    /// The next map that starts at this offset fails.
+    pub fail_map_at: Option<usize>,
+    /// Runtimes up to 0.0.212 give an empty result a handle and a slot, newer ones neither.
+    pub empty_results_take_slots: bool,
     /// Buffers the browser has mapped. It refuses to map them again before an unmap.
     pub mapped: HashSet<[u8; HANDLE_BYTES]>,
     pub next_payload_id: u32,
@@ -218,13 +222,13 @@ impl MockRuntimeGpu {
     }
 
     fn enqueue_payload(state: &mut MockGpuState, data: Vec<u8>) -> (WireHandle, u32) {
+        if data.is_empty() && !state.empty_results_take_slots {
+            return (WireHandle::NULL, 0);
+        }
         assert!(
             state.payloads.len() < PAYLOAD_SLOTS,
             "every payload slot is occupied"
         );
-        if data.is_empty() {
-            return (WireHandle::NULL, 0);
-        }
         let waiting: usize = state.payloads.values().map(Vec::len).sum();
         assert!(
             waiting + data.len() <= payload_arena::DATABYTES,
@@ -236,6 +240,22 @@ impl MockRuntimeGpu {
         let len = data.len() as u32;
         state.payloads.insert(handle.to_le_bytes(), data);
         (handle, len)
+    }
+
+    fn enqueue_map_result(
+        state: &mut MockGpuState,
+        token: u32,
+        status: u32,
+        (payload, length): (WireHandle, u32),
+    ) {
+        state
+            .pending_completions
+            .push_back(encode_completion(reply::MAP_RESULT, token, 0, |w| {
+                w.write_u32(status);
+                w.write_string("");
+                w.write_handle(payload);
+                w.write_u32(length);
+            }));
     }
 
     fn process_command(state: &mut MockGpuState, opcode: u16, body: &[u8]) {
@@ -345,26 +365,25 @@ impl MockRuntimeGpu {
                 let _mode = r.read_u64().unwrap();
                 let offset = r.read_u64().unwrap() as usize;
                 let size = r.read_u64().unwrap() as usize;
-                assert!(
-                    state.mapped.insert(buffer.to_le_bytes()),
-                    "the buffer is already mapped"
-                );
-                let data = match state.contents.get(offset..offset + size) {
+                if state.fail_map_at.take_if(|at| *at == offset).is_some() {
+                    Self::enqueue_map_result(
+                        state,
+                        token,
+                        enums::MAP_ASYNC_STATUS_ERROR,
+                        (WireHandle::NULL, 0),
+                    );
+                    return;
+                }
+                let buffer = buffer.to_le_bytes();
+                assert!(state.mapped.insert(buffer), "the buffer is already mapped");
+                let contents = state.contents.get(&buffer);
+                let data = match contents.and_then(|bytes| bytes.get(offset..offset + size)) {
                     Some(bytes) => bytes.to_vec(),
                     None => vec![0xAB; size],
                 };
-                let (payload, length) = Self::enqueue_payload(state, data);
-                state.pending_completions.push_back(encode_completion(
-                    reply::MAP_RESULT,
-                    token,
-                    0,
-                    |w| {
-                        w.write_u32(enums::MAP_ASYNC_STATUS_SUCCESS);
-                        w.write_string("");
-                        w.write_handle(payload);
-                        w.write_u32(length);
-                    },
-                ));
+                let payload = Self::enqueue_payload(state, data);
+                let status = enums::MAP_ASYNC_STATUS_SUCCESS;
+                Self::enqueue_map_result(state, token, status, payload);
             }
             op::BUFFER_UNMAP_WRITES => {
                 let _buffer = r.read_handle(false).unwrap();

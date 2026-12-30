@@ -9,6 +9,7 @@ pub mod instance;
 mod map_request;
 pub mod resources;
 pub mod surface;
+mod timeline;
 pub mod wayland;
 
 pub use connection::{ConnectionError, GpuConnection};

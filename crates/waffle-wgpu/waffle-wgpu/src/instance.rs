@@ -241,8 +241,11 @@ impl InstanceInterface for WaffleInstance {
     }
 
     fn poll_all_devices(&self, force_wait: bool) -> bool {
-        let timeout_ns = if force_wait { -1 } else { 0 };
-        self.conn().poll(timeout_ns).unwrap_or(true)
+        if force_wait {
+            self.conn().wait_until_idle();
+            return true;
+        }
+        self.conn().poll(0).unwrap_or(true)
     }
 
     fn wgsl_language_features(&self) -> wgpu::WgslLanguageFeatures {

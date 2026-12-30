@@ -427,10 +427,10 @@ impl ConnectionInner {
         }
     }
 
-    fn has_pending_waiters(&self) -> bool {
+    fn awaits_reply(&self) -> bool {
         !self.token_callbacks.is_empty()
             || !self.internal_callbacks.is_empty()
-            || self.maps.is_waiting()
+            || !self.cancelled_callbacks.is_empty()
     }
 
     fn try_enter_user_drain(&mut self, thread: std::thread::ThreadId, allow_reentry: bool) -> bool {
@@ -825,15 +825,29 @@ impl GpuConnection {
     /// Flushes queued commands and pumps completions once. Phase 1 applies all internal state
     /// updates before Phase 2 invokes user callbacks, so re-entrant waits see current state.
     pub fn poll(&self, timeout_ns: i64) -> Result<bool, ConnectionError> {
+        let mut can_block = false;
         self.pump_locked(|inner| {
             if inner.conn_id.is_none() {
                 return Ok(None);
             }
-            let can_block = inner.has_pending_waiters() && inner.ready_user_callbacks.is_empty();
+            can_block = inner.awaits_reply() && inner.ready_user_callbacks.is_empty();
             Ok(Some(if can_block { timeout_ns } else { 0 }))
         })?;
         let inner = self.inner.lock().unwrap();
-        Ok(!inner.has_pending_waiters() && inner.ready_user_callbacks.is_empty())
+        let idle = !inner.awaits_reply()
+            && !inner.maps.in_flight()
+            && inner.ready_user_callbacks.is_empty();
+        drop(inner);
+        if !idle && !can_block && timeout_ns != 0 {
+            // Another thread copies a reply or runs callbacks, and only it can ask for more.
+            std::thread::yield_now();
+        }
+        Ok(idle)
+    }
+
+    /// Pumps until every reply has arrived and its callback was run, or the connection fails.
+    pub fn wait_until_idle(&self) {
+        while let Ok(false) = self.poll(-1) {}
     }
 
     fn pump_blocking_once(&self) -> Result<(), ConnectionError> {

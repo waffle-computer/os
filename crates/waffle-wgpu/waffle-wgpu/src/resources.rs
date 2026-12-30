@@ -24,6 +24,7 @@ use wgpu::{
 use crate::connection::{GpuConnection, MAX_WRITE_MAP_BYTES, OwnedGpuHandle};
 use crate::convert;
 use crate::map_request::{MapRequest, PendingMap, read_map_reply};
+use crate::timeline::{LastUse, Timeline};
 
 // wgpu 31 gives custom backends no public `MapRangeError` constructor. wgpu validates mapped ranges
 // before dispatching here, so these failures are broken invariants.
@@ -59,8 +60,37 @@ simple_resource!(WaffleBindGroup, BindGroupInterface);
 simple_resource!(WaffleTextureView, TextureViewInterface);
 simple_resource!(WaffleSampler, SamplerInterface);
 simple_resource!(WafflePipelineLayout, PipelineLayoutInterface);
-simple_resource!(WaffleCommandBuffer, CommandBufferInterface);
 simple_resource!(WaffleRenderBundle, RenderBundleInterface);
+
+#[derive(Debug)]
+pub struct WaffleCommandBuffer {
+    inner: OwnedGpuHandle,
+    /// The mappable buffers its commands use.
+    mappable: Vec<LastUse>,
+}
+
+impl WaffleCommandBuffer {
+    pub(crate) fn new(
+        conn: Arc<GpuConnection>,
+        handle: WireHandle,
+        mappable: Vec<LastUse>,
+    ) -> Self {
+        Self {
+            inner: OwnedGpuHandle::new(conn, object_kind::COMMAND_BUFFER, handle),
+            mappable,
+        }
+    }
+
+    pub(crate) fn handle(&self) -> WireHandle {
+        self.inner.handle
+    }
+
+    pub(crate) fn mappable(&self) -> &[LastUse] {
+        &self.mappable
+    }
+}
+
+impl CommandBufferInterface for WaffleCommandBuffer {}
 
 #[derive(Debug)]
 pub struct WaffleShaderModule {
@@ -340,6 +370,8 @@ impl BufferMappingState {
 #[derive(Debug)]
 pub struct WaffleBuffer {
     pub(crate) inner: OwnedGpuHandle,
+    timeline: Arc<Timeline>,
+    last_use: LastUse,
     size: BufferAddress,
     usage: BufferUsages,
     mapping: Arc<Mutex<BufferMappingState>>,
@@ -348,6 +380,7 @@ pub struct WaffleBuffer {
 impl WaffleBuffer {
     pub(crate) fn new(
         conn: Arc<GpuConnection>,
+        timeline: Arc<Timeline>,
         handle: WireHandle,
         size: BufferAddress,
         usage: BufferUsages,
@@ -360,6 +393,8 @@ impl WaffleBuffer {
         };
         Self {
             inner: OwnedGpuHandle::new(conn, object_kind::BUFFER, handle),
+            timeline,
+            last_use: LastUse::default(),
             size,
             usage,
             mapping: Arc::new(Mutex::new(mapping)),
@@ -368,6 +403,12 @@ impl WaffleBuffer {
 
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
+    }
+
+    /// Where to note the submissions that use this buffer, if it can be mapped after them.
+    pub(crate) fn mappable(&self) -> Option<&LastUse> {
+        let mappable = BufferUsages::MAP_READ | BufferUsages::MAP_WRITE;
+        self.usage.intersects(mappable).then_some(&self.last_use)
     }
 
     pub fn is_mapped(&self) -> bool {
@@ -390,7 +431,7 @@ impl WaffleBuffer {
                 if let Some(record) = record {
                     let _ = read_map_reply(&conn, record);
                 }
-                conn.map_reply_done();
+                conn.map_reply_done(None);
             }),
         );
         drop(detached);
@@ -399,7 +440,7 @@ impl WaffleBuffer {
     /// Runs the callback of a map that was taken out of `mapping`.
     fn fail_canceled_map(&self, pending: PendingMap) {
         let conn = &self.inner.conn;
-        conn.finish_map(pending.id);
+        conn.resume_work_done(self.timeline.finish_map(pending.id));
         (pending.callback)(Err(BufferAsyncError));
         conn.run_ready_callbacks();
     }
@@ -453,8 +494,15 @@ impl BufferInterface for WaffleBuffer {
             conn.enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
             return;
         }
-        let pending = PendingMap::new(conn.start_map(), mode, range, callback);
-        let request = MapRequest::new(&pending, conn, self.inner.handle, &self.mapping);
+        let id = self.timeline.start_map(&self.last_use);
+        let pending = PendingMap::new(id, mode, range, callback);
+        let request = MapRequest::new(
+            &pending,
+            conn,
+            &self.timeline,
+            self.inner.handle,
+            &self.mapping,
+        );
         self.mapping.lock().unwrap().pending_map = Some(pending);
         conn.request_map(request);
     }
