@@ -1,3 +1,4 @@
+import type { ModifierMasks } from '../wm/input'
 import type { OutputConfig } from './ports'
 import {
   WlDataDeviceManagerDndAction,
@@ -51,6 +52,8 @@ export interface DataDeviceState {
   activeSelectionOfferId: number | null
 }
 
+export const NO_MODIFIERS: ModifierMasks = { depressed: 0, latched: 0, locked: 0, group: 0 }
+
 export interface InputFocusState {
   pointerSurfaceId: number | null
   pointerEnterSerial: number | null
@@ -59,6 +62,8 @@ export interface InputFocusState {
   keyboardEnterSerial: number | null
   /** The keys that the client was told are down. */
   readonly keys: Set<number>
+  /** The modifiers and layout group that go with them. */
+  modifiers: ModifierMasks
   /** The touches that clients were told of and that have not ended. */
   readonly touchIds: Set<number>
   validInputSerials: Set<number>
@@ -72,6 +77,7 @@ export function createInputFocusState(): InputFocusState {
     keyboardSurfaceId: null,
     keyboardEnterSerial: null,
     keys: new Set(),
+    modifiers: NO_MODIFIERS,
     touchIds: new Set(),
     validInputSerials: new Set(),
   }
