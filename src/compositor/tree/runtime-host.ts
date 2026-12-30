@@ -13,6 +13,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   type ConfigureSerial,
+  type HeldModifiers,
   type KeyForwardResultValue,
   type LayerEntry,
   type ResizeEdgeValue,
@@ -597,11 +598,12 @@ export class RuntimeCompositorHost {
       )
         return
     }
+    const held = this.#keyboard.heldModifiers
     this.#leaveFocusedKeyboard()
     this.#focusedWayland = next
     if (!next) return
     this.#retiredHosts.delete(next.surfaceHost)
-    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
+    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus, held)
   }
 
   #leaveFocusedKeyboard(): void {
@@ -621,7 +623,7 @@ export class RuntimeCompositorHost {
     this.#undecided = null
   }
 
-  #enterKeyboard(next: MountedWindow, takeFocus: boolean): void {
+  #enterKeyboard(next: MountedWindow, takeFocus: boolean, held?: HeldModifiers): void {
     const doc = next.surfaceHost.ownerDocument
     if (!this.#docs.watch(doc)) return
     const focusGen = ++this.#keyboardFocusGen
@@ -636,11 +638,13 @@ export class RuntimeCompositorHost {
     )
       return
     this.#keyboardEntered = true
+    if (held) this.#keyboard.hold(held)
     this.#undecided = keepsTextField ? next : null
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       ...inputTarget(next),
       keys: this.#keyboard.heldKeycodes,
+      modifiers: this.#keyboard.modifiers,
       focusGen,
     })
     if (keepsTextField) {

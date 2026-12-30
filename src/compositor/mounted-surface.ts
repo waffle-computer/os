@@ -12,7 +12,9 @@ import {
   mapKeyboardCodeToEvdev,
   type AddWindowCommand,
   type ConfigureSerial,
+  type HeldModifiers,
   type KeyForwardResultValue,
+  type ModifierMasks,
   type ResizeEdgeValue,
   type Size,
   type WindowPlace,
@@ -726,6 +728,19 @@ export class HostKeyboard {
 
   get heldKeycodes(): number[] {
     return this.#tracker.heldKeycodes
+  }
+
+  get modifiers(): ModifierMasks {
+    return this.#tracker.masks
+  }
+
+  get heldModifiers(): HeldModifiers {
+    return this.#tracker.heldModifiers
+  }
+
+  /** Goes on with the modifiers that were held in the window before. */
+  hold(held: HeldModifiers): void {
+    this.#tracker.hold(held)
   }
 
   get hasPendingPasteKey(): boolean {

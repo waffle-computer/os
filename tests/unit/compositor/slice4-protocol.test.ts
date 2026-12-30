@@ -25,6 +25,7 @@ import {
   ZwpTextInputV3Request,
   type WorkerOutMessage,
 } from '../../../src/compositor'
+import { NO_MODIFIERS } from '../../../src/compositor/seat-output'
 import { xkbKeymapBytes } from '../../../src/compositor/xkb-keymap'
 import { KeyboardLayout } from '../../../src/wm'
 import {
@@ -514,6 +515,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
       type: WorkerInType.KeyboardEnter,
       ...FIRST_SURFACE,
       keys: [],
+      modifiers: NO_MODIFIERS,
       focusGen: 1,
     })
     h.session.handleMessage({ type: WorkerInType.SetHostSelection, text: 'hello-from-host' })

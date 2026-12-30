@@ -19,6 +19,7 @@ export {
   utf8BytesToUtf16Offset,
   XkbModBit,
   type Affine2D,
+  type HeldModifiers,
   type HitTestableSurface,
   type HitTestResult,
   type KeyEventLike,

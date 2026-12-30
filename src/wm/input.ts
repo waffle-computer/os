@@ -307,6 +307,21 @@ function shortcutLetterOf({ keyCode }: KeyEventLike): string | null {
   return isLetter ? String.fromCharCode(keyCode).toLowerCase() : null
 }
 
+/** The modifier keys that are down, and what they do. */
+export interface HeldModifiers {
+  readonly codes: readonly (readonly [code: string, evdev: number])[]
+  readonly masks: ModifierMasks
+}
+
+const MODIFIER_CODE = /^(?:Shift|Control|Alt|Meta)(?:Left|Right)$/
+
+const withoutModifiers = (group: LayoutGroupValue): ModifierMasks => ({
+  depressed: 0,
+  latched: 0,
+  locked: 0,
+  group,
+})
+
 export interface KeyboardStateOptions {
   readonly isMac: boolean
   /** Whether what is typed goes into a text field, so Option types every character it can. */
@@ -321,6 +336,8 @@ export class KeyboardStateTracker {
   /** What the right Alt key was at its last press, if the browser said so. */
   #rightAlt: RightAltValue | null = null
   #group: LayoutGroupValue = LayoutGroup.Typed
+  /** As of the last press or release. */
+  #masks = withoutModifiers(LayoutGroup.Typed)
 
   constructor(options: KeyboardStateOptions) {
     this.#options = options
@@ -329,6 +346,27 @@ export class KeyboardStateTracker {
 
   get heldKeycodes(): number[] {
     return Array.from(this.#heldCodes.values())
+  }
+
+  get masks(): ModifierMasks {
+    return this.#masks
+  }
+
+  /**
+   * What can go along to the next window. Other keys stay behind: a Mac does not tell of their
+   * release while Command is down, so one could stay held for good.
+   */
+  get heldModifiers(): HeldModifiers {
+    const codes = Array.from(this.#heldCodes).filter(([code]) => MODIFIER_CODE.test(code))
+    // A modifier from before the first press here has no key to let go of.
+    const depressed = codes.length > 0 ? this.#masks.depressed : 0
+    return { codes, masks: { ...this.#masks, depressed } }
+  }
+
+  /** Goes on with modifiers from before `releaseAll`. */
+  hold({ codes, masks }: HeldModifiers): void {
+    for (const [code, evdev] of codes) this.#heldCodes.set(code, evdev)
+    this.#masks = masks
   }
 
   /** The layout has the character of the press by the time this returns. */
@@ -341,7 +379,8 @@ export class KeyboardStateTracker {
     if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
     const masks = this.#pressKeypad(event, this.deriveModifiers(event))
     this.#group = this.layout.press(this.#typedKey(event, masks))
-    return { evdev, masks: { ...masks, group: this.#group } }
+    this.#masks = { ...masks, group: this.#group }
+    return { evdev, masks: this.#masks }
   }
 
   /** Has the layout learn when the keypad types. Returns the modifiers with which it does. */
@@ -391,16 +430,15 @@ export class KeyboardStateTracker {
     const evdev = this.#heldCodes.get(event.code)
     if (evdev === undefined) return null
     this.#heldCodes.delete(event.code)
-    return { evdev, masks: this.deriveModifiers(event) }
+    this.#masks = this.deriveModifiers(event)
+    return { evdev, masks: this.#masks }
   }
 
   releaseAll(): { releasedKeycodes: number[]; masks: ModifierMasks } {
     const releasedKeycodes = Array.from(this.#heldCodes.values())
     this.#heldCodes.clear()
-    return {
-      releasedKeycodes,
-      masks: { depressed: 0, latched: 0, locked: 0, group: this.#group },
-    }
+    this.#masks = withoutModifiers(this.#group)
+    return { releasedKeycodes, masks: this.#masks }
   }
 
   deriveModifiers(event: KeyEventLike): ModifierMasks {
