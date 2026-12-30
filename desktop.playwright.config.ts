@@ -13,7 +13,12 @@ export default defineConfig({
   timeout: 60000,
   expect: { timeout: 15000 },
   workers: 1,
-  use: { baseURL, reducedMotion: 'reduce', trace: 'retain-on-failure' },
+  use: {
+    baseURL,
+    reducedMotion: 'reduce',
+    // With a screen recording the WebKit tests took about 15 percent longer, without it about 3.
+    trace: { mode: 'retain-on-failure', screenshots: false },
+  },
   projects: [
     { name: 'chromium', use: { browserName: 'chromium' } },
     { name: 'webkit', use: { browserName: 'webkit' } },
