@@ -89,6 +89,47 @@ describe('keys that are held while the focus goes to another window', () => {
     expect(enteredKeys(page())).toEqual([4, CONTROL_LEFT])
   })
 
+  test.each([
+    { codes: ['ControlLeft', 'ShiftLeft'], told: [[`key ${CONTROL_LEFT} up`, 'modifiers 0'], []] },
+    { codes: ['ShiftLeft', 'ControlLeft'], told: [[], [`key ${CONTROL_LEFT} up`, 'modifiers 0']] },
+  ])('a Shift that stayed behind does not come back: $codes let go', async ({ codes, told }) => {
+    const control = key('keydown', 'ControlLeft', true, { ctrlKey: true })
+    await clientGets(page(), () => host().handleKeyDown(control))
+    await clientGets(page(), () => focus(second))
+    const down = new Set(codes)
+    const events: (readonly string[])[] = []
+    for (const code of codes) {
+      down.delete(code)
+      const held = { ctrlKey: down.has('ControlLeft') }
+      const release = key('keyup', code, down.has('ShiftLeft'), held)
+      events.push(await clientGets(page(), () => host().handleKeyUp(release)))
+    }
+    expect(events).toEqual(Array.from(told))
+  })
+
+  test.each([
+    { end: 'its release', letGo: () => host().handleKeyUp(key('keyup', 'ShiftLeft', false)) },
+    { end: 'the page losing the focus', letGo: () => host().handleBlur() },
+  ])('a Shift that only a press told of ends with $end', async ({ letGo }) => {
+    const press = () => host().handleKeyDown(key('keydown', 'KeyA', true))
+    expect(await clientGets(page(), press)).toEqual([`modifiers ${SHIFT_MASK}`, 'key 30 down'])
+    const release = () => host().handleKeyUp(key('keyup', 'KeyA', true))
+    expect(await clientGets(page(), release)).toEqual(['key 30 up', `modifiers ${SHIFT_MASK}`])
+    expect(await clientGets(page(), letGo)).toEqual(['modifiers 0'])
+  })
+
+  test('a Shift that a press told of ends also while a paste key waits', async () => {
+    const press = () => host().handleKeyDown(key('keydown', 'KeyA', true))
+    await clientGets(page(), press)
+    await clientGets(page(), () => host().handleKeyUp(key('keyup', 'KeyA', true)))
+    const lose = () => {
+      const paste = new FakeEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true })
+      host().handleKeyDown(paste as unknown as KeyboardEvent)
+      host().handleBlur()
+    }
+    expect(await clientGets(page(), lose)).toEqual(['modifiers 0'])
+  })
+
   test('Shift is let go when the page or every app loses the focus', async () => {
     const losses = [() => host().handleBlur(), () => focus(null)]
     for (const lose of losses) {
