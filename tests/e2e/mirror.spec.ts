@@ -3,15 +3,7 @@ import { ShellMode } from '../../src/wm'
 import { command, paste, rendered } from './console'
 import { leaveLeader, rejoinLeader } from './mirror-rejoin'
 import { raw } from './raw'
-import {
-  current,
-  follower,
-  mirrorReady,
-  open,
-  screen,
-  shellUrl,
-  test,
-} from './workspace'
+import { current, follower, mirrorReady, open, screen, shellUrl, test } from './workspace'
 
 const ESCAPE = '\x1b'
 const QUERY = 'v'

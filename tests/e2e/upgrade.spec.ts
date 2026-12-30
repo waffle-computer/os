@@ -181,7 +181,8 @@ test('an /etc the user put in place of the default one survives a reload', async
   const copy = 'cp -r /etc mine && echo edited > mine/motd'
   expect((await runShellCapture(page, copy)).code).toBe(0)
   // `/` belongs to root, so the page has to do this part.
-  await (await current(page)).evaluate(async ({ runtime }) => {
+  const session = await current(page)
+  await session.evaluate(async ({ runtime }) => {
     const root = await runtime.filesystem.root('/')
     try {
       await root.rename('etc', 'etc.old')

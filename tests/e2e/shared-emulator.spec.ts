@@ -34,6 +34,17 @@ async function steadyFreeMemories(page: Page): Promise<number> {
   return last
 }
 
+async function openAndClose(
+  page: Page,
+  desktop: Awaited<ReturnType<typeof openDesktop>>,
+  whileOpen = async () => {},
+) {
+  const opened: string[] = []
+  for (let count = 0; count < WINDOWS; count++) opened.push(await openTerminalWindow(page, desktop))
+  await whileOpen()
+  for (const id of opened.toReversed()) await closeWindow(page, id)
+}
+
 test('a terminal window costs at most one WebAssembly memory, and closed ones do not add up', async ({
   page,
   browserName,
@@ -43,20 +54,17 @@ test('a terminal window costs at most one WebAssembly memory, and closed ones do
   const desktop = await openDesktop(page)
   const session = await current(page)
   await session.evaluate((s) => s.firstShell!.ready)
-  // Chromium's limit is one higher on some starts, even for an empty page. With another window open,
-  // each further memory lowers the count by exactly one.
-  await openTerminalWindow(page, desktop)
+  // The kernel keeps some memories of ended programs for the next ones, and the first round fills
+  // that reserve. From then on the same reserve serves every round.
+  await openAndClose(page, desktop)
   const before = await steadyFreeMemories(page)
 
-  // The kernel keeps memories of ended programs for the next ones, so a round can cost less than one
-  // for each window, and need not give all of them back.
   for (let round = 0; round < 3; round++) {
-    const opened: string[] = []
-    for (let count = 0; count < WINDOWS; count++)
-      opened.push(await openTerminalWindow(page, desktop))
-    await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
-    for (const id of opened.toReversed()) await closeWindow(page, id)
+    await openAndClose(page, desktop, async () => {
+      await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
+    })
   }
+  // Twelve windows that each lost a memory would leave far fewer.
   await expect.poll(() => freeMemories(page)).toBeGreaterThanOrEqual(before - WINDOWS)
 })
 

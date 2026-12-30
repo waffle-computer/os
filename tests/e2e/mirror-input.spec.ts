@@ -7,15 +7,7 @@ import { command, rendered } from './console'
 import { openDesktop } from './desktop'
 import { softType } from './early'
 import { leaveLeader, rejoinLeader, rejoinWhile } from './mirror-rejoin'
-import {
-  current,
-  follower,
-  mirrorReady,
-  open,
-  screen,
-  shellUrl,
-  test,
-} from './workspace'
+import { current, follower, mirrorReady, open, screen, shellUrl, test } from './workspace'
 
 test.describe.configure({ timeout: 120_000 })
 
