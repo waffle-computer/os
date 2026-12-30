@@ -439,10 +439,9 @@ impl WaffleBuffer {
 
     /// Runs the callback of a map that was taken out of `mapping`.
     fn fail_canceled_map(&self, pending: PendingMap) {
-        let conn = &self.inner.conn;
-        conn.resume_work_done(self.timeline.finish_map(pending.id));
+        self.timeline.finish_map(pending.id);
         (pending.callback)(Err(BufferAsyncError));
-        conn.run_ready_callbacks();
+        self.inner.conn.run_ready_callbacks();
     }
 
     fn cancel_pending_map(&self) {
@@ -489,12 +488,16 @@ impl BufferInterface for WaffleBuffer {
     ) {
         self.cancel_pending_map();
         let conn = &self.inner.conn;
+        let id = self.timeline.start_map(&self.last_use);
         let too_large = range.end.saturating_sub(range.start) > MAX_WRITE_MAP_BYTES;
         if conn.is_closed() || (mode == MapMode::Write && too_large) {
-            conn.enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
+            let timeline = self.timeline.clone();
+            conn.enqueue_user_callback(Box::new(move |_| {
+                timeline.finish_map(id);
+                callback(Err(BufferAsyncError));
+            }));
             return;
         }
-        let id = self.timeline.start_map(&self.last_use);
         let pending = PendingMap::new(id, mode, range, callback);
         let request = MapRequest::new(
             &pending,

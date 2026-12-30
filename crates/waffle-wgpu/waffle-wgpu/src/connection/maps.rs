@@ -125,13 +125,4 @@ impl GpuConnection {
         inner.token_callbacks.insert(token, on_reply(token));
         Some(token)
     }
-
-    /// Queues work-done callbacks whose maps have finished, behind those released earlier.
-    pub(crate) fn resume_work_done(&self, callbacks: Vec<TokenCallback>) {
-        self.inner
-            .lock()
-            .unwrap()
-            .released_work_done
-            .extend(callbacks);
-    }
 }

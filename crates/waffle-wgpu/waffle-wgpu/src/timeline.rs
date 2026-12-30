@@ -1,11 +1,11 @@
 //! What happened on a queue in which order: its submissions, the maps of the buffers they used,
 //! and the work-done callbacks behind those maps.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::connection::TokenCallback;
+use wgpu::custom::BoxSubmittedWorkDoneCallback;
 
 /// Index of the newest submission that used a mappable buffer, or zero.
 #[derive(Clone, Debug, Default)]
@@ -21,32 +21,43 @@ impl LastUse {
     }
 }
 
+/// A map or a work-done callback that has not started.
+struct Pending {
+    /// Newest submission it belongs to.
+    submission: u64,
+    /// A work-done callback whose reply has arrived.
+    work_done: Option<BoxSubmittedWorkDoneCallback>,
+}
+
 #[derive(Default)]
 struct State {
     submitted: u64,
     /// Newest submission that finished or failed. The runtime reports them in order.
     ended: u64,
     failed_from: Option<u64>,
-    /// Numbers maps and work-done callbacks in the order they were started.
+    /// Numbers maps and work-done callbacks in the order they were registered.
     next_id: u64,
-    /// Maps whose callback has not started, by ID, with the submission they belong to.
-    maps: BTreeMap<u64, u64>,
-    /// The same for work-done callbacks.
-    work_done: BTreeMap<u64, u64>,
-    /// Work-done callbacks behind an unfinished map, with the first map ID they don't wait for.
-    held_work_done: VecDeque<(u64, TokenCallback)>,
+    /// By that number. Maps finish in any order. A work-done callback runs once it is the first
+    /// one here, so it comes after every earlier map, also one that failed at once.
+    pending: BTreeMap<u64, Pending>,
 }
 
 impl State {
-    fn take_id(&mut self) -> u64 {
+    fn register(&mut self, submission: u64) -> u64 {
+        let id = self.next_id;
         self.next_id += 1;
-        self.next_id - 1
+        let pending = Pending {
+            submission,
+            work_done: None,
+        };
+        self.pending.insert(id, pending);
+        id
     }
 
-    fn has_map_before(&self, id: u64) -> bool {
-        self.maps
+    fn has_ready_work_done(&self) -> bool {
+        self.pending
             .first_key_value()
-            .is_some_and(|(oldest, _)| *oldest < id)
+            .is_some_and(|(_, first)| first.work_done.is_some())
     }
 }
 
@@ -74,8 +85,7 @@ impl std::fmt::Debug for Timeline {
             .field("submitted", &state.submitted)
             .field("ended", &state.ended)
             .field("failed_from", &state.failed_from)
-            .field("maps", &state.maps)
-            .field("work_done", &state.work_done)
+            .field("pending", &state.pending.len())
             .finish()
     }
 }
@@ -119,66 +129,60 @@ impl Timeline {
 
     pub(crate) fn is_done(&self, target: WaitTarget) -> bool {
         let state = self.state.lock().unwrap();
-        let mut callbacks = state
-            .maps
-            .range(..target.next_id)
-            .chain(state.work_done.range(..target.next_id));
+        let mut pending = state.pending.range(..target.next_id);
         state.ended >= target.submission
-            && callbacks.all(|(_, submission)| *submission > target.submission)
+            && pending.all(|(_, pending)| pending.submission > target.submission)
     }
 
     pub(crate) fn is_idle(&self) -> bool {
         self.is_done(self.wait_target(None))
     }
 
+    pub(crate) fn has_pending_callbacks(&self) -> bool {
+        !self.state.lock().unwrap().pending.is_empty()
+    }
+
     pub(crate) fn start_map(&self, last_use: &LastUse) -> u64 {
         let mut state = self.state.lock().unwrap();
-        let id = state.take_id();
-        state.maps.insert(id, last_use.submission());
-        id
+        state.register(last_use.submission())
     }
 
-    /// Returns the work-done callbacks that waited for this map, to run right after its own. Call
-    /// this before the map's callback, so that a wait inside it doesn't wait for itself.
-    pub(crate) fn finish_map(&self, id: u64) -> Vec<TokenCallback> {
-        let mut state = self.state.lock().unwrap();
-        state.maps.remove(&id);
-        let mut released = Vec::new();
-        while let Some((id, callback)) = state.held_work_done.pop_front() {
-            if state.has_map_before(id) {
-                state.held_work_done.push_front((id, callback));
-                break;
-            }
-            state.work_done.remove(&id);
-            released.push(callback);
-        }
-        released
+    /// Call this before the map's callback, so that a wait inside it doesn't wait for itself.
+    pub(crate) fn finish_map(&self, id: u64) {
+        self.state.lock().unwrap().pending.remove(&id);
     }
 
-    /// Wraps a work-done callback so that it runs after the callbacks of all maps started by now,
-    /// as `wgpu` promises.
-    pub(crate) fn start_work_done(self: &Arc<Self>, callback: TokenCallback) -> TokenCallback {
+    pub(crate) fn start_work_done(&self) -> u64 {
         let mut state = self.state.lock().unwrap();
-        let id = state.take_id();
         let submitted = state.submitted;
-        state.work_done.insert(id, submitted);
-        drop(state);
-        let timeline = self.clone();
-        Box::new(move |record| {
-            if let Some(callback) = timeline.hold_behind_maps(id, callback) {
-                callback(record);
-            }
-        })
+        state.register(submitted)
     }
 
-    /// Keeps the callback if a map before `id` is unfinished. Otherwise hands it back to run now.
-    fn hold_behind_maps(&self, id: u64, callback: TokenCallback) -> Option<TokenCallback> {
+    /// The reply for a work-done callback has arrived. `take_ready_work_done` hands it out when it
+    /// is its turn.
+    pub(crate) fn work_done_arrived(&self, id: u64, callback: BoxSubmittedWorkDoneCallback) {
         let mut state = self.state.lock().unwrap();
-        if state.held_work_done.is_empty() && !state.has_map_before(id) {
-            state.work_done.remove(&id);
-            return Some(callback);
+        if let Some(pending) = state.pending.get_mut(&id) {
+            pending.work_done = Some(callback);
         }
-        state.held_work_done.push_back((id, callback));
-        None
+    }
+
+    pub(crate) fn has_ready_work_done(&self) -> bool {
+        self.state.lock().unwrap().has_ready_work_done()
+    }
+
+    pub(crate) fn take_ready_work_done(&self) -> Option<BoxSubmittedWorkDoneCallback> {
+        let mut state = self.state.lock().unwrap();
+        if !state.has_ready_work_done() {
+            return None;
+        }
+        state.pending.pop_first()?.1.work_done
+    }
+
+    /// Everything that has not started, for a connection on which nothing runs any more.
+    pub(crate) fn abandon(&self) -> Vec<BoxSubmittedWorkDoneCallback> {
+        let pending = core::mem::take(&mut self.state.lock().unwrap().pending);
+        let callbacks = pending.into_values();
+        callbacks.filter_map(|pending| pending.work_done).collect()
     }
 }

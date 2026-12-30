@@ -441,6 +441,74 @@ fn a_queue_is_not_empty_while_the_callback_of_a_failed_call_waits() {
 }
 
 #[test]
+fn a_failed_map_comes_before_the_work_done_callback_of_the_same_nested_submission() {
+    let rig = rig(63);
+    let events = Events::default();
+    let first = rig.buffer(48, wgpu::BufferUsages::MAP_READ);
+    let too_large = rig.buffer(MAX_WRITE_MAP_BYTES + 8, wgpu::BufferUsages::MAP_WRITE);
+    let encoder = rig.device.create_command_encoder(&Default::default());
+    let (failed, done) = (events.clone(), events.clone());
+    encoder.map_buffer_on_submit(&too_large, wgpu::MapMode::Write, .., move |result| {
+        assert!(result.is_err());
+        failed.lock().unwrap().push("map error");
+    });
+    encoder.on_submitted_work_done(move || done.lock().unwrap().push("work done"));
+    let (queue, commands) = (rig.queue.clone(), encoder.finish());
+    first.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+        queue.submit([commands]);
+    });
+    for _ in 0..4 {
+        rig.device.poll(wgpu::PollType::Poll).unwrap();
+    }
+    assert_eq!(*events.lock().unwrap(), ["map error", "work done"]);
+}
+
+#[test]
+fn an_idle_device_is_empty_while_a_callback_of_another_one_waits() {
+    let rig = rig(64);
+    let (_adapter, idle, _queue) = mock_device(&rig.instance);
+    let events = Events::default();
+    let first = rig.buffer(48, wgpu::BufferUsages::MAP_READ);
+    let too_large = rig.buffer(MAX_WRITE_MAP_BYTES + 8, wgpu::BufferUsages::MAP_WRITE);
+    let failed = events.clone();
+    first.slice(..).map_async(wgpu::MapMode::Read, move |_| {
+        let names = ["mapped", "failed"];
+        map(&too_large, wgpu::MapMode::Write, &failed, names);
+        failed.lock().unwrap().push("first");
+    });
+    // This poll runs the first callback, and the next one the callback of the map that failed.
+    let status = idle.poll(wgpu::PollType::Poll).unwrap();
+    assert_eq!(*events.lock().unwrap(), ["first"]);
+    assert!(status.is_queue_empty());
+    assert!(rig.instance.poll_all(false));
+    assert_eq!(*events.lock().unwrap(), ["first", "failed"]);
+}
+
+/// The last handle that can poll goes away inside a callback, so the failed map never reports. The
+/// work-done callback behind it must not keep itself and the connection alive.
+#[test]
+fn a_work_done_callback_behind_a_map_that_never_reports_is_dropped_with_the_connection() {
+    let rig = rig(65);
+    let too_large = [(); 2].map(|()| {
+        let size = MAX_WRITE_MAP_BYTES + 8;
+        rig.buffer(size, wgpu::BufferUsages::MAP_WRITE)
+    });
+    let [outer, inner] = too_large;
+    let held = Arc::new(());
+    let kept = Arc::downgrade(&held);
+    // This map fails at once, so its callback runs inside `map_async`.
+    outer.slice(..).map_async(wgpu::MapMode::Write, move |_| {
+        let names = ["mapped", "failed"];
+        map(&inner, wgpu::MapMode::Write, &Events::default(), names);
+        rig.queue
+            .on_submitted_work_done(move || drop((inner, held)));
+        drop(rig);
+    });
+    drop(outer);
+    assert!(kept.upgrade().is_none());
+}
+
+#[test]
 fn a_part_that_fails_ends_the_read_and_the_buffer_can_be_mapped_again() {
     let rig = rig(51);
     let events = Events::default();

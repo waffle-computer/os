@@ -287,10 +287,6 @@ impl WaffleDevice {
             .map_err(|_| PollError::CantWait)
     }
 
-    fn is_idle(&self) -> bool {
-        self.queue.timeline.is_idle() && !self.inner.conn.has_ready_callbacks()
-    }
-
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
     }
@@ -1061,7 +1057,7 @@ impl DeviceInterface for WaffleDevice {
         } = poll_type
         else {
             self.pump(Duration::ZERO)?;
-            return Ok(if self.is_idle() {
+            return Ok(if timeline.is_idle() {
                 PollStatus::QueueEmpty
             } else {
                 PollStatus::Poll
@@ -1080,7 +1076,7 @@ impl DeviceInterface for WaffleDevice {
                 return Err(PollError::CantWait);
             }
             if timeline.is_done(target) {
-                return Ok(if self.is_idle() {
+                return Ok(if timeline.is_idle() {
                     PollStatus::QueueEmpty
                 } else {
                     PollStatus::WaitSucceeded
@@ -1313,23 +1309,21 @@ impl QueueInterface for WaffleQueueRef {
 
     fn on_submitted_work_done(&self, callback: BoxSubmittedWorkDoneCallback) {
         let conn = &self.queue.inner.conn;
-        let Ok(token) = conn.alloc_token() else {
-            conn.enqueue_user_callback(Box::new(move |_| callback()));
-            return;
-        };
-        if conn
-            .write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+        let timeline = self.queue.timeline.clone();
+        let id = timeline.start_work_done();
+        let arrived = Box::new(move |_| timeline.work_done_arrived(id, callback));
+        let token = conn.alloc_token().and_then(|token| {
+            conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
                 w.write_token(token);
                 w.write_handle(self.queue.inner.handle);
-            })
-            .is_err()
-        {
-            conn.enqueue_user_callback(Box::new(move |_| callback()));
+            })?;
+            Ok(token)
+        });
+        let Ok(token) = token else {
+            conn.enqueue_user_callback(arrived);
             return;
-        }
-        let callback = Box::new(move |_| callback());
-        let callback = self.queue.timeline.start_work_done(callback);
-        conn.register_token_callback(token, callback);
+        };
+        conn.register_token_callback(token, arrived);
         let _ = conn.flush();
     }
 

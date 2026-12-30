@@ -194,10 +194,7 @@ impl MapRequest {
             *state = BufferMappingState::mapped(writable, pending.range.start, pending.data);
         }
         drop(state);
-        let work_done = self.timeline.finish_map(self.id);
-        if let Some(conn) = self.conn.upgrade() {
-            conn.resume_work_done(work_done);
-        }
+        self.timeline.finish_map(self.id);
         (pending.callback)(if mapped {
             Ok(())
         } else {
