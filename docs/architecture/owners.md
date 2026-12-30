@@ -31,6 +31,7 @@ The build makes the list and writes it into the page as JSON. `scripts/first-fil
 Each file has one owner:
 
 - Scripts are links, and the browser gives them to the import that needs them. A link that failed leaves the page. The import then asks for the file again, and the usual check for an update sees that failure.
+- The kernel's code is a link too, for a `fetch`. The runtime downloads the file by itself, and the browser gives that request the link's download.
 - The terminal's Wasm files and the programs are `fetch` calls. The code that needs one takes it with `earlyFetch`, and its signal, stall check and retries apply from there on. An early download that failed or brought an error counts for nothing: the file is asked for again.
 - The support check runs in a Worker, which can only take its file out of the browser's cache. The runtime gives it five seconds, and on a slow line it would lose them behind the system's files. When the check starts, the page ends its own download if that still runs, because a browser can let the Worker wait for it. The page names no other Worker.
 
