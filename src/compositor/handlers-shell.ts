@@ -448,6 +448,7 @@ function handleSeat(
     const id = asUint(args[0])
     conn.objects.registerClient(id, InterfaceName.WlPointer, obj.version, seat, obj.id)
     seat.pointers.add(id)
+    conn.sendPointerInit(id)
     return
   }
   if (opcode === WlSeatRequest.GetKeyboard) {

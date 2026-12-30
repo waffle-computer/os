@@ -283,9 +283,10 @@ export class Settings {
     this.#restoring = { controller: this.#startup, wall, done }
     try {
       await done
-    } catch (error) {
-      // The picker sees the decode error. Automatic restoration can still fall back.
-      return error instanceof ImageTimeout
+    } catch {
+      // The picker sees the error. Automatic restoration can still fall back. Theme wallpapers
+      // are fixed files, so a failed load is temporary and the saved choice stays.
+      return true
     } finally {
       this.#restoring = undefined
     }

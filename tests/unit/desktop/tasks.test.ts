@@ -247,7 +247,10 @@ describe('the mapped Wayland task', () => {
     const second = spaces.current().workspaces[1]!.id
     spaces.move(WINDOW_ID, second)
     expect(taskHint(spaces, find(WINDOW_ID))).toBe('Desktop 2 · Minimized')
-    expect(await clientGets(p, () => click(WINDOW_ID, true))).toEqual(['keys enter ' + Id.Parent])
+    expect(await clientGets(p, () => click(WINDOW_ID, true))).toEqual([
+      'keys enter ' + Id.Parent,
+      'modifiers 0',
+    ])
     expect(spaces.current().activeWorkspaceId).toBe(second)
     expect(find(WINDOW_ID).windows[0]!.view).toMatchObject({ visible: true, minimized: false })
     click(App.Terminal)

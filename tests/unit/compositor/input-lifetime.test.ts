@@ -66,6 +66,7 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), down)).toEqual([
       'keys enter 10',
       'modifiers 0',
+      'modifiers 0',
       'key 30 down',
       'enter 10 at 1,1',
       'press',

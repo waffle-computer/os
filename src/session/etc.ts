@@ -195,7 +195,7 @@ async function outdated(root: RootedFilesystem, path: string, bytes: Uint8Array)
 async function draftPath(root: RootedFilesystem): Promise<string> {
   const draft = await stat(root, ETC_DRAFT)
   if (!draft) return ETC_DRAFT
-  if (draft.kind === Kind.Directory) throw conflict(ETC_DRAFT)
+  if (owned(draft, Kind.Directory)) throw conflict(ETC_DRAFT)
   if (!owned(draft, Kind.File, Mode.Data)) return ETC_DRAFT + '-' + crypto.randomUUID()
   await root.unlink(ETC_DRAFT)
   return ETC_DRAFT

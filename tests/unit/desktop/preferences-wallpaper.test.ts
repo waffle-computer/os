@@ -102,19 +102,29 @@ test('a custom selection survives admission and preference writes without exposi
   expect(resolveObjectURL(wall.url)).toBeUndefined()
 })
 
-test('the default is requested once after a missing custom image or a failed decode', async () => {
-  for (const key of [CUSTOM, selected!.key, fallback.key]) {
-    const app = start(key, async (url) => {
-      if (url !== fallback.url) throw new Error('Offline')
-    })
+test('the default is requested once and saved in place of a missing custom image', async () => {
+  for (const key of [CUSTOM, fallback.key]) {
+    const app = start(key)
     await app.settings.ready
-    const requests = key === selected!.key ? [selected!.url, fallback.url] : [fallback.url]
-    expect(app.requests).toEqual(requests)
+    expect(app.requests).toEqual([fallback.url])
     expect(app.background()).toContain(fallback.url)
     expect(app.settings.snapshot().wall).toBe(fallback)
     expect(app.saved().wall).toBe(fallback.key)
     app.settings.dispose()
   }
+})
+
+test('a wallpaper that could not be downloaded stays selected behind the default', async () => {
+  const app = start(selected!.key, async (url) => {
+    if (url === selected!.url) throw new Error('Offline')
+  })
+  const before = app.saved()
+  await app.settings.ready
+  expect(app.requests).toEqual([selected!.url, fallback.url])
+  expect(app.background()).toContain(fallback.url)
+  expect(app.settings.snapshot().wall).toBe(selected!)
+  expect(app.saved()).toEqual(before)
+  app.settings.dispose()
 })
 
 test('a bad custom image releases its URL and a failed default leaves the theme color', async () => {

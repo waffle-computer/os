@@ -223,6 +223,36 @@ wallpaperTest('a failed cache read keeps the photo for the next reload', async (
   await expectOriginal(page, first)
 })
 
+test('a wallpaper that cannot be downloaded comes back once its host answers', async ({
+  page,
+  context,
+}) => {
+  let offline = false
+  await context.route('https://raw.githubusercontent.com/**', (route) =>
+    offline
+      ? route.abort()
+      : route.fulfill({
+          contentType: 'image/webp',
+          headers: { 'cross-origin-resource-policy': 'cross-origin' },
+          body: original,
+        }),
+  )
+  const swirl = button(page, 'Swirl buck')
+  const background = page.locator('#desktop')
+  await swirl.click()
+  await expect(swirl).toHaveAttribute('aria-pressed', 'true')
+  const before = await saved(page)
+  offline = true
+  await page.reload()
+  await openAppearance(page)
+  await expect(background).toHaveCSS('background-image', /liftoff/)
+  await expect(swirl).toHaveAttribute('aria-pressed', 'true')
+  expect(await saved(page)).toEqual(before)
+  offline = false
+  await page.reload()
+  await expect(background).toHaveCSS('background-image', /swirl-buck/)
+})
+
 test('a failed save leaves the built-in selected and shows an error for My image', async ({
   page,
 }) => {
