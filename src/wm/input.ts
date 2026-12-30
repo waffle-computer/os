@@ -341,10 +341,15 @@ export interface KeyboardStateOptions {
 
 /** What a press or release changes for an app. Each key is named by its evdev code. */
 interface KeyChange<Key> {
-  /** Keys that were let go before this, which the browser did not tell. */
+  /** Keys that count as let go before this, since the browser would not tell of it. */
   readonly ended: readonly number[]
   readonly evdev: Key
   readonly masks: ModifierMasks
+}
+
+export interface KeyPress extends KeyChange<number> {
+  /** Whether the key also counts as let go right after this. */
+  readonly isOver: boolean
 }
 
 /** The keys that are held, and what the keyboard types. */
@@ -352,6 +357,8 @@ export class KeyboardStateTracker {
   readonly layout: KeyboardLayout
   readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
+  /** The last key, if its press was over at once. Only its repeats are presses too. */
+  #repeatable: string | null = null
   /** What the right Alt key was at its last press, if the browser said so. */
   #rightAlt: RightAltValue | null = null
   #group: LayoutGroupValue = LayoutGroup.Typed
@@ -394,18 +401,20 @@ export class KeyboardStateTracker {
   }
 
   /** The layout has the character of the press by the time this returns. */
-  onKeyDown(event: KeyEventLike): KeyChange<number> | null {
-    if (event.repeat) return null
-    const { code, key } = event
+  onKeyDown(event: KeyEventLike): KeyPress | null {
+    const { code, key, repeat } = event
     const evdev = mapKeyboardCodeToEvdev(code)
-    const isHeld = this.#heldCodes.has(code)
-    if (evdev === null || (isHeld && !this.#hidesRelease(event))) return null
-    this.#heldCodes.set(code, evdev)
+    const isOver = this.#hidesRelease(event)
+    if (evdev === null || (repeat && !(isOver && code === this.#repeatable))) return null
+    if (!isOver && this.#heldCodes.has(code)) return null
+    const ended = this.#endHiddenReleases(event)
+    if (!isOver) this.#heldCodes.set(code, evdev)
+    if (!MODIFIER_CODES.has(code)) this.#repeatable = isOver ? code : null
     if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
     const masks = this.#pressKeypad(event, this.deriveModifiers(event))
     this.#group = this.layout.press(this.#typedKey(event, masks))
     this.#masks = { ...masks, group: this.#group }
-    return { ended: isHeld ? [evdev] : [], evdev, masks: this.#masks }
+    return { ended, evdev, masks: this.#masks, isOver }
   }
 
   /** Has the layout learn when the keypad types. Returns the modifiers with which it does. */
@@ -467,15 +476,18 @@ export class KeyboardStateTracker {
     return { ended, evdev, masks: this.#masks }
   }
 
-  /** While Command is down, a Mac tells of no release but that of the modifier keys. */
+  /**
+   * While Command is down, a Mac tells of no release but that of the modifier keys. An app repeats
+   * a held key until it hears of its release, so none counts as held then. The browser's repeats
+   * are presses instead, and end when the key is let go.
+   */
   #hidesRelease({ code, metaKey }: KeyEventLike): boolean {
     return this.#options.isMac && metaKey && !MODIFIER_CODES.has(code)
   }
 
-  /** The last Command key ends all other keys: nobody will hear of those let go before it. */
+  /** Ends the keys that were held before Command. Its own release does so if its press was missed. */
   #endHiddenReleases({ code, metaKey }: KeyEventLike): readonly number[] {
-    const hasCommand = metaKey || COMMAND_CODES.some((command) => this.#heldCodes.has(command))
-    if (!this.#options.isMac || hasCommand || !COMMAND_CODES.includes(code)) return []
+    if (!this.#options.isMac || !(metaKey || COMMAND_CODES.includes(code))) return []
     const keys = Array.from(this.#heldCodes).filter(([held]) => !MODIFIER_CODES.has(held))
     for (const [held] of keys) this.#heldCodes.delete(held)
     return keys.map(([, evdev]) => evdev)
@@ -492,6 +504,7 @@ export class KeyboardStateTracker {
   releaseAll(): { releasedKeycodes: number[]; masks: ModifierMasks } {
     const releasedKeycodes = Array.from(this.#heldCodes.values())
     this.#heldCodes.clear()
+    this.#repeatable = null
     this.#masks = withoutModifiers(this.#group)
     return { releasedKeycodes, masks: this.#masks }
   }
