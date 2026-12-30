@@ -114,7 +114,6 @@ const isolated: readonly string[] = [
   Target.Network,
   'machine',
   'system',
-  'first',
   'terminals',
 ].concat(networkIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {

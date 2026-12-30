@@ -69,5 +69,6 @@ export function firstFiles(
     downloads: ['ghostty-vt.wasm', 'bridge.wasm'].map((name) => url(findAsset(bundle, name))),
     supportWorker: url(findWorker(bundle, 'support')),
     system,
+    kernel: url(findAsset(bundle, 'kernel.wasm')),
   }
 }

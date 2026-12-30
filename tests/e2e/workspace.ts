@@ -17,6 +17,7 @@ import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
 import { navigate, trackDocumentRoutes } from './navigation'
+import { trustVisibility } from './visibility'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,
@@ -372,6 +373,7 @@ async function runPersistentContext(
   try {
     trackDocumentRoutes(context)
     await typeLikeAMac(context)
+    await trustVisibility(context)
     await use(context)
   } finally {
     await context.close()

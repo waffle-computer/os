@@ -117,6 +117,7 @@ const FILES: EarlyFiles = {
   renderers: { webgl: ['/webgl.js'], webgpu: ['/webgpu.js'] },
   downloads: ['/emulator.wasm'],
   system: ['/runtime.js'],
+  kernel: '/kernel.wasm',
   supportWorker: '/support.js',
   programs: [{ url: PROGRAM, sha256: 'bash' }],
 }
@@ -200,6 +201,19 @@ test('the system comes after the terminal', async () => {
   await loadAll(page.links)
   expect(page.scripts()).toContain('/runtime.js')
   expect(page.fetched()).toEqual([...early, PROGRAM])
+})
+
+test('the kernel is there for a plain fetch of the runtime', async () => {
+  using page = await startPage()
+  expect(page.scripts()).not.toContain(FILES.kernel)
+  await loadAll(page.links)
+  expect(page.links.find(({ href }) => href === FILES.kernel)).toMatchObject({
+    rel: 'preload',
+    as: 'fetch',
+    crossOrigin: '',
+  })
+  // A `fetch` of the page's own would not be shared with the runtime's.
+  expect(page.fetched()).not.toContain(ORIGIN + FILES.kernel)
 })
 
 test('the page leaves out programs that are on the disk', async () => {

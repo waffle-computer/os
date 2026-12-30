@@ -120,11 +120,15 @@ async function openBeforeInit(page: Page) {
 }
 
 /** The page answers init only once init stopped waiting and runs its shell on `/dev/console`. */
-async function openWithoutInit(page: Page) {
+async function startWithoutInit(page: Page) {
   const init = await openBeforeInit(page)
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
   await expect.poll(() => loginShells(page), { timeout: 60_000 }).toHaveLength(1)
   await init.answer()
+}
+
+async function openWithoutInit(page: Page) {
+  await startWithoutInit(page)
   await ready(page)
 }
 
@@ -177,6 +181,15 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
 
 /** Boots with a startup file that runs until `open`, so that the first prompt waits for it. */
 async function gatePrompt(page: Page) {
+  const release = await holdPrompts(page)
+  await page.reload()
+  await loaded(page)
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
+  return release
+}
+
+/** From the next start on, no shell prompts until the function that this returns is called. */
+async function holdPrompts(page: Page) {
   const gate = '/tmp/first-prompt'
   await openDesktop(page)
   const { code } = await runShellCapture(
@@ -186,9 +199,6 @@ async function gatePrompt(page: Page) {
   expect(code).toBe(0)
   const session = await current(page)
   expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
-  await page.reload()
-  await loaded(page)
-  await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
   return async () => {
     const live = await current(page)
     await live.evaluate(
@@ -398,7 +408,8 @@ test.describe('init gave up on the page', () => {
   }
 
   test('a shell waiting for its first prompt is starting, and never ended', async ({ page }) => {
-    const release = await gatePrompt(page)
+    const release = await holdPrompts(page)
+    await startWithoutInit(page)
     await expectStarting(page)
     await release()
     await ready(page)

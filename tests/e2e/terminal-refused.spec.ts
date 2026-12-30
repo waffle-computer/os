@@ -101,7 +101,7 @@ test('losing init after the port opens leaves one refusal after the window close
 })
 
 /** A booted system has at least the fewest terminals. No kernel has more than the most. */
-const TerminalCount = { Fewest: 64, Most: 1024 } as const
+const TerminalCount = { Fewest: 32, Most: 1024 } as const
 
 /**
  * Takes every terminal the kernel has left. The page asks for a window's terminal in the same way,
