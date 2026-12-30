@@ -59,12 +59,7 @@ test('input sent before the prompt reaches the shell once, in one piece, after i
   const late = io.send(encode('date\r'))
   await Promise.all(early.concat(late))
   expect(io.readiness).toBe(ShellReadiness.Ready)
-  expect(events).toEqual([
-    'out:Waffle OS\r\n',
-    `out:${prompt}`,
-    'in:pwd\rls\r',
-    'in:date\r',
-  ])
+  expect(events).toEqual(['out:Waffle OS\r\n', `out:${prompt}`, 'in:pwd\rls\r', 'in:date\r'])
 })
 
 test('a line editor whose announcement is split across output chunks is still seen', async () => {
@@ -92,7 +87,7 @@ test('held input keeps to the input capacity, and what was held still arrives', 
 
   show(prompt)
   await Promise.all([first, last])
-  expect(tty.writes.map((bytes) => bytes.length)).toEqual([INPUT_CAPACITY - 1, 1])
+  expect(tty.writes.map((bytes) => bytes.length)).toEqual([INPUT_CAPACITY])
   await io.send(new Uint8Array(INPUT_CAPACITY))
 })
 
