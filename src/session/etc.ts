@@ -135,7 +135,7 @@ const DEFAULT_PASSWD = [
 
 const DEFAULT_GROUP = ['root:x:0:', 'user:x:1000:', ''].join('\n')
 
-const DEFAULT_HOSTNAME = 'waffle\n'
+const DEFAULT_HOSTNAME = 'localhost\n'
 
 function buildOsRelease(release: string): string {
   const safeRelease = release.replace(/["\\\n\r]/g, '')

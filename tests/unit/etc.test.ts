@@ -12,7 +12,7 @@ test('writeEtc writes the default /etc files', async () => {
   await writeEtc(fs, 'programs-v0.0.39', signal)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/init.toml')).bytes)).toBe(DEFAULT_INIT_TOML)
-    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('localhost\n')
     expect(decode((await root.readFile('etc/passwd')).bytes)).toContain('user:x:1000:1000:')
     expect(decode((await root.readFile('etc/group')).bytes)).toContain('user:x:1000:')
     expect(decode((await root.readFile('etc/os-release')).bytes)).toContain('programs-v0.0.39')
@@ -79,7 +79,7 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   await writeEtc({ root: open }, 'programs-v0.0.40', signal)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
-    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('localhost\n')
   })
 })
 
