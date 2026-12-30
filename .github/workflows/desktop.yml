@@ -16,6 +16,7 @@ on:
       - scripts/preview-build.ts
       - scripts/preview-contract.ts
       - scripts/preview-server.ts
+      - scripts/request-log.ts
       - src/clipboard.ts
       - src/desktop/**
       - src/option-key.ts
@@ -37,7 +38,7 @@ permissions:
 jobs:
   desktop-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -45,15 +46,24 @@ jobs:
       - uses: ./.github/actions/playwright
         with:
           browsers: chromium webkit
-      - run: bun run desktop:e2e
+      # Playwright stops before the step's limit, so it can still write the trace of the open test.
+      # The step's limit stops a Playwright that hangs, before the job's limit cancels the upload too.
+      - run: bun run desktop:e2e --global-timeout=900000 2> desktop-e2e.stderr.log
+        timeout-minutes: 17
         env: &browser-output
           DEBUG: pw:browser
-      - run: bun run desktop:smoke
+      - run: bun run desktop:smoke --global-timeout=180000 2> desktop-smoke.stderr.log
+        timeout-minutes: 5
         env: *browser-output
+      - name: Show errors other than the browser's own output
+        if: failure() || cancelled()
+        run: grep -hv 'pw:browser' desktop-*.stderr.log || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() || cancelled()
         with:
           name: desktop-test-results
-          path: test-results
+          path: |
+            test-results
+            desktop-*.stderr.log
           if-no-files-found: ignore
           retention-days: 7

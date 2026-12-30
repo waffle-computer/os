@@ -29,7 +29,8 @@ export default defineConfig({
         command: development
           ? `bun run desktop:dev --host ${host} --port ${port} --strictPort`
           : 'bun run desktop:serve',
-        env: { PORT: port, HOST: host, REQUEST_LOG: 'test-results/desktop-server.log' },
+        // The port keeps the logs of runs side by side apart. Vite's server writes none.
+        env: { PORT: port, HOST: host, REQUEST_LOG: `test-results/desktop-server-${port}.log` },
         url: baseURL,
         reuseExistingServer: false,
       },
