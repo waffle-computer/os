@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fetchVerifiedCatalog, selectFamilies } from '../../scripts/release-pin.ts'
 
 const APP_WASM = new Set(['ghostty-vt', 'bridge', 'canvas-compose', 'canvas-compose-scalar'])
-const RUNTIME_WASM = new Set(['wafflify'])
+const RUNTIME_WASM = new Set(['wafflify', 'kernel', 'kernel-lanes'])
 
 test('guest payloads stay on the release origin instead of bundling into dist/assets', () => {
   const files = readdirSync('dist/assets')
