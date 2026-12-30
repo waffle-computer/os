@@ -9,6 +9,11 @@ use waffle_gpu_sys::{
     WaffleRuntimeGpu, WireError, WireHandle, WireWriter, decode_completions, op,
 };
 
+mod maps;
+
+use maps::MapQueue;
+pub use maps::{MAP_PART_BYTES, MAX_WRITE_MAP_BYTES};
+
 const AUTO_FLUSH_THRESHOLD_BYTES: usize = 1024 * 1024;
 const INITIAL_COMPLETION_BUF_BYTES: usize = 16 * 1024;
 const MAX_COMPLETION_BUF_BYTES: usize = 1024 * 1024;
@@ -103,6 +108,7 @@ struct ConnectionInner {
     failed_surfaces: HashSet<WireHandle>,
     uncaptured_handlers: HashMap<WireHandle, UncapturedErrorCallback>,
     device_lost_handlers: HashMap<WireHandle, DeviceLostCallback>,
+    maps: MapQueue,
 }
 
 impl ConnectionInner {
@@ -127,6 +133,7 @@ impl ConnectionInner {
             failed_surfaces: HashSet::new(),
             uncaptured_handlers: HashMap::new(),
             device_lost_handlers: HashMap::new(),
+            maps: MapQueue::default(),
         }
     }
 
@@ -421,7 +428,9 @@ impl ConnectionInner {
     }
 
     fn has_pending_waiters(&self) -> bool {
-        !self.token_callbacks.is_empty() || !self.internal_callbacks.is_empty()
+        !self.token_callbacks.is_empty()
+            || !self.internal_callbacks.is_empty()
+            || self.maps.is_waiting()
     }
 
     fn try_enter_user_drain(&mut self, thread: std::thread::ThreadId, allow_reentry: bool) -> bool {
@@ -562,8 +571,6 @@ impl Drop for ConnectionDriver {
 pub struct GpuConnection {
     transport: Arc<dyn RuntimeGpuTransport>,
     inner: Mutex<ConnectionInner>,
-    /// Buffer maps whose callbacks have not run yet. A device wait covers them too.
-    maps_in_flight: AtomicUsize,
     /// Active poller-capable handles (`ConnectionDriver`).
     drivers: AtomicUsize,
 }
@@ -585,7 +592,6 @@ impl GpuConnection {
         Arc::new(Self {
             transport,
             inner: Mutex::new(ConnectionInner::new()),
-            maps_in_flight: AtomicUsize::new(0),
             drivers: AtomicUsize::new(0),
         })
     }
@@ -599,18 +605,6 @@ impl GpuConnection {
     pub fn open(&self) -> Result<(), ConnectionError> {
         let mut inner = self.inner.lock().unwrap();
         inner.ensure_open(self.transport.as_ref()).map(|_| ())
-    }
-
-    pub fn map_started(&self) {
-        self.maps_in_flight.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub fn map_settled(&self) {
-        self.maps_in_flight.fetch_sub(1, Ordering::AcqRel);
-    }
-
-    pub fn maps_in_flight(&self) -> usize {
-        self.maps_in_flight.load(Ordering::Acquire)
     }
 
     pub fn alloc_handle(&self) -> Result<WireHandle, ConnectionError> {
@@ -757,6 +751,11 @@ impl GpuConnection {
             )
         };
         drop(removed);
+    }
+
+    /// Runs user callbacks that became ready outside a poll, unless a drain already does so.
+    pub fn run_ready_callbacks(&self) {
+        self.drain_ready_user_callbacks(false);
     }
 
     fn drain_ready_user_callbacks(&self, allow_reentry: bool) {
@@ -910,14 +909,15 @@ impl GpuConnection {
         }
     }
 
-    /// Copy-once read of a payload arena handle returned in a completion record. A terminal
+    /// Copy-once read of a payload arena handle returned in a completion record. An empty result
+    /// has a null handle, and every other handle keeps its slot until it is read here. A terminal
     /// transport error fails the connection and settles all outstanding callbacks outside locks.
     pub fn read_payload(
         &self,
         handle: WireHandle,
         length: u32,
     ) -> Result<Vec<u8>, ConnectionError> {
-        if handle.is_null() || length == 0 {
+        if handle.is_null() {
             return Ok(Vec::new());
         }
         let conn_id = self.ensure_open_conn()?;

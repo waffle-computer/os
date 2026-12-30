@@ -6,6 +6,7 @@ pub mod convert;
 pub mod device;
 pub mod encoder;
 pub mod instance;
+mod map_request;
 pub mod resources;
 pub mod surface;
 pub mod wayland;

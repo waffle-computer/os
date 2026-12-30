@@ -1075,8 +1075,9 @@ impl DeviceInterface for WaffleDevice {
                 return Err(PollError::CantWait);
             }
             let maps_in_flight = self.inner.conn.maps_in_flight();
+            // A wait for the newest submission covers the maps too: no later work can hold them up.
             let target_done =
-                progress.completed >= target && (submission_index.is_some() || maps_in_flight == 0);
+                progress.completed >= target && (target < submitted || maps_in_flight == 0);
             if target_done {
                 let idle = progress.is_idle() && maps_in_flight == 0;
                 return Ok(if idle {
@@ -1355,7 +1356,7 @@ impl QueueInterface for WaffleQueueRef {
             conn.enqueue_user_callback(Box::new(move |_| callback()));
             return;
         }
-        conn.register_token_callback(token, Box::new(move |_| callback()));
+        conn.register_token_callback(token, conn.after_started_maps(callback));
         let _ = conn.flush();
     }
 
