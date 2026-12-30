@@ -1,5 +1,6 @@
 //! Maps that are larger or more numerous than the runtime's payload arena takes at once.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -280,41 +281,69 @@ fn a_forced_instance_poll_finishes_a_read_in_parts() {
     assert_eq!(*events.lock().unwrap(), ["mapped"]);
 }
 
+/// Two buffers to read, `first` in two parts and `second` in many. `earlier` writes to `first`.
+struct TwoReads {
+    rig: Rig,
+    events: Events,
+    first: wgpu::Buffer,
+    second: wgpu::Buffer,
+    earlier: wgpu::SubmissionIndex,
+}
+
+impl TwoReads {
+    fn new(binding_id: u32) -> Self {
+        let rig = rig(binding_id);
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let first = rig.buffer(TWO_PARTS_BYTES, usage);
+        let second = rig.buffer(PICTURE_BYTES, usage);
+        let earlier = rig.submit_write(&first);
+        Self {
+            rig,
+            events: Events::default(),
+            first,
+            second,
+            earlier,
+        }
+    }
+
+    fn read_first(&self) {
+        let names = ["first", "no first"];
+        map(&self.first, wgpu::MapMode::Read, &self.events, names);
+    }
+
+    fn read_second(&self) {
+        let names = ["second", "no second"];
+        map(&self.second, wgpu::MapMode::Read, &self.events, names);
+    }
+
+    fn assert_events(&self, expected: &[&str]) {
+        assert_eq!(*self.events.lock().unwrap(), expected);
+    }
+}
+
 #[test]
 fn a_wait_for_a_submission_finishes_its_own_maps_only() {
-    let rig = rig(48);
-    let events = Events::default();
-    let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
-    let first = rig.buffer(TWO_PARTS_BYTES, usage);
-    let second = rig.buffer(PICTURE_BYTES, usage);
-    let earlier = rig.submit_write(&first);
-    map(&first, wgpu::MapMode::Read, &events, ["first", "no first"]);
-    rig.on_work_done(&events, "first done");
-    let later = rig.submit_write(&second);
-    let names = ["second", "no second"];
-    map(&second, wgpu::MapMode::Read, &events, names);
-    rig.on_work_done(&events, "second done");
-    assert!(!rig.wait_for(&earlier).is_queue_empty());
-    assert_eq!(*events.lock().unwrap(), ["first", "first done"]);
+    let reads = TwoReads::new(48);
+    let rig = &reads.rig;
+    reads.read_first();
+    rig.on_work_done(&reads.events, "first done");
+    let later = rig.submit_write(&reads.second);
+    reads.read_second();
+    rig.on_work_done(&reads.events, "second done");
+    assert!(!rig.wait_for(&reads.earlier).is_queue_empty());
+    reads.assert_events(&["first", "first done"]);
     assert!(rig.wait_for(&later).is_queue_empty());
-    let expected = ["first", "first done", "second", "second done"];
-    assert_eq!(*events.lock().unwrap(), expected);
+    reads.assert_events(&["first", "first done", "second", "second done"]);
 }
 
 #[test]
 fn a_map_belongs_to_the_last_submission_that_used_its_buffer() {
-    let rig = rig(49);
-    let events = Events::default();
-    let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
-    let first = rig.buffer(TWO_PARTS_BYTES, usage);
-    let second = rig.buffer(PICTURE_BYTES, usage);
-    let earlier = rig.submit_write(&first);
-    rig.submit_write(&second);
-    map(&first, wgpu::MapMode::Read, &events, ["first", "no first"]);
-    let names = ["second", "no second"];
-    map(&second, wgpu::MapMode::Read, &events, names);
-    assert!(!rig.wait_for(&earlier).is_queue_empty());
-    assert_eq!(*events.lock().unwrap(), ["first"]);
+    let reads = TwoReads::new(49);
+    reads.rig.submit_write(&reads.second);
+    reads.read_first();
+    reads.read_second();
+    assert!(!reads.rig.wait_for(&reads.earlier).is_queue_empty());
+    reads.assert_events(&["first"]);
 }
 
 #[test]
@@ -466,4 +495,129 @@ fn a_waiting_thread_lets_another_one_ask_for_the_next_map() {
     releasing.join().unwrap();
     assert!(waiting.join().unwrap().unwrap().is_queue_empty());
     assert_eq!(*events.lock().unwrap(), ["mapped"; 2]);
+}
+
+/// Reads a buffer again from every map callback, like a program that reads back each frame. It
+/// stops at `ROUND_LIMIT`, so a wait that follows the new maps ends too.
+#[derive(Clone)]
+struct Readback {
+    queue: Option<wgpu::Queue>,
+    buffer: wgpu::Buffer,
+    rounds: Arc<AtomicUsize>,
+}
+
+const ROUND_LIMIT: usize = 200;
+
+impl Readback {
+    fn start(rig: &Rig, submits: bool) -> Self {
+        let readback = Self {
+            queue: submits.then(|| rig.queue.clone()),
+            buffer: rig.buffer(48, wgpu::BufferUsages::MAP_READ),
+            rounds: Arc::default(),
+        };
+        readback.read();
+        readback
+    }
+
+    fn read(&self) {
+        let readback = self.clone();
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |_| {
+                if readback.rounds.fetch_add(1, Ordering::Relaxed) + 1 == ROUND_LIMIT {
+                    return;
+                }
+                readback.buffer.unmap();
+                if let Some(queue) = &readback.queue {
+                    queue.submit([]);
+                }
+                readback.read();
+            });
+    }
+
+    fn take_rounds(&self) -> usize {
+        self.rounds.swap(0, Ordering::Relaxed)
+    }
+}
+
+/// Rounds of a readback during one forced or indefinite wait of each kind.
+fn rounds_of_each_wait(submits: bool) -> [usize; 3] {
+    let waits: [fn(&Rig); 3] = [
+        |rig| {
+            rig.instance.poll_all(true);
+        },
+        |rig| {
+            rig.wait();
+        },
+        |rig| {
+            rig.wait_for(&rig.queue.submit([]).unwrap());
+        },
+    ];
+    waits.map(|wait| {
+        let rig = rig(56);
+        let readback = Readback::start(&rig, submits);
+        wait(&rig);
+        readback.take_rounds()
+    })
+}
+
+#[test]
+fn waits_leave_out_what_a_callback_submits_and_maps() {
+    assert_eq!(rounds_of_each_wait(true), [1; 3]);
+}
+
+#[test]
+fn waits_leave_out_a_map_that_a_callback_starts() {
+    assert_eq!(rounds_of_each_wait(false), [1; 3]);
+}
+
+#[test]
+fn a_lost_connection_ends_a_wait_although_every_callback_maps_again() {
+    let rig = rig(57);
+    let readback = Readback::start(&rig, true);
+    rig.gpu.state.lock().unwrap().fail_completions = true;
+    assert!(rig.instance.poll_all(true));
+    assert_eq!(readback.take_rounds(), 1);
+    assert!(
+        rig.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .is_err()
+    );
+    assert_eq!(readback.take_rounds(), 1);
+}
+
+#[test]
+fn a_forced_wait_runs_the_work_done_callbacks_that_exist() {
+    let rig = rig(58);
+    let events = Events::default();
+    rig.queue.submit([]);
+    rig.on_work_done(&events, "first");
+    rig.on_work_done(&events, "second");
+    assert!(rig.instance.poll_all(true));
+    assert_eq!(*events.lock().unwrap(), ["first", "second"]);
+}
+
+#[test]
+fn a_work_done_callback_can_wait_for_its_own_submission() {
+    let rig = rig(59);
+    let events = Events::default();
+    // The second read doesn't fit beside the first. The reply to the first makes room for it.
+    let reads = [(); 2].map(|()| rig.buffer(400 * 1024, wgpu::BufferUsages::MAP_READ));
+    for buffer in &reads {
+        read(buffer, &events);
+    }
+    drop(reads);
+    assert_eq!(*events.lock().unwrap(), ["failed"; 2]);
+    let submission = rig.queue.submit([]).unwrap();
+    let (device, done) = (rig.device.clone(), events.clone());
+    rig.queue.on_submitted_work_done(move || {
+        let waited = device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(Duration::from_secs(1)),
+        });
+        let name = if waited.is_ok() { "waited" } else { "timeout" };
+        done.lock().unwrap().push(name);
+    });
+    rig.wait();
+    assert_eq!(*events.lock().unwrap(), ["failed", "failed", "waited"]);
 }

@@ -181,9 +181,11 @@ impl AdapterInterface for WaffleAdapter {
                 .and_then(|b| convert::decode_limits_payload(&b).ok())
                 .unwrap_or_else(|| req_limits.clone());
 
+            let timeline = Arc::default();
+            conn.add_timeline(&timeline);
             let queue = Arc::new(WaffleQueue {
                 inner: OwnedGpuHandle::new(conn.clone(), object_kind::QUEUE, queue_handle),
-                timeline: Arc::default(),
+                timeline,
                 _driver: driver.clone(),
             });
             let device = WaffleDevice {
@@ -282,7 +284,6 @@ impl WaffleDevice {
         self.inner
             .conn
             .poll(timeout_ns)
-            .map(|_| ())
             .map_err(|_| PollError::CantWait)
     }
 
@@ -1063,10 +1064,10 @@ impl DeviceInterface for WaffleDevice {
             });
         };
         let submitted = timeline.submitted();
-        let target = submission_index.unwrap_or(submitted);
-        if target > submitted {
-            return Err(PollError::WrongSubmissionIndex(target, submitted));
+        if let Some(index) = submission_index.filter(|index| *index > submitted) {
+            return Err(PollError::WrongSubmissionIndex(index, submitted));
         }
+        let target = timeline.wait_target(submission_index);
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         // Deliver what has already arrived before deciding whether to wait.
         self.pump(Duration::ZERO)?;
@@ -1323,7 +1324,7 @@ impl QueueInterface for WaffleQueueRef {
             return;
         }
         let callback = Box::new(move |_| callback());
-        let callback = self.queue.timeline.after_started_maps(callback);
+        let callback = self.queue.timeline.start_work_done(callback);
         conn.register_token_callback(token, callback);
         let _ = conn.flush();
     }

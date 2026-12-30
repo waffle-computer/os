@@ -174,8 +174,14 @@ impl MapRequest {
         Some(pending.next_part_bytes())
     }
 
+    /// The callback for a map whose next part was never asked for. It does nothing if the map was
+    /// canceled.
+    pub(crate) fn into_failure(self) -> TokenCallback {
+        Box::new(move |_| self.finish(false))
+    }
+
     /// Ends the map and runs its callback, unless it was canceled.
-    pub(crate) fn finish(self, mapped: bool) {
+    fn finish(self, mapped: bool) {
         let mut state = self.mapping.lock().unwrap();
         if state.pending_map(self.id).is_none() {
             return;

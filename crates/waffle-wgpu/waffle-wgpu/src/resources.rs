@@ -490,7 +490,7 @@ impl BufferInterface for WaffleBuffer {
         self.cancel_pending_map();
         let conn = &self.inner.conn;
         let too_large = range.end.saturating_sub(range.start) > MAX_WRITE_MAP_BYTES;
-        if mode == MapMode::Write && too_large {
+        if conn.is_closed() || (mode == MapMode::Write && too_large) {
             conn.enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
             return;
         }

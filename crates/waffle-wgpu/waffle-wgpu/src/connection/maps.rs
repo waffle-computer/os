@@ -34,8 +34,8 @@ pub(super) struct MapQueue {
 }
 
 impl MapQueue {
-    pub(super) fn in_flight(&self) -> bool {
-        self.replies > 0 || !self.waiting.is_empty()
+    pub(super) fn take_waiting(&mut self) -> impl Iterator<Item = MapRequest> + use<> {
+        core::mem::take(&mut self.waiting).into_iter()
     }
 
     fn reply_done(&mut self) {
@@ -62,6 +62,7 @@ impl GpuConnection {
     pub(crate) fn request_map(&self, request: MapRequest) {
         self.inner.lock().unwrap().maps.waiting.push_back(request);
         self.send_admitted_maps();
+        self.run_ready_callbacks();
     }
 
     /// Reports that the reply to one part has left the arena. The next part of the same read goes
@@ -82,8 +83,10 @@ impl GpuConnection {
             let Err(unsent) = request.send(self) else {
                 continue;
             };
-            self.inner.lock().unwrap().maps.reply_done();
-            self.enqueue_user_callback(Box::new(move |_| unsent.finish(false)));
+            // This can run in the middle of a batch, so it leaves the callback to the next drain.
+            let mut inner = self.inner.lock().unwrap();
+            inner.maps.reply_done();
+            inner.push_failed_call(unsent.into_failure());
         }
     }
 

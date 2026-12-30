@@ -26,14 +26,22 @@ struct State {
     submitted: u64,
     completed: u64,
     failed_from: Option<u64>,
-    next_map_id: u64,
-    /// Maps whose callback has not run yet, oldest first, with the submission they belong to.
+    /// Numbers maps and work-done callbacks in the order they were started.
+    next_id: u64,
+    /// Maps whose callback has not started, by ID, with the submission they belong to.
     maps: BTreeMap<u64, u64>,
+    /// The same for work-done callbacks.
+    work_done: BTreeMap<u64, u64>,
     /// Work-done callbacks behind an unfinished map, with the first map ID they don't wait for.
     held_work_done: VecDeque<(u64, TokenCallback)>,
 }
 
 impl State {
+    fn take_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
     fn has_map_before(&self, id: u64) -> bool {
         self.maps
             .first_key_value()
@@ -41,8 +49,18 @@ impl State {
     }
 }
 
-/// A submission counts as done once the runtime finished it and the callbacks of its maps ran. A
-/// large read takes several replies, so the maps can finish long after the work.
+/// What a wait covers: the work that exists when it starts. Callbacks can start more work, and a
+/// wait that followed it might never end.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WaitTarget {
+    submission: u64,
+    /// First ID of the maps and work-done callbacks that started later.
+    next_id: u64,
+}
+
+/// A submission counts as done once the runtime finished it and the callbacks of its maps and its
+/// work-done callbacks have started. A large read takes several replies, so that can be long after
+/// the work.
 #[derive(Default)]
 pub(crate) struct Timeline {
     state: Mutex<State>,
@@ -56,6 +74,7 @@ impl std::fmt::Debug for Timeline {
             .field("completed", &state.completed)
             .field("failed_from", &state.failed_from)
             .field("maps", &state.maps)
+            .field("work_done", &state.work_done)
             .finish()
     }
 }
@@ -82,24 +101,37 @@ impl Timeline {
         self.state.lock().unwrap().submitted
     }
 
-    pub(crate) fn has_failed(&self, target: u64) -> bool {
-        let failed_from = self.state.lock().unwrap().failed_from;
-        failed_from.is_some_and(|first| target >= first)
+    /// Everything up to `submission`, or up to the newest one.
+    pub(crate) fn wait_target(&self, submission: Option<u64>) -> WaitTarget {
+        let state = self.state.lock().unwrap();
+        WaitTarget {
+            submission: submission.unwrap_or(state.submitted),
+            next_id: state.next_id,
+        }
     }
 
-    pub(crate) fn is_done(&self, target: u64) -> bool {
+    pub(crate) fn has_failed(&self, target: WaitTarget) -> bool {
+        let failed_from = self.state.lock().unwrap().failed_from;
+        failed_from.is_some_and(|first| target.submission >= first)
+    }
+
+    pub(crate) fn is_done(&self, target: WaitTarget) -> bool {
         let state = self.state.lock().unwrap();
-        state.completed >= target && state.maps.values().all(|submission| *submission > target)
+        let mut callbacks = state
+            .maps
+            .range(..target.next_id)
+            .chain(state.work_done.range(..target.next_id));
+        state.completed >= target.submission
+            && callbacks.all(|(_, submission)| *submission > target.submission)
     }
 
     pub(crate) fn is_idle(&self) -> bool {
-        self.is_done(self.submitted())
+        self.is_done(self.wait_target(None))
     }
 
     pub(crate) fn start_map(&self, last_use: &LastUse) -> u64 {
         let mut state = self.state.lock().unwrap();
-        let id = state.next_map_id;
-        state.next_map_id += 1;
+        let id = state.take_id();
         state.maps.insert(id, last_use.submission());
         id
     }
@@ -115,6 +147,7 @@ impl Timeline {
                 state.held_work_done.push_front((id, callback));
                 break;
             }
+            state.work_done.remove(&id);
             released.push(callback);
         }
         released
@@ -122,11 +155,15 @@ impl Timeline {
 
     /// Wraps a work-done callback so that it runs after the callbacks of all maps started by now,
     /// as `wgpu` promises.
-    pub(crate) fn after_started_maps(self: &Arc<Self>, callback: TokenCallback) -> TokenCallback {
-        let next_id = self.state.lock().unwrap().next_map_id;
+    pub(crate) fn start_work_done(self: &Arc<Self>, callback: TokenCallback) -> TokenCallback {
+        let mut state = self.state.lock().unwrap();
+        let id = state.take_id();
+        let submitted = state.submitted;
+        state.work_done.insert(id, submitted);
+        drop(state);
         let timeline = self.clone();
         Box::new(move |record| {
-            if let Some(callback) = timeline.hold_behind_maps(next_id, callback) {
+            if let Some(callback) = timeline.hold_behind_maps(id, callback) {
                 callback(record);
             }
         })
@@ -136,6 +173,7 @@ impl Timeline {
     fn hold_behind_maps(&self, id: u64, callback: TokenCallback) -> Option<TokenCallback> {
         let mut state = self.state.lock().unwrap();
         if state.held_work_done.is_empty() && !state.has_map_before(id) {
+            state.work_done.remove(&id);
             return Some(callback);
         }
         state.held_work_done.push_back((id, callback));

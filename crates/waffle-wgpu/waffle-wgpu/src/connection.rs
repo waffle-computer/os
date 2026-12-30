@@ -2,12 +2,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use waffle_gpu_sys::{
     CompletionBody, CompletionRecord, MAX_HANDLES, RuntimeGpuTransport, TransportError,
     WaffleRuntimeGpu, WireError, WireHandle, WireWriter, decode_completions, op,
 };
+
+use crate::map_request::MapRequest;
+use crate::timeline::Timeline;
 
 mod maps;
 
@@ -99,6 +102,13 @@ struct ConnectionInner {
     /// User callbacks whose completion has arrived, queued so earlier callbacks can cancel later
     /// ones or re-enter `poll()` without deadlocking.
     ready_user_callbacks: VecDeque<DeferredCallback>,
+    /// Callbacks of calls that failed at once inside a user callback. They run in the next drain,
+    /// so a callback that tries again and again can't keep one drain going for ever.
+    next_drain: VecDeque<DeferredCallback>,
+    /// Set by `shutdown`, after which nothing polls.
+    shut_down: bool,
+    /// The queues of all devices, for waits that cover the whole connection.
+    timelines: Vec<Weak<Timeline>>,
     /// Tracks the thread currently draining `ready_user_callbacks` and its reentrant nesting
     /// depth, so competing threads and re-entrant failure paths defer to the active owner while
     /// same-thread nested polls still make progress.
@@ -127,6 +137,9 @@ impl ConnectionInner {
             token_callbacks: BTreeMap::new(),
             cancelled_callbacks: HashMap::new(),
             ready_user_callbacks: VecDeque::new(),
+            next_drain: VecDeque::new(),
+            shut_down: false,
+            timelines: Vec::new(),
             active_drain: None,
             frame_credits: HashMap::new(),
             lost_surfaces: HashSet::new(),
@@ -247,21 +260,27 @@ impl ConnectionInner {
         }
         let records = decode_completions(&self.completion_buf[..written])?;
         let mut internal = Vec::new();
+        let mut canceled = Vec::new();
         for record in records {
-            self.route_record(record, &mut internal);
+            self.route_record(record, &mut internal, &mut canceled);
         }
+        // The submissions of the whole batch count before anything that could run user code.
+        internal.extend(canceled);
         Ok(internal)
     }
 
-    fn route_record(&mut self, record: CompletionRecord, internal: &mut Vec<DeferredCallback>) {
+    fn route_record(
+        &mut self,
+        record: CompletionRecord,
+        internal: &mut Vec<DeferredCallback>,
+        canceled: &mut Vec<DeferredCallback>,
+    ) {
         let token = record.header.token;
         if token != 0 {
-            if let Some(cb) = self
-                .internal_callbacks
-                .remove(&token)
-                .or_else(|| self.cancelled_callbacks.remove(&token))
-            {
+            if let Some(cb) = self.internal_callbacks.remove(&token) {
                 internal.push(DeferredCallback::Token { token, cb, record });
+            } else if let Some(cb) = self.cancelled_callbacks.remove(&token) {
+                canceled.push(DeferredCallback::Token { token, cb, record });
             } else if let Some(cb) = self.token_callbacks.remove(&token) {
                 self.ready_user_callbacks
                     .push_back(DeferredCallback::Token { token, cb, record });
@@ -321,6 +340,28 @@ impl ConnectionInner {
             .into_values()
             .map(DeferredCallback::Settled);
         self.ready_user_callbacks.extend(settled);
+        let unsent = self.maps.take_waiting().map(MapRequest::into_failure);
+        self.ready_user_callbacks
+            .extend(unsent.map(DeferredCallback::Settled));
+    }
+
+    /// Queues the callback of a call that failed at once.
+    fn push_failed_call(&mut self, callback: TokenCallback) {
+        let thread = std::thread::current().id();
+        let inside_callback = self
+            .active_drain
+            .as_ref()
+            .is_some_and(|drain| drain.owner == thread);
+        let queue = if inside_callback {
+            &mut self.next_drain
+        } else {
+            &mut self.ready_user_callbacks
+        };
+        queue.push_back(DeferredCallback::Settled(callback));
+    }
+
+    fn has_ready_callbacks(&self) -> bool {
+        !self.ready_user_callbacks.is_empty() || !self.next_drain.is_empty()
     }
 
     /// Marks the connection closed/failed and stages every pending internal and user callback to
@@ -362,8 +403,7 @@ impl ConnectionInner {
 
     fn register_user_callback(&mut self, token: u32, callback: TokenCallback) -> bool {
         if self.closed_reason.is_some() {
-            self.ready_user_callbacks
-                .push_back(DeferredCallback::Settled(callback));
+            self.push_failed_call(callback);
             return true;
         }
         if let Some(record) = self.ready_replies.remove(&token) {
@@ -413,6 +453,7 @@ impl ConnectionInner {
     }
 
     fn take_shutdown_state(&mut self, transport: &dyn RuntimeGpuTransport) -> ShutdownState {
+        self.shut_down = true;
         let was_open = self.closed_reason.is_none();
         if was_open {
             self.closed_reason = Some(0);
@@ -434,6 +475,14 @@ impl ConnectionInner {
     }
 
     fn try_enter_user_drain(&mut self, thread: std::thread::ThreadId, allow_reentry: bool) -> bool {
+        let entered = self.count_user_drain(thread, allow_reentry);
+        if entered {
+            self.ready_user_callbacks.append(&mut self.next_drain);
+        }
+        entered
+    }
+
+    fn count_user_drain(&mut self, thread: std::thread::ThreadId, allow_reentry: bool) -> bool {
         match self.active_drain.as_mut() {
             None => {
                 self.active_drain = Some(CallbackDrain {
@@ -468,6 +517,14 @@ impl ConnectionInner {
         }
         self.leave_user_drain();
         None
+    }
+
+    /// Callbacks that will never run, because the last drain after `shutdown` has ended.
+    fn take_abandoned_callbacks(&mut self) -> VecDeque<DeferredCallback> {
+        if !self.shut_down || self.active_drain.is_some() {
+            return VecDeque::new();
+        }
+        core::mem::take(&mut self.next_drain)
     }
 }
 
@@ -679,11 +736,7 @@ impl GpuConnection {
 
     /// Enqueues an immediately settled user callback through the same FIFO and drain owner.
     pub fn enqueue_user_callback(&self, callback: TokenCallback) {
-        self.inner
-            .lock()
-            .unwrap()
-            .ready_user_callbacks
-            .push_back(DeferredCallback::Settled(callback));
+        self.inner.lock().unwrap().push_failed_call(callback);
         self.drain_ready_user_callbacks(false);
     }
 
@@ -772,6 +825,8 @@ impl GpuConnection {
         while let Some(item) = self.next_ready_user_callback(&mut guard) {
             run_callback(item);
         }
+        let abandoned = self.inner.lock().unwrap().take_abandoned_callbacks();
+        drop(abandoned);
     }
 
     fn next_ready_user_callback(&self, guard: &mut DrainGuard<'_>) -> Option<DeferredCallback> {
@@ -824,30 +879,55 @@ impl GpuConnection {
 
     /// Flushes queued commands and pumps completions once. Phase 1 applies all internal state
     /// updates before Phase 2 invokes user callbacks, so re-entrant waits see current state.
-    pub fn poll(&self, timeout_ns: i64) -> Result<bool, ConnectionError> {
-        let mut can_block = false;
+    pub fn poll(&self, timeout_ns: i64) -> Result<(), ConnectionError> {
+        let mut can_block = true;
         self.pump_locked(|inner| {
             if inner.conn_id.is_none() {
                 return Ok(None);
             }
-            can_block = inner.awaits_reply() && inner.ready_user_callbacks.is_empty();
+            can_block = inner.awaits_reply() && !inner.has_ready_callbacks();
             Ok(Some(if can_block { timeout_ns } else { 0 }))
         })?;
-        let inner = self.inner.lock().unwrap();
-        let idle = !inner.awaits_reply()
-            && !inner.maps.in_flight()
-            && inner.ready_user_callbacks.is_empty();
-        drop(inner);
-        if !idle && !can_block && timeout_ns != 0 {
-            // Another thread copies a reply or runs callbacks, and only it can ask for more.
+        if !can_block && timeout_ns != 0 {
+            // Another thread may hold the only reply, and then only it can ask for more.
             std::thread::yield_now();
         }
-        Ok(idle)
+        Ok(())
     }
 
-    /// Pumps until every reply has arrived and its callback was run, or the connection fails.
-    pub fn wait_until_idle(&self) {
-        while let Ok(false) = self.poll(-1) {}
+    pub(crate) fn add_timeline(&self, timeline: &Arc<Timeline>) {
+        let timelines = &mut self.inner.lock().unwrap().timelines;
+        timelines.retain(|timeline| timeline.strong_count() > 0);
+        timelines.push(Arc::downgrade(timeline));
+    }
+
+    fn timelines(&self) -> Vec<Arc<Timeline>> {
+        let inner = self.inner.lock().unwrap();
+        inner.timelines.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.timelines().iter().all(|timeline| timeline.is_idle())
+    }
+
+    /// Pumps until the submissions, maps and work-done callbacks that exist now are finished, or
+    /// the connection fails.
+    pub(crate) fn wait_for_started_work(&self) -> Result<(), ConnectionError> {
+        let mut waits: Vec<_> = self
+            .timelines()
+            .into_iter()
+            .map(|timeline| (timeline.wait_target(None), timeline))
+            .collect();
+        self.poll(0)?;
+        loop {
+            waits.retain(|(target, timeline)| {
+                !timeline.has_failed(*target) && !timeline.is_done(*target)
+            });
+            if waits.is_empty() {
+                return Ok(());
+            }
+            self.poll(-1)?;
+        }
     }
 
     fn pump_blocking_once(&self) -> Result<(), ConnectionError> {
