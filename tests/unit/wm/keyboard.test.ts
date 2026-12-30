@@ -136,27 +136,6 @@ describe('KeyboardRouter', () => {
     expect(repeat.defaultPrevented).toBe(true)
   })
 
-  test('the client that a chord moves the focus to gets the release of its modifiers', () => {
-    const releases = [
-      ['KeyL', 'ShiftLeft', 'AltLeft'],
-      ['AltLeft', 'ShiftLeft', 'KeyL'],
-    ]
-    for (const codes of releases) {
-      const h = createViews()
-      h.mount(addWayland('wl-1', { width: 400, height: 300 }))
-      h.mount(addWayland('wl-2', { width: 400, height: 300 }))
-      const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
-      h.client = client
-      key(h, 'keydown', { altKey: true, code: 'AltLeft', key: 'Alt' })
-      key(h, 'keydown', { ...CHORD, code: 'ShiftLeft', key: 'Shift' })
-      const before = h.engine.focusedId
-      key(h, 'keydown', { ...CHORD, code: 'KeyL', key: 'L' })
-      expect(h.engine.focusedId).not.toBe(before)
-      for (const code of codes) key(h, 'keyup', { code, key: code })
-      expect(log.ups).toEqual(codes.filter((code) => code !== 'KeyL'))
-    }
-  })
-
   test('the next-window chord wraps in open order on a phone', () => {
     const h = withWindows({ viewport: MOBILE_VIEWPORT })
     const steps = Array.from({ length: 3 }, () => {

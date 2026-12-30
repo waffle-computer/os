@@ -313,7 +313,13 @@ export interface HeldModifiers {
   readonly masks: ModifierMasks
 }
 
-const MODIFIER_CODE = /^(?:Shift|Control|Alt|Meta)(?:Left|Right)$/
+/** The keys that can have each modifier. Alt is also the key of the third level. */
+const MODIFIER_KEYS: readonly (readonly [bit: number, codes: readonly string[]])[] = [
+  [XkbModBit.Shift, ['ShiftLeft', 'ShiftRight']],
+  [XkbModBit.Control, ['ControlLeft', 'ControlRight']],
+  [XkbModBit.Mod1 | XkbModBit.Mod5, ['AltLeft', RIGHT_ALT_CODE]],
+  [XkbModBit.Mod4, ['MetaLeft', 'MetaRight']],
+]
 
 const withoutModifiers = (group: LayoutGroupValue): ModifierMasks => ({
   depressed: 0,
@@ -357,10 +363,14 @@ export class KeyboardStateTracker {
    * release while Command is down, so one could stay held for good.
    */
   get heldModifiers(): HeldModifiers {
-    const codes = Array.from(this.#heldCodes).filter(([code]) => MODIFIER_CODE.test(code))
+    const held = MODIFIER_KEYS.filter(([, codes]) =>
+      codes.some((code) => this.#heldCodes.has(code)),
+    )
+    const heldCodes = new Set(held.flatMap(([, codes]) => codes))
+    const codes = Array.from(this.#heldCodes).filter(([code]) => heldCodes.has(code))
     // A modifier from before the first press here has no key to let go of.
-    const depressed = codes.length > 0 ? this.#masks.depressed : 0
-    return { codes, masks: { ...this.#masks, depressed } }
+    const bits = held.reduce((all, [bit]) => all | bit, 0)
+    return { codes, masks: { ...this.#masks, depressed: this.#masks.depressed & bits } }
   }
 
   /** Goes on with modifiers from before `releaseAll`. */

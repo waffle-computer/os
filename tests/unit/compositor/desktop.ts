@@ -7,12 +7,13 @@ import {
   WindowKind,
   WmCommandKind,
   WmViews,
+  type KeyboardClient,
   type WindowPlace,
   type WmCommand,
   type WmEngine,
   type WmOutput,
 } from '../../../src/wm'
-import { FakeEvent, type FakeAnimation, type FakeElement } from '../wm/fake-dom'
+import { FakeEvent, type FakeAnimation, type FakeDocument, type FakeElement } from '../wm/fake-dom'
 import type { ManualClock } from '../wm/harness'
 import type { PagePoint } from './host-harness'
 import type { Random } from './seeded-random'
@@ -23,6 +24,7 @@ export const DESKTOP_VIEWPORT = {
   ...DEFAULT_VIEWPORT,
   height: DEFAULT_VIEWPORT.height - BAR_HEIGHT,
 }
+export const SECOND_OUTPUT = 'desktop-2'
 const FRAME_TAG = 'SECTION'
 const INSTANT = 'instant'
 const PINNED = 'pinned'
@@ -33,6 +35,8 @@ const GRIP: PagePoint = { x: 40, y: 12 }
 const TITLE_CLASS = 'wos-win-bar'
 
 export interface DesktopEvents {
+  /** What has the keyboard while a window with an app has the focus. */
+  client(): KeyboardClient | null
   layoutApplied(): void
   /** The pointer drags window `id`, or let it go (`null`). */
   windowHeld(id: string | null): void
@@ -161,7 +165,7 @@ export class Desktop {
     this.views = new WmViews({
       engine,
       clock,
-      client: () => null,
+      client: events.client,
       onNewTerminal: () => {},
       onToggleOverview: () => false,
       onLayoutApplied: () => {
@@ -194,12 +198,26 @@ export class Desktop {
   }
 
   present(signal = this.#abort.signal, frame = defaultWindowParts.frame): void {
+    this.#present(this.#output, signal, frame)
+  }
+
+  #present(output: WmOutput, signal: AbortSignal, frame = defaultWindowParts.frame): void {
     const footer = {
       height: () => 0,
       picture: () => this.#newElement() as unknown as HTMLElement,
       cover: () => {},
     }
-    this.#output.present({ ...defaultWindowParts, frame, pageKeys: true, footer }, signal)
+    output.present({ ...defaultWindowParts, frame, pageKeys: true, footer }, signal)
+  }
+
+  /** Opens a second desktop in a browser window of its own. */
+  openSecond(doc: FakeDocument): void {
+    const stage = doc.createElement('div')
+    doc.body.append(stage)
+    this.run({ kind: WmCommandKind.AttachOutput, id: SECOND_OUTPUT, viewport: DESKTOP_VIEWPORT })
+    const { signal } = this.#abort
+    const element = stage as unknown as HTMLElement
+    this.#present(this.views.attachOutput(SECOND_OUTPUT, element, signal), signal)
   }
 
   /** The window manager draws its windows in here, the first time before it has been set up. */

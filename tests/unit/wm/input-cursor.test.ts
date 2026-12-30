@@ -12,6 +12,7 @@ import {
   XkbModBit,
   type KeyEventLike,
 } from '../../../src/wm'
+import { keyEvent, System } from './keyboards'
 
 function makeKeyEvent(patch: Partial<KeyEventLike> & { code: string }): KeyEventLike {
   const locked = new Set<string>()
@@ -61,6 +62,22 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
       localX: 210,
       localY: 210,
     })
+  })
+
+  test.each([
+    { system: System.Windows, codes: ['ControlLeft', 'AltRight'], key: 'AltGraph' },
+    { system: System.Mac, codes: ['AltLeft'], key: 'Alt' },
+  ])('the third level goes along with the keys that hold it on $system', ({ system, ...keys }) => {
+    const tracker = new KeyboardStateTracker({
+      isMac: system === System.Mac,
+      takesText: () => true,
+    })
+    const { codes, key } = keys
+    for (const code of codes) tracker.onKeyDown(keyEvent(system, code, key, { third: true }))
+    tracker.onKeyDown(keyEvent(system, 'KeyE', '€', { third: true, shift: true }))
+    const { codes: held, masks } = tracker.heldModifiers
+    expect(held.map(([code]) => code)).toEqual(codes)
+    expect(masks.depressed).toBe(XkbModBit.Mod5)
   })
 
   test('KeyboardStateTracker suppresses DOM repeats, tracks modifiers and releases on blur', () => {

@@ -290,7 +290,6 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.KeyboardLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendKeyboardLeave(msg.surfaceId)
-        this.#server?.notifyKeyboardFocus(null)
         return
       case WorkerInType.TextInputCommit:
         this.#inputTarget(msg)?.sendTextInputCommit(msg.commit, msg.focusGen)

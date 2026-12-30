@@ -109,6 +109,8 @@ export interface ConnectionContext {
   readonly outputConfig: OutputConfig
   readonly keymap?: ServedKeymap | null
   readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
+  /** The client has no surface with the keyboard any more. */
+  readonly onKeyboardLeft?: () => void
   /** Hears of each data device that the client makes, before its next request. */
   readonly onDataDevice?: (device: DataDeviceState) => void
   readonly gpuPeer?: GpuPeer
@@ -143,6 +145,7 @@ export class WaylandConnection {
   readonly nextIncarnation: () => number
   #keymap: ServedKeymap | null
   readonly #resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
+  readonly #onKeyboardLeft?: () => void
   readonly #onDataDevice?: (device: DataDeviceState) => void
   #activeSelectionSource: DataSourceState | null = null
   #outputConfig: OutputConfig
@@ -165,6 +168,7 @@ export class WaylandConnection {
     this.#outputConfig = ctx.outputConfig
     this.#keymap = ctx.keymap ?? null
     this.#resolveConnection = ctx.resolveConnection
+    this.#onKeyboardLeft = ctx.onKeyboardLeft
     this.#onDataDevice = ctx.onDataDevice
     this.nextSerial = ctx.nextSerial
     this.nextIncarnation = ctx.nextIncarnation
@@ -742,6 +746,7 @@ export class WaylandConnection {
     for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
     this.#keyboardFocusGen = 0
     this.#keyboardSurfaceIncarnation = null
+    this.#onKeyboardLeft?.()
   }
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {

@@ -123,6 +123,9 @@ export class WaylandServer {
       outputConfig: this.#outputConfig,
       keymap: this.#keymap,
       resolveConnection: (gen) => this.#connections.get(gen),
+      onKeyboardLeft: () => {
+        if (this.#focusedConnectionGen === connectionGen) this.#focusedConnectionGen = null
+      },
       onDataDevice: (device) => {
         if (this.#focusedConnectionGen !== connectionGen) return
         this.#deliverSelectionToConnection(connectionGen, [device])
@@ -218,11 +221,10 @@ export class WaylandServer {
     }
   }
 
-  notifyKeyboardFocus(connectionGen: number | null): void {
+  /** The client gets the keyboard next. It has it until its connection says that it left. */
+  notifyKeyboardFocus(connectionGen: number): void {
     this.#focusedConnectionGen = connectionGen
-    if (connectionGen !== null) {
-      this.#deliverSelectionToConnection(connectionGen)
-    }
+    this.#deliverSelectionToConnection(connectionGen)
   }
 
   #handleClientSelectionChanged(event: SelectionOfferEvent): void {
