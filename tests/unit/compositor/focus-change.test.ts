@@ -118,6 +118,18 @@ describe('keys that are held while the focus goes to another window', () => {
     expect(await clientGets(page(), letGo)).toEqual(['modifiers 0'])
   })
 
+  test('a Shift that a press told of ends also while a paste key waits', async () => {
+    const press = () => host().handleKeyDown(key('keydown', 'KeyA', true))
+    await clientGets(page(), press)
+    await clientGets(page(), () => host().handleKeyUp(key('keyup', 'KeyA', true)))
+    const lose = () => {
+      const paste = new FakeEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true })
+      host().handleKeyDown(paste as unknown as KeyboardEvent)
+      host().handleBlur()
+    }
+    expect(await clientGets(page(), lose)).toEqual(['modifiers 0'])
+  })
+
   test('Shift is let go when the page or every app loses the focus', async () => {
     const losses = [() => host().handleBlur(), () => focus(null)]
     for (const lose of losses) {

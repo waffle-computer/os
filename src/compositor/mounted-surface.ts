@@ -684,6 +684,8 @@ export class SurfaceRebinder {
 }
 
 interface PendingPasteKey {
+  /** The modifiers that the app has while this waits. */
+  readonly toldDepressed: number
   readonly window: MountedWindow
   readonly timeMs: number
   readonly evdev: number
@@ -752,6 +754,7 @@ export class HostKeyboard {
       return KeyForwardResult.Ignored
     }
     if (event.key === ESCAPE_KEY) this.#callbacks.onEscape(win.connectionGen)
+    const { depressed: toldDepressed } = this.#tracker.masks
     const result = this.#tracker.onKeyDown(event)
     if (!result) {
       if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
@@ -766,6 +769,7 @@ export class HostKeyboard {
     const timeMs = Math.round(event.timeStamp)
     if (this.#isPaste(event)) {
       this.#pendingPasteKey = {
+        toldDepressed,
         window: win,
         timeMs,
         evdev: result.evdev,
@@ -839,7 +843,7 @@ export class HostKeyboard {
   }
 
   releaseAll(win: MountedWindow | null): void {
-    const pending = this.#pendingPasteKey?.evdev
+    const pending = this.#pendingPasteKey
     this.clearPendingPasteKey()
     if (win) this.#releaseHeldKeysOn(win, pending)
   }
@@ -886,13 +890,14 @@ export class HostKeyboard {
     })
   }
 
-  #releaseHeldKeysOn(win: MountedWindow, unsent?: number): void {
+  #releaseHeldKeysOn(win: MountedWindow, unsent: PendingPasteKey | null): void {
     const target = inputTarget(win)
     // A press may have told of a modifier whose own key was down before.
-    let sent = this.#tracker.masks.depressed !== 0
+    const toldDepressed = unsent?.toldDepressed ?? this.#tracker.masks.depressed
+    let sent = toldDepressed !== 0
     const { releasedKeycodes } = this.#tracker.releaseAll()
     for (const key of releasedKeycodes) {
-      if (key === unsent) continue
+      if (key === unsent?.evdev) continue
       sent = true
       this.#callbacks.userInput.post({
         type: WorkerInType.KeyboardKey,
