@@ -90,6 +90,32 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   })
 })
 
+test('writeEtc stages beside a directory that the user keeps at its draft path', async () => {
+  const app = fixture()
+  const fs = await app.disk
+  const { signal } = new AbortController()
+  const notes = 'etc/.draft/notes'
+  await rooted(fs, async (root) => {
+    await root.mkdir('etc/.draft', { mode: Mode.Executable, recursive: true })
+    await write(root, notes, encode('mine'), Mode.Data, signal)
+  })
+  const open: typeof fs.root = async (path, options) => {
+    const root = await fs.root(path, options)
+    const stat = root.stat.bind(root)
+    root.stat = async (name, opts) => {
+      const entry = await stat(name, opts)
+      return name === 'etc/.draft' ? { ...entry, uid: 1000, gid: 1000 } : entry
+    }
+    return root
+  }
+
+  await writeEtc({ root: open }, 'programs-v0.0.40', signal)
+  await rooted(fs, async (root) => {
+    expect(decode((await root.readFile(notes)).bytes)).toBe('mine')
+    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+  })
+})
+
 test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async (path) => {
   const app = fixture()
   const fs = await app.disk
