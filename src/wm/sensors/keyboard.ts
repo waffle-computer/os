@@ -132,6 +132,8 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #onKeyDown(event: KeyboardEvent): void {
+    // A Mac does not tell of the release of a key that was pressed with Command.
+    if (!event.repeat) this.#consumedCodes.delete(event.code)
     if (isComposing(event) || !this.#doc.hasFocus()) return
     if (this.#isUnlockEscape(event)) {
       this.#dispatcher.cancel(END_CHORD)

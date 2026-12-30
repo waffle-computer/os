@@ -55,17 +55,18 @@ function describeKeyboard(opcode: number, args: readonly number[]): readonly str
 /**
  * The input events the client gets for what the block does. A `leave` of a window that closed just
  * before may still be on its way, so that arrives first. The client makes its requests `meanwhile`
- * before the worker hears of the input.
+ * before the worker hears of the input. That waits for `act` if it takes time.
  */
 export async function clientGets(
   page: Page,
-  act: () => void,
+  act: () => unknown,
   meanwhile: readonly Uint8Array[] = [],
 ): Promise<readonly string[]> {
   page.step()
   await page.send()
   const before = page.gate.events(CLIENT).length
-  act()
+  const waits = act()
+  if (waits instanceof Promise) await waits
   if (meanwhile.length > 0) await page.send(meanwhile)
   page.step()
   await page.send()

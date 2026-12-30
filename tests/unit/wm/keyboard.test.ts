@@ -225,6 +225,15 @@ describe('KeyboardRouter', () => {
     expect(log.downs).toEqual(['Escape'])
   })
 
+  test('an Escape whose release a Mac hid under Command does not take the next one', () => {
+    const { h, log } = withClient(layer('popup-chain:1', LayerKind.PopupChain, true))
+    key(h, 'keydown', { key: 'Escape', code: 'Escape', metaKey: true })
+    expect(h.engine.layers).toEqual([])
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(log.downs).toEqual(['Escape'])
+    expect(log.ups).toEqual(['Escape'])
+  })
+
   test('Escape during a page Pointer Lock dismisses no layer and goes on to the client', () => {
     const { h, log } = withClient(layer('confirm:1', LayerKind.Confirm, false))
     h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
