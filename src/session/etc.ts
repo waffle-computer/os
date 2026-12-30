@@ -184,12 +184,14 @@ async function outdated(root: RootedFilesystem, path: string, bytes: Uint8Array)
   return current.length !== bytes.length || current.some((byte, index) => byte !== bytes[index])
 }
 
-/** Remove a draft left by an interrupted boot, which would block the exclusive write. */
-async function clearDraft(root: RootedFilesystem): Promise<void> {
+// Only an interrupted boot's own regular file can be reused for staging.
+async function draftPath(root: RootedFilesystem): Promise<string> {
   const draft = await stat(root, ETC_DRAFT)
-  if (!draft) return
+  if (!draft) return ETC_DRAFT
   if (draft.kind === Kind.Directory) throw conflict(ETC_DRAFT)
+  if (!owned(draft, Kind.File, Mode.Data)) return ETC_DRAFT + '-' + crypto.randomUUID()
   await root.unlink(ETC_DRAFT)
+  return ETC_DRAFT
 }
 
 /**
@@ -205,13 +207,14 @@ export async function writeEtc(
   await rooted(fs, async (root) => {
     signal.throwIfAborted()
     let modified = await ensureEtcDir(root)
+    let draft: string | undefined
     for (const [path, content] of buildEtcFiles(release)) {
       signal.throwIfAborted()
       const bytes = encode(content)
       if (!(await outdated(root, path, bytes))) continue
-      await clearDraft(root)
-      await write(root, ETC_DRAFT, bytes, Mode.Data, signal)
-      await root.rename(ETC_DRAFT, path)
+      draft ??= await draftPath(root)
+      await write(root, draft, bytes, Mode.Data, signal)
+      await root.rename(draft, path)
       modified = true
     }
     if (modified) await sync(root)
