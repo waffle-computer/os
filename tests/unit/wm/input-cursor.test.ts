@@ -76,7 +76,7 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
     for (const code of codes) tracker.onKeyDown(keyEvent(system, code, key, { third: true }))
     tracker.onKeyDown(keyEvent(system, 'KeyE', '€', { third: true, shift: true }))
     const { codes: held, masks } = tracker.heldModifiers
-    expect(held.map(([code]) => code)).toEqual(codes)
+    expect(held.map(([code]) => code)).toEqual(Array.from(codes))
     expect(masks.depressed).toBe(XkbModBit.Mod5)
   })
 
