@@ -36,7 +36,7 @@ test('a pointer requested over the window of its client enters where the pointer
   expect(await clientGets(page(), hover)).toEqual([])
   expect(await clientGets(page(), () => {}, [getPointer])).toEqual(['enter 10 at 3,2'])
   expect(eventsOf(page(), Id.Pointer, WlPointerEvent.Frame)).toHaveLength(1)
-  expect(
-    await clientGets(page(), () => page().pointer('pointermove', Id.Parent, 4, 2)),
-  ).toEqual(['motion to 4,2'])
+  expect(await clientGets(page(), () => page().pointer('pointermove', Id.Parent, 4, 2))).toEqual([
+    'motion to 4,2',
+  ])
 })

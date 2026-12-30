@@ -228,6 +228,11 @@ export class PointerConstraints {
     }
   }
 
+  /** Where the client was last told that the pointer is. */
+  get position(): SurfacePoint {
+    return { x: this.#pointerX, y: this.#pointerY }
+  }
+
   /** Records the entered position and tries to activate a constraint there. */
   pointerEntered(surfaceId: number, x: number, y: number): void {
     this.#pointerX = x

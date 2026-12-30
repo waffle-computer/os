@@ -20,6 +20,7 @@ import {
   WlPointerButtonState,
   WlPointerEvent,
   WlKeyboardEvent,
+  WlKeyboardKeyState,
   WlKeyboardKeymapFormat,
   WlRegistryEvent,
   WlSeatEvent,
@@ -725,6 +726,7 @@ export class WaylandConnection {
     if (this.focus.keyboardSurfaceId !== surfaceId) return
     this.focus.keyboardSurfaceId = null
     this.focus.keyboardEnterSerial = null
+    this.focus.keys.clear()
     this.#enterPing = null
     this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
@@ -742,18 +744,29 @@ export class WaylandConnection {
     this.focus.pointerEnterSerial = serial
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
-      for (const ptrId of seat.pointers) {
-        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Enter, [
-          serial,
-          surfaceId,
-          floatToFixed(x),
-          floatToFixed(y),
-        ])
-        this.#sendPointerFrame(ptrId)
-      }
+      for (const ptrId of seat.pointers)
+        this.#sendPointerEnterTo(ptrId, serial, surfaceId, { x, y })
     }
     this.pointerConstraints.pointerEntered(surfaceId, x, y)
     return serial
+  }
+
+  #sendPointerEnterTo(ptrId: number, serial: number, surfaceId: number, at: SurfacePoint): void {
+    this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Enter, [
+      serial,
+      surfaceId,
+      floatToFixed(at.x),
+      floatToFixed(at.y),
+    ])
+    this.#sendPointerFrame(ptrId)
+  }
+
+  /** A pointer made over a surface of its client enters it at once, by the serial of the focus. */
+  sendPointerInit(pointerId: number): void {
+    const { pointerSurfaceId, pointerEnterSerial } = this.focus
+    if (pointerSurfaceId === null || pointerEnterSerial === null) return
+    const { position } = this.pointerConstraints
+    this.#sendPointerEnterTo(pointerId, pointerEnterSerial, pointerSurfaceId, position)
   }
 
   /**
@@ -863,6 +876,18 @@ export class WaylandConnection {
         KEY_REPEAT_DELAY_MS,
       ])
     }
+    const { keyboardSurfaceId, keyboardEnterSerial } = this.focus
+    if (keyboardSurfaceId === null || keyboardEnterSerial === null) return
+    this.#sendKeyboardEnterTo(keyboardId, keyboardEnterSerial, keyboardSurfaceId)
+  }
+
+  #sendKeyboardEnterTo(keyboardId: number, serial: number, surfaceId: number): void {
+    const keys = new Uint8Array(Uint32Array.from(this.focus.keys).buffer)
+    this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.Enter, [
+      serial,
+      surfaceId,
+      keys,
+    ])
   }
 
   sendPointerAxis(
@@ -966,17 +991,10 @@ export class WaylandConnection {
     this.#keyboardFocusGen = focusGen
     this.#keyboardSurfaceIncarnation = this.surfaces.get(surfaceId)?.incarnation ?? null
     recordInputSerial(this.focus, serial)
-    const keysBytes = new Uint8Array(keys.length * 4)
-    const view = new DataView(keysBytes.buffer)
-    for (let i = 0; i < keys.length; i++) view.setUint32(i * 4, keys[i]!, true)
+    this.focus.keys.clear()
+    for (const key of keys) this.focus.keys.add(key)
     for (const seat of this.seats.values()) {
-      for (const kbdId of seat.keyboards) {
-        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Enter, [
-          serial,
-          surfaceId,
-          keysBytes,
-        ])
-      }
+      for (const kbdId of seat.keyboards) this.#sendKeyboardEnterTo(kbdId, serial, surfaceId)
     }
     for (const ti of this.textInputs.values()) {
       sendTextInputEnter(this, ti, surfaceId)
@@ -1010,6 +1028,8 @@ export class WaylandConnection {
 
   sendKeyboardKey(timeMs: number, key: number, state: number): number | null {
     if (this.focus.keyboardSurfaceId === null) return null
+    if (state === WlKeyboardKeyState.Released) this.focus.keys.delete(key)
+    else this.focus.keys.add(key)
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
@@ -1031,6 +1051,7 @@ export class WaylandConnection {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = null
     this.focus.keyboardEnterSerial = null
+    this.focus.keys.clear()
     this.#enterPing = null
     this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) {

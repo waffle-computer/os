@@ -57,6 +57,8 @@ export interface InputFocusState {
   readonly buttons: Set<number>
   keyboardSurfaceId: number | null
   keyboardEnterSerial: number | null
+  /** The keys that the client was told are down. */
+  readonly keys: Set<number>
   /** The touches that clients were told of and that have not ended. */
   readonly touchIds: Set<number>
   validInputSerials: Set<number>
@@ -69,6 +71,7 @@ export function createInputFocusState(): InputFocusState {
     buttons: new Set(),
     keyboardSurfaceId: null,
     keyboardEnterSerial: null,
+    keys: new Set(),
     touchIds: new Set(),
     validInputSerials: new Set(),
   }
