@@ -37,7 +37,7 @@ import {
   writeFrame,
 } from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
-import { FrameShownObserver, isFrameShown } from './shown'
+import { COVERED, FrameShownObserver, isFrameShown } from './shown'
 import { WindowDrag, type HeldPose } from './window-drag'
 
 export interface MountLookup {
@@ -897,9 +897,30 @@ export class FrameView {
 
   #onFocusIn(event: FocusEvent): void {
     const hit = this.hit(event.target)
-    if (!hit || hit.part === WmPart.Control || isAction(hit.part)) return
-    if (this.#actions.focusedId() === hit.windowId) return
+    if (!hit || this.#actions.focusedId() === hit.windowId) return
+    if (hit.part === WmPart.Control || isAction(hit.part)) {
+      return this.#revealControl(hit, event.target)
+    }
     this.#actions.focus(hit.windowId, this.#tookOver(event.relatedTarget, hit.windowId))
+  }
+
+  /** Leave visible controls alone. If raising the window focused its client, give Tab its target back. */
+  #revealControl(hit: PartHit, target: EventTarget | null): void {
+    const control = this.#doc.activeElement as HTMLElement | null
+    if (!control || control !== target || !this.#obscuredTitle(hit.windowId)) return
+    this.#actions.focus(hit.windowId, false)
+    const nodes = this.#frames.get(hit.windowId)
+    if (nodes?.body.contains(this.#doc.activeElement) && this.hit(control) === hit)
+      control.focus({ preventScroll: true })
+  }
+
+  /** A pinned fill hides even columns outside its rectangle. The active column can sit above it. */
+  #obscuredTitle(id: string): boolean {
+    const nodes = this.#frames.get(id)
+    if (!nodes?.view) return false
+    if (nodes.frame.hasAttribute(COVERED)) return true
+    if (!this.#output?.scrollPinned || this.#output.activeId === id) return false
+    return !nodes.view.maximized && !nodes.view.fullscreen
   }
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */
