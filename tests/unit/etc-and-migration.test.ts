@@ -249,21 +249,27 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   })
 })
 
-test('writeEtc restores a missing default beside a guest .draft directory', async () => {
-  const fs = await fixture().disk
-  const { signal } = new AbortController()
-  await rooted(fs, async (root) => {
-    await root.mkdir('etc/.draft', { mode: Mode.Executable, recursive: true })
-    await write(root, 'etc/.draft/notes', encode('keep me'), Mode.Data, signal)
-  })
-  const guest = guestOwned(fs, (name) => name === 'etc' || name.startsWith('etc/.draft'))
-  await writeEtc(guest, 'programs-v0.0.40', signal)
-  await rooted(fs, async (root) => {
-    expect(decode((await root.readFile('etc/.draft/notes')).bytes)).toBe('keep me')
-    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
-    expect(await stat(root, 'etc/hostname')).toMatchObject({ uid: 0, gid: 0, mode: Mode.Data })
-  })
-})
+test.each(['guest', 'root'])(
+  'writeEtc restores a missing default beside a .draft directory owned by %s',
+  async (owner) => {
+    const fs = await fixture().disk
+    const { signal } = new AbortController()
+    await rooted(fs, async (root) => {
+      await root.mkdir('etc/.draft', { mode: Mode.Executable, recursive: true })
+      await write(root, 'etc/.draft/notes', encode('keep me'), Mode.Data, signal)
+    })
+    const guest = guestOwned(
+      fs,
+      (name) => name === 'etc' || (owner === 'guest' && name.startsWith('etc/.draft')),
+    )
+    await writeEtc(guest, 'programs-v0.0.40', signal)
+    await rooted(fs, async (root) => {
+      expect(decode((await root.readFile('etc/.draft/notes')).bytes)).toBe('keep me')
+      expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+      expect(await stat(root, 'etc/hostname')).toMatchObject({ uid: 0, gid: 0, mode: Mode.Data })
+    })
+  },
+)
 
 test('writeEtc keeps guest drafts and leaves no scratch after a failed repair and retry', async () => {
   const fs = await fixture().disk
@@ -297,7 +303,8 @@ test('writeEtc keeps guest drafts and leaves no scratch after a failed repair an
   })
 })
 
-test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async (path) => {
+test('writeEtc names a directory in place of a default file', async () => {
+  const path = 'etc/motd'
   const app = fixture()
   const fs = await app.disk
   await rooted(fs, (root) => root.mkdir(path, { mode: Mode.Executable, recursive: true }))

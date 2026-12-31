@@ -195,7 +195,6 @@ async function replacementCondition(
 async function clearInterruptedDraft(root: RootedFilesystem) {
   const draft = await stat(root, ETC_DRAFT)
   if (!draft) return
-  if (owned(draft, Kind.Directory)) throw conflict(ETC_DRAFT)
   if (owned(draft, Kind.File, Mode.Data)) await root.unlink(ETC_DRAFT, { ifVersion: draft.version })
 }
 
