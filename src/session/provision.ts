@@ -468,9 +468,10 @@ export class Provisioner {
   }
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
-      const review = await this.exclusive(() =>
-        rooted(this.fs, (root) => reviewRetirement(root, this.record, id, signal)),
-      )
+      const review = await this.exclusive(async () => {
+        if (!this.held.includes(id)) return
+        return rooted(this.fs, (root) => reviewRetirement(root, this.record, id, signal))
+      })
       // Another generation can publish while the user reviews the saved edits.
       if (review?.paths.length && !(await confirm(review.paths))) continue
       await this.exclusive(async () => {

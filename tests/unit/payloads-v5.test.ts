@@ -879,6 +879,27 @@ test('pkg clean rechecks the reviewed edit after an install finishes during conf
   }
 })
 
+test('a second pkg clean skips an image already removed by the first', async () => {
+  const { session, disk, fs, generation } = await upgradeWithEdit()
+  let second: Promise<boolean> | undefined
+  intercept(fs, (root) => {
+    const unlink = root.unlink.bind(root)
+    root.unlink = async (path, options) => {
+      const result = await unlink(path, options)
+      if (path === CONTROL + '/hold-' + generation) second = session.cleanImages(async () => false)
+      return result
+    }
+  })
+  try {
+    expect(await session.cleanImages(async () => true)).toBe(true)
+    expect(await second).toBe(true)
+    expect((await session.status()).held).toEqual([])
+    expect(await rooted(await disk, (root) => stat(root, imagePath(generation)))).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
 test('pkg clean confirmed during a library switch retires only the reviewed image', async () => {
   const { session, disk, fs, generation, path, current, py } = await upgradeWithEdit()
   const reviewing = Promise.withResolvers<void>()
