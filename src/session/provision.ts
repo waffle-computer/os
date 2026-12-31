@@ -12,7 +12,7 @@ import { fetchPayload, fetchUnit, SLOTS, type HydratedPayload, type Payload } fr
 import { publish, settle, Uncertain } from './publisher'
 import { fill, requestedProgram, sameIdentity, type PendingPrograms, type Target } from './pending'
 import { rooted } from './disk'
-import { management, retire, type Confirmation } from './ownership'
+import { management, retire, reviewRetirement, type Confirmation } from './ownership'
 import { describe } from './storage'
 
 const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
@@ -468,10 +468,16 @@ export class Provisioner {
   }
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
-      const removed = await rooted(this.fs, (root) =>
-        retire(root, this.record, id, signal, confirm),
+      const review = await this.exclusive(() =>
+        rooted(this.fs, (root) => reviewRetirement(root, this.record, id, signal)),
       )
-      if (removed) this.held = this.held.filter((held) => held !== id)
+      // Another generation can publish while the user reviews the saved edits.
+      if (review?.paths.length && !(await confirm(review.paths))) continue
+      await this.exclusive(async () => {
+        if (!this.held.includes(id)) return
+        await rooted(this.fs, (root) => retire(root, this.record, id, signal, review?.fingerprint))
+        this.held = this.held.filter((held) => held !== id)
+      })
     }
   }
 }
