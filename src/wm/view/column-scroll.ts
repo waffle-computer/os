@@ -9,6 +9,8 @@ const LayerScroll = { Free: 'free', Pinned: 'pinned' } as const
 const Motion = { Jump: 'instant', Slide: 'smooth' } as const
 /** Wheel events include the device's coast, but have no final event. */
 const QUIET_MS = 120
+/** Chromium stops a slide without any event when a scroll asks for the place where it already is. */
+const STALL_MS = 500
 /** A wheel notch can be much shorter than half a column. Ignore small corrections. */
 const STROKE_PX = 40
 
@@ -38,6 +40,14 @@ type Pan =
   | typeof NATIVE_PAN
   | { readonly kind: typeof PanKind.AwaitingPan; readonly left: number }
 
+/** A scroll that the browser animates to `target`. It is over at the target or once anyone else scrolls. */
+interface Slide {
+  readonly target: number
+  /** The strip stays between here and the target, and comes closer as the slide does. */
+  edge: number
+  left: number
+}
+
 function within(left: number, max: number): number {
   return Math.max(0, Math.min(left, max))
 }
@@ -49,7 +59,7 @@ export class ColumnScroll {
   readonly #actions: StripActions
   readonly #clock: SensorTimers
   #output: ScrollableOutput | null = null
-  #target: number | null = null
+  #slide: Slide | null = null
   #pan: Pan | null = null
   #timer: number | null = null
 
@@ -85,12 +95,14 @@ export class ColumnScroll {
         capture: true,
         passive: false,
       })
+      // A layer can cover a slide that stopped without an event.
+      if (this.#slide) this.#watch(this.#slide, STALL_MS)
     }
     return false
   }
 
   get atRest(): number {
-    return this.#target ?? this.#layer.scrollLeft
+    return this.#slide?.target ?? this.#layer.scrollLeft
   }
 
   get gesturing(): boolean {
@@ -99,7 +111,7 @@ export class ColumnScroll {
 
   /** A press can catch a moving title. Stop at the grip until release or pickup. */
   hold(): boolean {
-    if (this.#target === null || !this.#output) return this.#cancel()
+    if (!this.#slide || !this.#output) return this.#cancel()
     this.go(this.#layer.scrollLeft, true)
     return true
   }
@@ -126,7 +138,32 @@ export class ColumnScroll {
     this.#cancel()
     const behavior = jump || !this.#actions.animated() ? Motion.Jump : Motion.Slide
     this.#layer.scrollTo({ left, behavior })
-    this.#target = this.#near(left) ? null : left
+    const at = this.#layer.scrollLeft
+    // Firefox carries a slide on towards its old target for a moment before it turns.
+    const old = this.#slide?.target ?? at
+    const edge = at < left ? Math.min(at, old) : Math.max(at, old)
+    this.#slide = Math.abs(at - left) < 1 ? null : { target: left, edge, left: at }
+    if (this.#slide && behavior === Motion.Slide) this.#watch(this.#slide, STALL_MS)
+  }
+
+  /** Whether `slide` can have brought the strip to `left`. Anywhere else, someone else scrolled. */
+  #follows(slide: Slide, left: number): boolean {
+    const { target, edge } = slide
+    const rest = Math.abs(left - target)
+    // On the way, or within a pixel of either end of it.
+    if (rest + Math.abs(left - edge) >= Math.abs(edge - target) + 2) return false
+    if (rest < Math.abs(slide.left - target)) slide.edge = left
+    slide.left = left
+    return true
+  }
+
+  /** The scroll events of a slide leave this timer alone. It looks whether there were any. */
+  #watch(slide: Slide, ms: number): void {
+    const { left } = slide
+    this.#wait(() => {
+      if (slide.left === left) return this.#settle()
+      this.#watch(slide, STALL_MS)
+    }, ms)
   }
 
   #near(left: number): boolean {
@@ -160,53 +197,70 @@ export class ColumnScroll {
     const pan = this.#pan
     pan.drawn = within(pan.drawn + delta, max)
     pan.intended = within(pan.intended + delta, max)
-    this.#target = null
+    this.#slide = null
     this.#layer.scrollTo({ left: pan.drawn, behavior: Motion.Jump })
     this.#defer()
   }
 
-  #moved(): void {
+  #moved(ended = false): void {
     const pan = this.#pan
     if (pan?.kind === PanKind.Wheel) return
     if (pan?.kind === PanKind.AwaitingPan && this.#near(pan.left)) return
-    if (this.#target !== null) {
-      // The browser is still carrying a focus change. A slow frame is not a release.
-      this.#cancel()
-      if (this.#near(this.#target)) this.#target = null
+    const slide = this.#slide
+    const { scrollLeft } = this.#layer
+    if (slide && this.#follows(slide, scrollLeft)) {
+      if (Math.abs(scrollLeft - slide.target) < 1) this.#arrive()
       return
     }
+    // WebKit can end a scroll before it reports it, and then it doesn't end it again.
+    const mayHaveEnded =
+      ended || slide !== null || (pan?.kind === PanKind.Native && this.#timer !== null)
+    this.#slide = null
     const output = this.#output
     if (!output || !this.#current(output)) return
     this.#cancel()
     if (this.#near(output.scrollLeft)) return
     this.#pan = NATIVE_PAN
     // A touch can pause with the finger still down. Prefer the browser's actual release.
-    if (!('onscrollend' in this.#layer)) this.#defer()
+    if (mayHaveEnded || !('onscrollend' in this.#layer)) this.#defer()
   }
 
   #ended(): void {
     // Only an actual native pan can finish here. An instant wheel write or a
     // slide stopped by a press can still have a trailing scrollend.
     if (this.#pan && this.#pan.kind !== PanKind.Native) return
-    if (this.#target === null) return this.#settle()
+    const slide = this.#slide
+    if (slide && !this.#output) {
+      this.#arrive()
+      return this.#actions.layoutApplied()
+    }
     // An old scrollend can overtake a new keyboard scroll. Let the new target finish.
-    if (this.#output) return this.#defer()
-    this.#target = null
-    this.#actions.layoutApplied()
+    if (slide && this.#follows(slide, this.#layer.scrollLeft)) return this.#watch(slide, QUIET_MS)
+    if (this.#pan && this.#timer === null) return this.#settle()
+    this.#moved(true)
+  }
+
+  #arrive(): void {
+    this.#cancel()
+    this.#slide = null
   }
 
   #defer(): void {
+    this.#wait(() => this.#settle(), QUIET_MS)
+  }
+
+  #wait(done: () => void, ms: number): void {
     if (this.#timer !== null) this.#clock.clearTimer(this.#timer)
-    this.#timer = this.#clock.setTimer(() => this.#settle(), QUIET_MS)
+    this.#timer = this.#clock.setTimer(done, ms)
   }
 
   #settle(): void {
     const pan = this.#pan
-    const pending = this.#cancel()
+    const pending = this.#cancel() || this.#slide !== null
     const output = this.#output
     if (!output) return
     const target = output.scrollLeft
-    if (!pan && this.#near(target)) return
+    if (!pan && this.#near(target)) return this.#arrive()
     const frame = this.#current(output)
     if (!frame) {
       if (pending) this.go(target, true)
@@ -219,7 +273,7 @@ export class ColumnScroll {
       if (id !== output.activeId && this.#actions.focus(id)) return
     }
     if (this.#near(target)) return
-    this.go(target, this.#target !== null)
+    this.go(target, this.#slide !== null)
     this.#actions.layoutApplied()
   }
 }
