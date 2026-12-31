@@ -1067,8 +1067,26 @@ export class RuntimeCompositorHost {
     }
   }
 
+  /** Resolve the current root at handoff. A popup or its parent can close during a press. */
+  #popupPeer(key: string, path?: readonly EventTarget[]): SurfaceInput | undefined {
+    if (!this.#popups.count) return
+    const windowKey = this.#popups.rootWindowKey(key)
+    const host = this.#trees.placementOf(windowKey).root
+    if (!host || !this.#inputs.has(host)) return
+    if (key !== windowKey && (!path || path.includes(host))) return this.#inputs.get(host)
+
+    for (const popup of this.#popups.all()) {
+      if (path && !path.includes(popup.surfaceHost)) continue
+      if (keyOf(popup) === key || this.#popups.rootWindowKey(popup.parentKey) !== windowKey)
+        continue
+      return this.#inputs.get(popup.surfaceHost)
+    }
+  }
+
   #listen(root: SurfaceRoot, key: string): void {
     const { connectionGen, surfaceHost } = root
+    const popup = this.#popups.getBySurfaceKey(key)
+    const parent = popup && this.#trees.placementOf(popup.parentKey).root
     const input: SurfaceInput = new SurfaceInput(
       surfaceHost,
       {
@@ -1076,6 +1094,7 @@ export class RuntimeCompositorHost {
         rootIncarnation: root.surfaceIncarnation,
         acceptsInput: () =>
           this.#acceptsRootInput(surfaceHost) && this.#inputs.get(surfaceHost) === input,
+        popupPeer: (path) => this.#popupPeer(key, path),
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
@@ -1090,6 +1109,7 @@ export class RuntimeCompositorHost {
       },
       this.#hasSuspended,
       this.#contacts,
+      parent ? this.#inputs.get(parent) : undefined,
     )
     this.#inputs.set(surfaceHost, input)
   }

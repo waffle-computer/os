@@ -39,7 +39,7 @@ export class InputFuzz {
   #focus: ModelSurface | null = null
   /** Where in that surface the client last heard the pointer to be. */
   #heardAt = ''
-  #held = false
+  #held: { readonly delivered: boolean } | null = null
   /** The surface that was pressed went away, and the button is still down. */
   #lost = false
   #touch: Touch | null = null
@@ -56,7 +56,7 @@ export class InputFuzz {
     if (this.#root !== id) return
     this.#root = null
     this.#focus = null
-    this.#held = false
+    this.#held = null
     this.#lost = false
   }
 
@@ -109,7 +109,7 @@ export class InputFuzz {
 
   #press(root: number, point: Point): Step {
     const step = this.#point('pointerdown', root, point, () => ['press'], LEFT_HELD)
-    this.#held = true
+    this.#held = { delivered: this.#focus !== null }
     return step
   }
 
@@ -137,8 +137,8 @@ export class InputFuzz {
 
   #release(root: number, point: Point): Step {
     const events: string[] = []
-    if (this.#focus && this.#refocus(point, events)) events.push('release')
-    this.#held = false
+    if (this.#held?.delivered && this.#focus && this.#refocus(point, events)) events.push('release')
+    this.#held = null
     this.#lost = false
     this.#refocus(point, events)
     return {
