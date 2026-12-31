@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { build, preview, type Plugin, type PreviewServer } from 'vite'
 import { LayoutMode } from '../../src/wm/core'
 import { rendered } from './console'
+import { GRIP } from './drag'
 import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
 import { runOnceAcrossWorkers } from './warm-coordinator'
@@ -279,6 +280,27 @@ function windowAt(control: Locator, across = 0.5) {
   }, across)
 }
 
+async function closeRevealedNotes(page: Page, left: string[]) {
+  const close = page.locator('[data-window-id="Notes"] .wos-win-close')
+  await expect(close).toBeFocused()
+  expect(await page.getByLabel('Selected window').textContent()).toBe('Notes')
+  await expect.poll(() => windowAt(close)).toBe('Notes')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('article')).toHaveText(left)
+}
+
+/** Drags a floating window by its title until its corner is at `to` on the page. */
+async function dragWindow(page: Page, id: string, to: { x: number; y: number }) {
+  const frame = page.locator(`[data-window-id="${id}"]`)
+  const from = (await frame.boundingBox())!
+  await page.mouse.move(from.x + GRIP.x, from.y + GRIP.y)
+  await page.mouse.down()
+  await page.mouse.move(to.x + GRIP.x, to.y + GRIP.y + 20, { steps: 4 })
+  await page.mouse.move(to.x + GRIP.x, to.y + GRIP.y)
+  await page.mouse.up()
+  await expect.poll(() => frame.boundingBox()).toMatchObject(to)
+}
+
 test.describe('frame parts', () => {
   test.use({ viewport: { width: 1400, height: 900 }, reducedMotion: 'reduce' })
   test.beforeEach(async ({ page }) => {
@@ -339,11 +361,38 @@ test.describe('frame parts', () => {
     await expect(maximize).toBeFocused()
     await expect(selected).toHaveText('Tools')
     await page.keyboard.press(tab)
+    await closeRevealedNotes(page, ['Tools'])
+  })
+
+  test('Tab raises a floating window whose next button two others cover together', async ({
+    page,
+    browserName,
+  }) => {
+    const back = `Shift+${tabToButton(browserName)}`
+    await navigate(page, new URL(`${SWITCH}?window=Files`, server.resolvedUrls!.local[0]).href)
+    await expect(page.getByRole('article')).toHaveCount(3)
+    const close = page.locator('[data-window-id="Notes"] .wos-win-close')
+    const tools = page.locator('[data-window-id="Tools"]')
+    const selected = page.getByLabel('Selected window')
+    const box = (await close.boundingBox())!
+    const middle = box.x + box.width / 2
+    const top = box.y - 60
+    const { width } = (await tools.boundingBox())!
+
+    // Files covers the right half. Tools leaves a gap in the left one, then closes it.
+    await dragWindow(page, 'Files', { x: middle, y: top })
+    await dragWindow(page, 'Tools', { x: middle - 6 - width, y: top })
+    expect(await windowAt(close)).toBe('Files')
+    expect(await windowAt(close, 0.1)).toBe('Tools')
+    expect(await windowAt(close, 0.4)).toBe('Notes')
+    await tools.locator('.wos-win-fullscreen').press(back)
     await expect(close).toBeFocused()
-    expect(await selected.textContent()).toBe('Notes')
-    await expect.poll(() => windowAt(close)).toBe('Notes')
-    await page.keyboard.press('Enter')
-    await expect(page.getByRole('article')).toHaveText(['Tools'])
+    await expect(selected).toHaveText('Tools')
+
+    await dragWindow(page, 'Tools', { x: middle - width, y: top })
+    expect(await windowAt(close, 0.4)).toBe('Tools')
+    await tools.locator('.wos-win-fullscreen').press(back)
+    await closeRevealedNotes(page, ['Tools', 'Files'])
   })
 
   test('Tab keeps a full screen window aligned on the pinned strip', async ({

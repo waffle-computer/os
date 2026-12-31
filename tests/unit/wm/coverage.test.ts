@@ -7,6 +7,7 @@ import {
   WindowStateKey,
   WmCommandKind,
 } from '../../../src/wm'
+import { isBoxCovered } from '../../../src/wm/view/coverage'
 import { FakeEvent } from './fake-dom'
 import {
   addTerminal,
@@ -184,4 +185,16 @@ test('switching to cards or columns drops floating coverage', () => {
   h.clock.tick()
   expect(covered(h, BACK)).toBe(false)
   expect(covered(h, FRONT)).toBe(false)
+})
+
+test('windows cover a box together only when they leave no part of it exposed', () => {
+  const box = { left: 10, top: 10, right: 30, bottom: 30 }
+  const left = { left: 0, top: 0, right: 20, bottom: 40 }
+  const above = { left: 20, top: 0, right: 40, bottom: 20 }
+  const below = { left: 15, top: 20, right: 40, bottom: 40 }
+  expect(isBoxCovered(box, [left, above, below])).toBe(true)
+  expect(isBoxCovered(box, [below, above, left])).toBe(true)
+  expect(isBoxCovered(box, [left, above])).toBe(false)
+  expect(isBoxCovered(box, [left, above, { ...below, top: 21 }])).toBe(false)
+  expect(isBoxCovered(box, [])).toBe(false)
 })

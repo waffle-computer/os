@@ -115,7 +115,8 @@ function tabs() {
 }
 
 const example = pickerExample(views, page.signal)
-const gap = new URLSearchParams(location.search).get('gapPx')
+const query = new URLSearchParams(location.search)
+const gap = query.get('gapPx')
 
 function phone(picker: PickerParts = stock.picker) {
   views.setCardLook(CardLook.SideBySide)
@@ -147,6 +148,11 @@ function openMenu() {
   menu.focus()
 }
 
+for (const title of query.getAll('window')) {
+  const article = document.createElement('article')
+  article.textContent = title
+  mounts.set(title, article)
+}
 for (const [id, node] of mounts) views.registerMount(id, node)
 views.registerLayerElement(MENU, menu, page.signal)
 openWindows()
