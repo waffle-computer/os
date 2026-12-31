@@ -22,7 +22,7 @@ import type { OutputDrag } from './output-drag'
 import type { DragPoint, HeldWindow } from '../sensors/pointer'
 import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
-import { isHiddenByCover, updateCoverage } from './coverage'
+import { type Box, isBoxCovered, isHiddenByCover, updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
@@ -932,13 +932,13 @@ export class FrameView {
     if (!nodes?.view) return false
     if (nodes.frame.hasAttribute(COVERED)) return true
     if (this.#output?.layout === LayoutMode.Floating)
-      return this.#behindFloatingWindow(nodes.frame, control)
+      return this.#behindFloatingWindows(nodes.frame, nodes.view, control)
     if (!this.#output?.scrollPinned || this.#output.activeId === id) return false
     return !nodes.view.maximized && !nodes.view.fullscreen
   }
 
   /** A hit on another live frame distinguishes overlap from clipping. Leave exposed edges alone. */
-  #behindFloatingWindow(frame: HTMLElement, control: HTMLElement): boolean {
+  #behindFloatingWindows(frame: HTMLElement, view: WindowView, control: HTMLElement): boolean {
     if (this.#stripPressed || this.#drag || this.#motion.moving(frame)) return false
     const box = control.getBoundingClientRect()
     if (!box.width || !box.height) return false
@@ -946,13 +946,15 @@ export class FrameView {
     if (!hit) return false
     const front = this.#frames.get(hit.windowId)!.frame
     if (front === frame || this.#motion.moving(front)) return false
-    const cover = front.getBoundingClientRect()
-    return (
-      cover.left <= box.left &&
-      cover.top <= box.top &&
-      cover.right >= box.right &&
-      cover.bottom >= box.bottom
-    )
+    return isBoxCovered(box, this.#stillFramesAbove(view))
+  }
+
+  #stillFramesAbove({ zIndex }: WindowView): Box[] {
+    return Array.from(this.#frames.values())
+      .filter(
+        ({ frame, view }) => view?.visible && view.zIndex > zIndex && !this.#motion.moving(frame),
+      )
+      .map(({ frame }) => frame.getBoundingClientRect())
   }
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */
