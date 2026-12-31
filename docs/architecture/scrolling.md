@@ -32,6 +32,20 @@ At rest the engine's column geometry chooses the closest destination. A delibera
 short wheel stroke advances at least one column, within the ends of the strip.
 The view submits the usual focus command once if the window changed. Otherwise
 it returns to the current target. Native pans settle against the same columns.
+A screen reader or find in page can scroll the strip while it slides to a column.
+A slide stays between its start and its target and only comes closer. After a
+change of direction it can first drift towards the old target. A strip anywhere
+else was scrolled by someone else, so it settles like a native pan. A scroll that
+lands within the rest of the way looks like a slow frame, and the slide's target
+wins. Until a slide has turned, that includes a jump behind the point where it
+turned, up to the old target and even by a whole column. Browsers can stop a
+slide without a `scrollend`, so one timer per slide looks whether the strip still
+moves and otherwise finishes the way.
+
+Nobody follows the strip while a layer covers the desktop. What scrolls it then
+chooses no column. Once the layer closes, the strip goes to the active column if
+it isn't there.
+
 Keyboard commands, window drops and popup placement keep using the same frame.
 No separate selection or saved scroll offset survives a layout change.
 

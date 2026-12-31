@@ -6,8 +6,25 @@ const strip = (page: Page) => page.locator('.wos-wm-scrolling')
 const focused = (page: Page) => page.locator('.wos-win.is-focused')
 const offset = (page: Page) => strip(page).evaluate((el) => el.scrollLeft)
 
+type StripWindow = Window & { stoppedAt?: number }
+
+/** Notes where the strip last came to a stop. It can be within a pixel of a column before that. */
+const noteStops = (page: Page) =>
+  page.addInitScript(() => {
+    const note = ({ target }: Event) => {
+      if (!(target instanceof Element) || !target.matches('.wos-wm-scrolling')) return
+      const view: StripWindow = window
+      view.stoppedAt = target.scrollLeft
+    }
+    document.addEventListener('scrollend', note, true)
+  })
+
+const stopped = (page: Page) =>
+  strip(page).evaluate((el) => (window as StripWindow).stoppedAt === el.scrollLeft)
+
 async function openStrip(page: Page) {
   await typeLikeAMac(page.context())
+  await noteStops(page)
   await page.goto('/')
   await expect(page.getByRole('textbox', { name: 'Terminal input' })).toBeVisible()
   const bar = page.getByRole('navigation', { name: 'Taskbar' })
@@ -35,6 +52,7 @@ async function centered(page: Page, app: string) {
       }),
     )
     .toBeLessThan(1)
+  await expect.poll(() => stopped(page)).toBe(true)
   return offset(page)
 }
 
@@ -92,6 +110,136 @@ test('native pans and wheel strokes settle with motion enabled', async ({ page }
   expect(await centered(page, 'Files')).toBe(files)
   await page.keyboard.press('Alt+Shift+KeyL')
   expect(await centered(page, 'Editor')).toBe(editor)
+})
+
+const Scroll = {
+  /** What a screen reader does as it reads on: it brings the window into view, wherever focus is. */
+  Reveal: 'reveal',
+  /** The command bar opens before the browser tells of the scroll. */
+  Covered: 'covered',
+  Focus: 'focus',
+} as const
+type ScrollKind = (typeof Scroll)[keyof typeof Scroll]
+
+const Moment = { OnTheWay: 'on the way', Arriving: 'arriving' } as const
+type MomentKind = (typeof Moment)[keyof typeof Moment]
+
+/** Scrolls to `app` in the next slide to Files: once all of Files is in view, or in the middle. */
+function duringSlide(page: Page, moment: MomentKind, kind: ScrollKind, app: string) {
+  return strip(page).evaluate(
+    (el, { moment, kind, app, Scroll, Moment }) => {
+      const frame = (id: string) => el.querySelector<HTMLElement>(`.wos-win[data-app-id="${id}"]`)!
+      const start = el.scrollLeft
+      const act = () => {
+        const { left, right } = frame('Files').getBoundingClientRect()
+        if (el.scrollLeft === start || left < 0 || right > innerWidth) return
+        if (moment === Moment.Arriving && Math.abs(left + right - innerWidth) >= 2) return
+        el.removeEventListener('scroll', act)
+        el.dataset.met = 'true'
+        if (kind === Scroll.Focus)
+          return frame(app)
+            .querySelector<HTMLElement>('.settings-panel button, .settings-panel input')!
+            .focus()
+        frame(app).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (kind === Scroll.Covered)
+          document.querySelector<HTMLElement>('nav [aria-label="Command bar"]')!.click()
+      }
+      delete el.dataset.met
+      el.addEventListener('scroll', act)
+    },
+    { moment, kind, app, Scroll, Moment },
+  )
+}
+
+async function slideFromEditorToFiles(page: Page) {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openStrip(page)
+  await expect.poll(() => stopped(page)).toBe(true)
+  const end = await offset(page)
+  await page.keyboard.press('Alt+Shift+KeyH')
+  await centered(page, 'Editor')
+  return {
+    end,
+    slide: async () => {
+      await page.keyboard.press('Alt+Shift+KeyH')
+      await expect(strip(page)).toHaveAttribute('data-met', 'true')
+    },
+  }
+}
+
+/** The last column cannot come to the middle. It rests at the end of the strip. */
+async function atEnd(page: Page, end: number) {
+  await expect(focused(page)).toHaveAttribute('data-app-id', 'Settings')
+  await expect.poll(() => offset(page)).toBe(end)
+  await expect(focused(page)).toBeInViewport({ ratio: 0.99 })
+}
+
+for (const moment of Object.values(Moment)) {
+  test(`bringing another window into view moves focus there with a slide ${moment}`, async ({
+    page,
+  }) => {
+    const { end, slide } = await slideFromEditorToFiles(page)
+    await duringSlide(page, moment, Scroll.Reveal, 'Settings')
+    await slide()
+    await atEnd(page, end)
+  })
+}
+
+test('the second of two reveals in a row wins', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openStrip(page)
+  await expect.poll(() => stopped(page)).toBe(true)
+  const end = await offset(page)
+  const tasks = page.getByRole('navigation', { name: 'Taskbar' })
+  await tasks.getByRole('button', { name: 'Terminal', exact: true }).click()
+  await expect.poll(() => offset(page)).toBe(0)
+  await expect.poll(() => stopped(page)).toBe(true)
+  await strip(page).evaluate((el) => {
+    const reveal = (app: string) =>
+      el
+        .querySelector(`.wos-win[data-app-id="${app}"]`)!
+        .scrollIntoView({ block: 'nearest', inline: 'end' })
+    const terminal = el.querySelector('.wos-win.is-focused')!
+    // Focus moves as the strip settles on the first one. Its slide has just begun.
+    const settling = new MutationObserver(() => {
+      if (terminal.classList.contains('is-focused')) return
+      settling.disconnect()
+      reveal('Settings')
+    })
+    settling.observe(terminal, { attributeFilter: ['class'] })
+    reveal('Editor')
+  })
+  await atEnd(page, end)
+})
+
+test('a slide that a window stops by showing its own content still arrives', async ({ page }) => {
+  const { slide } = await slideFromEditorToFiles(page)
+  // It is in view already, so nothing moves. Chromium and WebKit end the slide there all the same.
+  await duringSlide(page, Moment.OnTheWay, Scroll.Reveal, 'Files')
+  await slide()
+  await centered(page, 'Files')
+})
+
+test('closing the command bar shows the focused window, wherever the strip went', async ({
+  page,
+}) => {
+  const { slide } = await slideFromEditorToFiles(page)
+  await duringSlide(page, Moment.OnTheWay, Scroll.Covered, 'Settings')
+  await slide()
+  await expect(page.getByRole('combobox', { name: 'Search commands' })).toBeFocused()
+  // The strip has gone to Settings, and nothing moves it behind the command bar.
+  await expect(page.locator('.wos-win[data-app-id="Settings"]')).toBeInViewport({ ratio: 0.9 })
+  await expect.poll(() => stopped(page)).toBe(true)
+  await page.keyboard.press('Escape')
+  await centered(page, 'Files')
+  await expect(focused(page)).toBeInViewport({ ratio: 0.99 })
+})
+
+test('focus that moves during a slide turns it around', async ({ page }) => {
+  const { end, slide } = await slideFromEditorToFiles(page)
+  await duringSlide(page, Moment.OnTheWay, Scroll.Focus, 'Settings')
+  await slide()
+  await atEnd(page, end)
 })
 
 test('hidden columns do not extend a one-window workspace’s native pan range', async ({ page }) => {

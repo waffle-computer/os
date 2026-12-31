@@ -168,6 +168,164 @@ test('a gap between frames of a smooth snap never issues a second scroll', () =>
   expect(h.log.focusChanged).toEqual(['b'])
 })
 
+/** Slides from the first column towards the second, with a browser that reports scroll ends. */
+function openSliding() {
+  const h = open()
+  const writes = manualSlides(h)
+  Object.assign(layer(h), { onscrollend: null })
+  run(h, focus('b'))
+  return { h, writes, target: output(h).scrollLeft! }
+}
+
+test.each(['scroll', 'scrollend'])(
+  'a jump during a slide settles like a pan, %s first',
+  (first) => {
+    const { h, writes } = openSliding()
+    scroll(h, 150)
+    // One jump can be all there is to hear of, in either order.
+    layer(h).scrollLeft = 1200
+    if (first === 'scrollend') end(h)
+    scroll(h, 1200)
+    if (first === 'scroll') end(h)
+    settle(h)
+    expect(h.log.focusChanged).toEqual(['b', 'd'])
+    expect(writes.at(-1)).toBe(output(h).scrollLeft!)
+    scroll(h, writes.at(-1)!)
+    end(h)
+    expectColumn(h, 'd')
+    expect(settle(h)).toBe(0)
+  },
+)
+
+test('a jump right after a slide arrived settles like a pan when its end comes first', () => {
+  const { h, target } = openSliding()
+  scroll(h, target)
+  layer(h).scrollLeft = 1200
+  end(h)
+  scroll(h, 1200)
+  settle(h)
+  expect(h.log.focusChanged).toEqual(['b', 'd'])
+})
+
+test('a jump before the first frame of a slide is not part of it', () => {
+  const { h } = openSliding()
+  layer(h).scrollLeft = 1200
+  end(h)
+  settle(h)
+  expect(h.engine.focusedId).toBe('d')
+})
+
+test('a slide that stops short is finished, with or without an event', () => {
+  for (const heard of [true, false]) {
+    const { h, writes, target } = openSliding()
+    scroll(h, 150)
+    if (heard) {
+      end(h)
+      // WebKit can send the last scroll after its end.
+      scroll(h, 150)
+    }
+    settle(h)
+    if (!heard) settle(h)
+    expect(writes).toEqual([target, target])
+    expectColumn(h, 'b')
+    expect(settle(h)).toBe(0)
+    expect(h.log.focusChanged).toEqual(['b'])
+  }
+})
+
+test('a slide that stopped behind a layer is finished once the layer closes', () => {
+  const { h, target } = openSliding()
+  scroll(h, 150)
+  run(h, launcher)
+  settle(h)
+  expect(layer(h).scrollLeft).toBe(150)
+  run(h, { kind: Cmd.LayerEscape })
+  scroll(h, target)
+  expectColumn(h, 'b')
+})
+
+test.each(['scroll', 'scrollend'])('a jump behind a layer is put right, %s first', (first) => {
+  const { h, writes, target } = openSliding()
+  scroll(h, 150)
+  layer(h).scrollLeft = 1200
+  run(h, launcher)
+  if (first === 'scrollend') end(h)
+  scroll(h, 1200)
+  if (first === 'scroll') end(h)
+  settle(h)
+  // Nothing moves behind the layer.
+  expect(layer(h).scrollLeft).toBe(1200)
+  run(h, { kind: Cmd.LayerEscape })
+  expect(writes).toEqual([target, target])
+  // The jump's own events can still be on their way.
+  end(h)
+  scroll(h, 1200)
+  scroll(h, target)
+  end(h)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged.filter(Boolean)).toEqual(['b', 'b'])
+  expect(settle(h)).toBe(0)
+})
+
+test('a pan that goes on behind a layer does not choose a column', () => {
+  const h = open()
+  Object.assign(layer(h), { onscrollend: null })
+  scroll(h, 900)
+  run(h, launcher)
+  scroll(h, 1200)
+  end(h)
+  run(h, { kind: Cmd.LayerEscape })
+  expectColumn(h, 'a')
+  expect(settle(h)).toBe(0)
+})
+
+test('a window that closes behind a layer leaves the front one in view', () => {
+  for (const closed of [['c'], ['a'], ['a', 'd']]) {
+    const { h } = openSliding()
+    h.doc.defaultView.prefersReducedMotion = true
+    layer(h).scrollLeft = 1200
+    run(h, launcher)
+    scroll(h, 1200)
+    end(h)
+    run(h, ...closed.map((id): WmCommand => ({ kind: Cmd.RemoveWindow, id })))
+    scroll(h, 700)
+    end(h)
+    run(h, { kind: Cmd.LayerEscape })
+    expectColumn(h, 'b')
+  }
+})
+
+test('a jump while an app has the pointer locked is taken back', () => {
+  const { h } = openSliding()
+  scroll(h, 150)
+  h.doc.pointerLockElement = client(h)
+  scroll(h, 1200)
+  end(h)
+  settle(h)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged).toEqual(['b'])
+})
+
+test('a slide that turns, rounds, overshoots or gets a new width keeps its destination', () => {
+  const { h, writes, target } = openSliding()
+  scroll(h, 150)
+  run(h, focus('a'))
+  // Firefox goes on for a few frames before it turns.
+  for (const left of [170, 196, 196, 180, 90]) scroll(h, left)
+  end(h)
+  run(h, focus('b'))
+  for (const left of [89.6, 89.6, 120]) scroll(h, left)
+  run(h, { kind: Cmd.Size, id: 'b', axis: SplitAxis.Horizontal, delta: 1 })
+  const wider = output(h).scrollLeft!
+  expect(wider).not.toBe(target)
+  for (const left of [140, wider + 6, wider + 2, wider]) scroll(h, left)
+  end(h)
+  expectColumn(h, 'b')
+  expect(writes).toEqual([target, 0, target, wider])
+  expect(h.log.focusChanged).toEqual(['b', 'a', 'b'])
+  expect(settle(h)).toBe(0)
+})
+
 test('pressing a moving title freezes the strip at the grip and resumes on release', () => {
   const h = open()
   const writes = manualSlides(h)
