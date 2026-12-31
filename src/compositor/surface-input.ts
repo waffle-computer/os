@@ -10,6 +10,7 @@ import {
 } from './worker-protocol'
 
 const BrowserButton = {
+  Unchanged: -1,
   Primary: 0,
   Auxiliary: 1,
   Secondary: 2,
@@ -17,13 +18,14 @@ const BrowserButton = {
   Forward: 4,
 } as const
 
-const LinuxButton = {
-  Left: 0x110,
-  Right: 0x111,
-  Middle: 0x112,
-  Side: 0x113,
-  Extra: 0x114,
-} as const
+// DOM button indices and the bits in `buttons` differ for the middle and right buttons.
+const PointerButtons: Readonly<Record<number, { code: number; mask: number }>> = {
+  [BrowserButton.Primary]: { code: 0x110, mask: 1 },
+  [BrowserButton.Auxiliary]: { code: 0x112, mask: 4 },
+  [BrowserButton.Secondary]: { code: 0x111, mask: 2 },
+  [BrowserButton.Back]: { code: 0x113, mask: 8 },
+  [BrowserButton.Forward]: { code: 0x114, mask: 16 },
+}
 
 const TOUCH_POINTER = 'touch'
 const WHEEL_LINE_PX = 16
@@ -110,23 +112,6 @@ type SurfacePointerEvent =
   | typeof PointerEventName.Up
   | typeof PointerEventName.Cancel
   | typeof PointerEventName.Leave
-
-function mapPointerButton(button: number): number | null {
-  switch (button) {
-    case BrowserButton.Primary:
-      return LinuxButton.Left
-    case BrowserButton.Auxiliary:
-      return LinuxButton.Middle
-    case BrowserButton.Secondary:
-      return LinuxButton.Right
-    case BrowserButton.Back:
-      return LinuxButton.Side
-    case BrowserButton.Forward:
-      return LinuxButton.Extra
-    default:
-      return null
-  }
-}
 
 function normalizeWheelDelta(delta: number, deltaMode: number): number {
   if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * WHEEL_LINE_PX
@@ -552,6 +537,8 @@ export class SurfaceInput {
       dx: event.movementX,
       dy: event.movementY,
     })
+    // Changes between the first press and the last release can arrive as moves.
+    if (event.button !== BrowserButton.Unchanged && this.#pressed) this.#button(event)
   }
 
   readonly #pointerDown = (event: PointerEvent): void => {
@@ -581,14 +568,18 @@ export class SurfaceInput {
     if (!this.#pressed) this.#track(event, false)
   }
 
-  #button(event: PointerEvent, state: number): void {
-    const button = mapPointerButton(event.button)
-    if (button === null || !this.#focus) return
+  #button(event: PointerEvent, state?: number): void {
+    const mapped = PointerButtons[event.button]
+    if (!mapped || !this.#focus) return
+    state ??=
+      (event.buttons & mapped.mask) !== 0
+        ? WlPointerButtonState.Pressed
+        : WlPointerButtonState.Released
     this.#post({
       type: WorkerInType.PointerButton,
       ...this.#target(this.#focus),
       timeMs: Math.round(event.timeStamp),
-      button,
+      button: mapped.code,
       state,
     })
   }
