@@ -429,6 +429,7 @@ export class WmViews {
           engine.run(commands)
           engine.frame.flush()
         },
+        afterRun: (action) => engine.afterRun(action),
         allows: (command) => engine.check(command) === null,
         held: (id) => this.#options.onWindowHeld(id),
         takeActivation: (event, hit) =>
