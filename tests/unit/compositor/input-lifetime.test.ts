@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
+  WlPointerButtonState,
   WlPointerEvent,
   WlTouchEvent,
   XdgPopupEvent,
@@ -104,14 +105,30 @@ describe('a presentation leaves a running client', () => {
     await expectNeighborEnter(other)
   })
 
+  function pressBothAndReleaseRight(firstRelease: string) {
+    press()
+    page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+    page().pointer(firstRelease, Id.Parent, 1, 1, { button: 2, buttons: 1 })
+  }
+
+  function expectRightClickDuringDrag() {
+    const left = 0x110
+    const right = 0x111
+    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
+    expect(buttons.map((args) => args.slice(2))).toEqual([
+      [left, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Released],
+      [left, WlPointerButtonState.Released],
+    ])
+  }
+
   test.each(['pointerup', 'pointermove'])(
     'keeps the last release on the pressed client if a %s ends capture',
     async (firstRelease) => {
       const other = await showNeighbor()
       const drag = () => {
-        press()
-        page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
-        page().pointer(firstRelease, Id.Parent, 1, 1, { button: 2, buttons: 1 })
+        pressBothAndReleaseRight(firstRelease)
         canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
         page().pointer('pointerleave', Id.Parent, WIDE + 2, 1, held)
         page().pointer('pointerover', Id.Other, WIDE + 2, 1, held)
@@ -120,6 +137,7 @@ describe('a presentation leaves a running client', () => {
       }
       const heard = await clientGets(page(), drag)
       expect(heard.slice(-3)).toEqual(['motion to 18,1', 'release', 'leave 10'])
+      expectRightClickDuringDrag()
       await expectNeighborEnter(other)
     },
   )
@@ -127,22 +145,14 @@ describe('a presentation leaves a running client', () => {
   test('a captured move naming the held button does not press it again', async () => {
     const other = await showNeighbor()
     const drag = () => {
-      press()
-      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
-      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 1 })
+      pressBothAndReleaseRight('pointermove')
       // WebKit can name the remaining button again on the first captured move.
       page().pointer('pointermove', Id.Parent, WIDE + 2, 1, { button: 0, buttons: 1 })
       page().pointer('pointerup', Id.Parent, WIDE + 2, 1)
       page().pointer('pointerover', Id.Other, WIDE + 2, 1)
     }
     await clientGets(page(), drag)
-    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
-    expect(buttons.map((args) => args.slice(2))).toEqual([
-      [0x110, 1],
-      [0x111, 1],
-      [0x111, 0],
-      [0x110, 0],
-    ])
+    expectRightClickDuringDrag()
     await expectNeighborEnter(other)
   })
 
@@ -378,6 +388,20 @@ describe('a presentation leaves a running client', () => {
       WlTouchEvent.Frame,
       WlTouchEvent.Cancel,
     ])
+  })
+
+  test('entering with the button down does not give a window an unmatched release', async () => {
+    const cross = () => {
+      page().pointer('pointerdown', Id.Parent, -1, 1, held)
+      page().pointer('pointermove', Id.Parent, 2, 1, held)
+      page().pointer('pointerup', Id.Parent, 3, 1)
+    }
+    expect(await clientGets(page(), cross)).toEqual([
+      'enter 10 at 2,1',
+      'motion to 2,1',
+      'motion to 3,1',
+    ])
+    expect(eventsOf(page(), Id.Pointer, WlPointerEvent.Button)).toEqual([])
   })
 
   test('a press kept by the WM creates no button release, even after the pointer returns', async () => {
