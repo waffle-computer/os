@@ -115,6 +115,8 @@ test('native pans and wheel strokes settle with motion enabled', async ({ page }
 const Scroll = {
   /** What a screen reader does as it reads on: it brings the window into view, wherever focus is. */
   Reveal: 'reveal',
+  /** The command bar opens before the browser tells of the scroll. */
+  Covered: 'covered',
   Focus: 'focus',
 } as const
 type ScrollKind = (typeof Scroll)[keyof typeof Scroll]
@@ -139,6 +141,8 @@ function duringSlide(page: Page, moment: MomentKind, kind: ScrollKind, app: stri
             .querySelector<HTMLElement>('.settings-panel button, .settings-panel input')!
             .focus()
         frame(app).scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (kind === Scroll.Covered)
+          document.querySelector<HTMLElement>('nav [aria-label="Command bar"]')!.click()
       }
       delete el.dataset.met
       el.addEventListener('scroll', act)
@@ -214,6 +218,21 @@ test('a slide that a window stops by showing its own content still arrives', asy
   await duringSlide(page, Moment.OnTheWay, Scroll.Reveal, 'Files')
   await slide()
   await centered(page, 'Files')
+})
+
+test('closing the command bar shows the focused window, wherever the strip went', async ({
+  page,
+}) => {
+  const { slide } = await slideFromEditorToFiles(page)
+  await duringSlide(page, Moment.OnTheWay, Scroll.Covered, 'Settings')
+  await slide()
+  await expect(page.getByRole('combobox', { name: 'Search commands' })).toBeFocused()
+  // The strip has gone to Settings, and nothing moves it behind the command bar.
+  await expect(page.locator('.wos-win[data-app-id="Settings"]')).toBeInViewport({ ratio: 0.9 })
+  await expect.poll(() => stopped(page)).toBe(true)
+  await page.keyboard.press('Escape')
+  await centered(page, 'Files')
+  await expect(focused(page)).toBeInViewport({ ratio: 0.99 })
 })
 
 test('focus that moves during a slide turns it around', async ({ page }) => {

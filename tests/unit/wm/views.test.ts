@@ -222,7 +222,7 @@ describe('FrameView', () => {
     expect(layer.scrollLeft).toBe(0)
   })
 
-  test('a free strip keeps the user scroll until its target or front window changes', () => {
+  test('a free strip keeps the user scroll until its target changes or a layer closes', () => {
     const { h, layer } = fiveWindows()
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }])
     const target = scrollingLayout(h)
@@ -239,19 +239,18 @@ describe('FrameView', () => {
       },
     }
     const userScroll = target - 100
-    layer.scrollLeft = userScroll
-    const steps: readonly WmCommand[] = [
-      panel,
-      { kind: WmCommandKind.LayerEscape },
-      addWayland('wl-6', SIZE, { focus: false }),
-    ]
-    for (const step of steps) {
-      if (step.kind === WmCommandKind.AddWindow) h.mount(step)
-      else h.engine.run([step])
+    const expectAt = (left: number) => {
       h.clock.tick()
       expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft).toBe(target)
-      expect(layer.scrollLeft).toBe(userScroll)
+      expect(layer.scrollLeft).toBe(left)
     }
+    layer.scrollLeft = userScroll
+    h.mount(addWayland('wl-6', SIZE, { focus: false }))
+    expectAt(userScroll)
+    h.engine.run([panel])
+    expectAt(userScroll)
+    h.engine.run([{ kind: WmCommandKind.LayerEscape }])
+    expectAt(target)
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-2' }])
     h.clock.tick()
     expect(layer.scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
@@ -672,7 +671,8 @@ describe('the place of a window', () => {
         { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
         h.abort.signal,
       )
-      expect(atRest()).toBe(inStrip - target - 50)
+      // The strip can be used again, so it goes to the front window.
+      expect(atRest()).toBe(inStrip - target)
       h.abort.abort()
       expect(h.views.placeOf('wl-1')).toBeNull()
     })

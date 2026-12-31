@@ -135,8 +135,8 @@ interface PhoneConfig {
 /**
  * Whether this frame moves the strip. A pinned strip is put back on every frame, wherever focus
  * or the browser scrolled it; a free one follows only a new scroll target or front window, so
- * the user's own scroll survives a layer, an unfocused window or a title change. Leaving
- * Scrolling returns it to 0.
+ * the user's own scroll survives an unfocused window or a title change. Leaving Scrolling
+ * returns it to 0.
  */
 function movesStrip(output: OutputView, prev: OutputView | null): boolean {
   if (output.scrollPinned) return true
@@ -723,9 +723,9 @@ export class FrameView {
   #moveStrip(output: OutputView, prev: OutputView | null, pass: RenderPass): number {
     const free = output.scrollLeft !== null && !output.scrollPinned
     const interactive = this.#presented && this.#frame!.layers.length === 0
-    const interrupted = this.#scroll.listen(interactive && canPan(output) ? output : null)
+    const strays = this.#scroll.listen(interactive && canPan(output) ? output : null)
     const lands = pass.landing !== null && output.scrollLeft !== null
-    if (!interrupted && !lands && !movesStrip(output, prev)) return 0
+    if (!strays && !lands && !movesStrip(output, prev)) return 0
     if (free && (this.#stripPressed || this.#drag)) {
       this.#scrollOwed = true
       return 0

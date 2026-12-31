@@ -80,7 +80,11 @@ export class ColumnScroll {
     signal.addEventListener('abort', () => this.listen(null), { once: true })
   }
 
-  /** Native pans and wheel strokes must agree even when hidden windows extend the scroll range. */
+  /**
+   * Native pans and wheel strokes must agree even when hidden windows extend the scroll range.
+   * Returns whether the strip has to go to its column: a gesture was cut off, or the strip was
+   * scrolled away while nobody listened.
+   */
   listen(output: ScrollableOutput | null): boolean {
     const previous = this.#output
     this.#output = output
@@ -95,8 +99,7 @@ export class ColumnScroll {
         capture: true,
         passive: false,
       })
-      // A layer can cover a slide that stopped without an event.
-      if (this.#slide) this.#watch(this.#slide, STALL_MS)
+      return !this.#near(output.scrollLeft)
     }
     return false
   }
@@ -161,7 +164,7 @@ export class ColumnScroll {
   #watch(slide: Slide, ms: number): void {
     const { left } = slide
     this.#wait(() => {
-      if (slide.left === left) return this.#settle()
+      if (slide !== this.#slide || slide.left === left) return this.#settle()
       this.#watch(slide, STALL_MS)
     }, ms)
   }
@@ -256,16 +259,13 @@ export class ColumnScroll {
 
   #settle(): void {
     const pan = this.#pan
-    const pending = this.#cancel() || this.#slide !== null
+    this.#cancel()
     const output = this.#output
     if (!output) return
     const target = output.scrollLeft
     if (!pan && this.#near(target)) return this.#arrive()
     const frame = this.#current(output)
-    if (!frame) {
-      if (pending) this.go(target, true)
-      return
-    }
+    if (!frame) return this.go(target, true)
     if (pan && pan.kind !== PanKind.AwaitingPan) {
       const left = pan.kind === PanKind.Wheel ? pan.intended : this.#layer.scrollLeft
       const advance = pan.kind === PanKind.Wheel && Math.abs(left - target) >= STROKE_PX

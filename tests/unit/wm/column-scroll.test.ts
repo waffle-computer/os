@@ -234,14 +234,76 @@ test('a slide that stops short is finished, with or without an event', () => {
 })
 
 test('a slide that stopped behind a layer is finished once the layer closes', () => {
-  const { h } = openSliding()
+  const { h, target } = openSliding()
   scroll(h, 150)
   run(h, launcher)
   settle(h)
   expect(layer(h).scrollLeft).toBe(150)
   run(h, { kind: Cmd.LayerEscape })
+  scroll(h, target)
+  expectColumn(h, 'b')
+})
+
+test.each(['scroll', 'scrollend'])('a jump behind a layer is put right, %s first', (first) => {
+  const { h, writes, target } = openSliding()
+  scroll(h, 150)
+  layer(h).scrollLeft = 1200
+  run(h, launcher)
+  if (first === 'scrollend') end(h)
+  scroll(h, 1200)
+  if (first === 'scroll') end(h)
+  settle(h)
+  // Nothing moves behind the layer.
+  expect(layer(h).scrollLeft).toBe(1200)
+  run(h, { kind: Cmd.LayerEscape })
+  expect(writes).toEqual([target, target])
+  // The jump's own events can still be on their way.
+  end(h)
+  scroll(h, 1200)
+  scroll(h, target)
+  end(h)
+  expectColumn(h, 'b')
+  expect(h.log.focusChanged.filter(Boolean)).toEqual(['b', 'b'])
+  expect(settle(h)).toBe(0)
+})
+
+test('a pan that goes on behind a layer does not choose a column', () => {
+  const h = open()
+  Object.assign(layer(h), { onscrollend: null })
+  scroll(h, 900)
+  run(h, launcher)
+  scroll(h, 1200)
+  end(h)
+  run(h, { kind: Cmd.LayerEscape })
+  expectColumn(h, 'a')
+  expect(settle(h)).toBe(0)
+})
+
+test('a window that closes behind a layer leaves the front one in view', () => {
+  for (const closed of [['c'], ['a'], ['a', 'd']]) {
+    const { h } = openSliding()
+    h.doc.defaultView.prefersReducedMotion = true
+    layer(h).scrollLeft = 1200
+    run(h, launcher)
+    scroll(h, 1200)
+    end(h)
+    run(h, ...closed.map((id): WmCommand => ({ kind: Cmd.RemoveWindow, id })))
+    scroll(h, 700)
+    end(h)
+    run(h, { kind: Cmd.LayerEscape })
+    expectColumn(h, 'b')
+  }
+})
+
+test('a jump while an app has the pointer locked is taken back', () => {
+  const { h } = openSliding()
+  scroll(h, 150)
+  h.doc.pointerLockElement = client(h)
+  scroll(h, 1200)
+  end(h)
   settle(h)
   expectColumn(h, 'b')
+  expect(h.log.focusChanged).toEqual(['b'])
 })
 
 test('a slide that turns, rounds, overshoots or gets a new width keeps its destination', () => {
