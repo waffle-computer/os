@@ -947,7 +947,7 @@ export class Session {
       )
       this.terminals = terminals
       bound.terminals = terminals
-      const firstShell = await terminals.attachConsole(
+      await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
         this.firstWindowTitle,
@@ -974,7 +974,7 @@ export class Session {
       this.recovering = false
       if (!pinned && !signal.aborted) {
         this.services.scheduleBackgroundDownloads(
-          firstShell.ready,
+          terminals.firstPrompt,
           () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
         )
       }

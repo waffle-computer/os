@@ -1,13 +1,16 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
+import { BootOutcomeKind } from '@waffle-os/runtime'
 import { BootFamily, imagePath, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
 import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
 import { DEMO_BIN_DIR } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
+import { Provisioner } from '../../src/session/provision'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
-import { fixture } from './fixture'
+import { fixture, type MockLocalClient } from './fixture'
 import { intercept } from './fixtures/publication'
+import { geometry } from './fixtures/terminal-view'
 
 async function syntheticUnit(
   name: string,
@@ -198,6 +201,76 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     expect(lazyCalls[0]?.disposed).toBe(true)
   }
 })
+
+type BootFixture = Awaited<ReturnType<typeof bootUnitsFixture>>
+const windowCallbacks = { output() {}, onExited() {} }
+
+async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: boolean) {
+  const peer = hostHubs[0]!.connect({ pid: 1, generation: 1 })
+  peer.send('{"role":"init-lifecycle"}\n')
+  await peer.readLine()
+  const first = session.firstShell!
+  const { slavePath: tty, generation } = boots[0]!.extraHandles[0]!
+  if (failed) {
+    peer.send(
+      JSON.stringify({ event: 'tty-failed', tty, generation, error: 'spawn failed' }) + '\n',
+    )
+  } else {
+    const opening = first.open(geometry, windowCallbacks)
+    peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid: 7 }) + '\n')
+    await (await opening)!.close()
+    await peer.readLine() // close-tty
+  }
+  expect(await first.ready).toBe(ShellReadiness.Ended)
+  return peer
+}
+
+async function openWindow({ session, boots }: BootFixture, peer: MockLocalClient, pid: number) {
+  const port = await session.openExtraTerminal(geometry, windowCallbacks)
+  await peer.readLine() // open-tty
+  const { tty, generation, io } = port!
+  peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid }) + '\n')
+  const handle = boots[0]!.extraHandles.at(-1)!
+  return async () => {
+    handle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+    expect(await io.ready).toBe(ShellReadiness.Ready)
+    expect((await session.checkpoint()).ok).toBe(true)
+  }
+}
+
+test.each(['closes', 'fails to start'])(
+  'the first usable prompt starts downloads once when Terminal 1 %s before prompting',
+  async (end) => {
+    const app = await bootUnitsFixture()
+    const { session, boots, payloads } = app
+    const fetches = mockFetch(async (url) => servePayload(payloads, url))
+    const starts = spyOn(Provisioner.prototype, 'start')
+    session.firstWindowTitle = 'Terminal 1'
+    try {
+      await session.open()
+      fetches.mockClear()
+      boots[0]!.consoleHandle.pushOutput(encode(LINE_EDITOR_READS))
+      const peer = await endFirstShell(app, end === 'fails to start')
+      const secondPrompt = await openWindow(app, peer, 8)
+      const thirdPrompt = await openWindow(app, peer, 9)
+      expect(await session.status()).toMatchObject({ installed: 4, pending: 1 })
+      expect(starts).not.toHaveBeenCalled()
+      expect(fetches).not.toHaveBeenCalled()
+
+      await secondPrompt()
+      expect(starts).toHaveBeenCalledTimes(1)
+      await thirdPrompt()
+      expect(starts).toHaveBeenCalledTimes(1)
+      while ((await session.status()).pending) await Bun.sleep(1)
+      expect(await session.status()).toMatchObject({ installed: 5, failed: 0 })
+      expect(fetches).toHaveBeenCalledTimes(1)
+    } finally {
+      starts.mockRestore()
+      boots[0]?.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+      await session.close()
+    }
+  },
+)
 
 test('unknown program install rejects cleanly', async () => {
   const { session } = fixture()
