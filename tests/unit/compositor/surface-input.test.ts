@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
+  WlPointerEvent,
   WorkerInType,
   ZwpTextInputManagerV3Request,
   ZwpTextInputV3Event,
@@ -381,6 +382,43 @@ describe('input of a window with subsurfaces', () => {
     await page().shows({ [Id.Parent]: [WINDOW_LAYER] })
     expect(await move(7, 6)).toEqual(['enter 10 at 7,6', 'motion to 7,6'])
   })
+
+  test('a touch does not claim mouse buttons from a drag started outside', async () => {
+    await showAll()
+    const cross = () => {
+      page().pointer('pointerdown', Id.Parent, 1, 1, TOUCH)
+      page().pointer('pointerover', Id.Parent, 7, 6, LEFT_HELD)
+      page().pointer('pointermove', Id.Parent, 7, 6, { button: 2, buttons: 3 })
+      page().pointer('pointermove', Id.Parent, 7, 6, { button: 2, buttons: 1 })
+      page().pointer('pointerup', Id.Parent, 1, 1, TOUCH)
+    }
+    const heard = await clientGets(page(), cross)
+    expect(heard).toContain('touch 10 at 1,1')
+    expect(heard).toContain('touch up')
+    expect(eventsOf(page(), Id.Pointer, WlPointerEvent.Button)).toEqual([])
+  })
+
+  test.each(['pointermove', 'pointerup'])(
+    'delivers both buttons when the first release arrives as %s',
+    async (release) => {
+      await showAll()
+      const chord = () => {
+        page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+        page().pointer('pointermove', Id.Parent, 7, 6, { button: 2, buttons: 3 })
+        page().pointer('pointermove', Id.Parent, 1, 1, { buttons: 3 })
+        page().pointer(release, Id.Parent, 1, 1, { button: 0, buttons: 2 })
+        page().pointer('pointerup', Id.Parent, 1, 1, { button: 2 })
+      }
+      await clientGets(page(), chord)
+      const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
+      expect(buttons.map((args) => args.slice(2))).toEqual([
+        [0x110, 1],
+        [0x111, 1],
+        [0x110, 0],
+        [0x111, 0],
+      ])
+    },
+  )
 
   test('stays with the pressed surface until the button is up', async () => {
     await showAll()

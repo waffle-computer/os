@@ -15,11 +15,14 @@ import { installDrawnPage, layer } from './page-harness'
 import { eventsOf } from './popup-client'
 import {
   ackConfigure,
+  CLIENT,
+  closePopup,
   commit,
   destroySurface,
   draw,
   getKeyboard,
   getPointer,
+  getPopup,
   getTouch,
   grabPopup,
   Id,
@@ -101,21 +104,160 @@ describe('a presentation leaves a running client', () => {
     await expectNeighborEnter(other)
   })
 
-  test('keeps the last release on the pressed client if the first ends capture', async () => {
+  test.each(['pointerup', 'pointermove'])(
+    'keeps the last release on the pressed client if a %s ends capture',
+    async (firstRelease) => {
+      const other = await showNeighbor()
+      const drag = () => {
+        press()
+        page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+        page().pointer(firstRelease, Id.Parent, 1, 1, { button: 2, buttons: 1 })
+        canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
+        page().pointer('pointerleave', Id.Parent, WIDE + 2, 1, held)
+        page().pointer('pointerover', Id.Other, WIDE + 2, 1, held)
+        page().pointer('pointermove', Id.Other, WIDE + 2, 1, held)
+        page().pointer('pointerup', Id.Other, WIDE + 2, 1)
+      }
+      const heard = await clientGets(page(), drag)
+      expect(heard.slice(-3)).toEqual(['motion to 18,1', 'release', 'leave 10'])
+      await expectNeighborEnter(other)
+    },
+  )
+
+  test('a captured move naming the held button does not press it again', async () => {
     const other = await showNeighbor()
     const drag = () => {
       press()
       page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
-      page().pointer('pointerup', Id.Parent, 1, 1, { button: 2, buttons: 1 })
-      canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
-      page().pointer('pointerleave', Id.Parent, WIDE + 2, 1, held)
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 1 })
+      // WebKit can name the remaining button again on the first captured move.
+      page().pointer('pointermove', Id.Parent, WIDE + 2, 1, { button: 0, buttons: 1 })
+      page().pointer('pointerup', Id.Parent, WIDE + 2, 1)
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1)
+    }
+    await clientGets(page(), drag)
+    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
+    expect(buttons.map((args) => args.slice(2))).toEqual([
+      [0x110, 1],
+      [0x111, 1],
+      [0x111, 0],
+      [0x110, 0],
+    ])
+    await expectNeighborEnter(other)
+  })
+
+  async function showMenu() {
+    const screen = page().screen()
+    const serial = eventsOf(page(), Id.Pointer, WlPointerEvent.Button).at(-1)![0]!
+    await page().send(openPopup.slice(0, -1), grabPopup(Id.ChildRole, serial), commit(Id.Child))
+    await ackConfigure(page().gate, Id.ChildXdg)
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().shows({ ...screen, [Id.Child]: [layer(Id.Child, SMALL)] })
+  }
+
+  test('a drag enters the menu opened by the press and releases there', async () => {
+    expect(await clientGets(page(), press)).toEqual(['enter 10 at 1,1', 'press'])
+    await showMenu()
+    const drag = () => {
+      const captured = canvas(Id.Parent).parentElement!.hasPointerCapture(held.pointerId)
+      const target = captured ? Id.Parent : Id.Child
+      if (!captured) {
+        page().pointer('pointerleave', Id.Parent, 2, 3, held)
+        page().pointer('pointerover', Id.Child, 2, 3, held)
+      }
+      page().pointer('pointermove', target, 2, 3, held)
+      page().pointer('pointerup', target, 2, 3)
+    }
+    expect(await clientGets(page(), drag)).toEqual([
+      'leave 10',
+      'enter 11 at 2,3',
+      'motion to 2,3',
+      'release',
+    ])
+  })
+
+  test.each(['popup', 'client'])('closing the %s ends a drag in the menu', async (closed) => {
+    const doc = canvas(Id.Parent).ownerDocument.body
+    const before = doc.listenerCount('pointermove')
+    await clientGets(page(), press)
+    await showMenu()
+    const enter = () => page().pointer('pointerover', Id.Child, 2, 3, held)
+    expect(await clientGets(page(), enter)).toContain('enter 11 at 2,3')
+    expect(doc.listenerCount('pointermove')).toBeGreaterThan(before)
+    if (closed === 'client') await page().gate.disconnect(CLIENT)
+    if (closed === 'popup') await page().send(closePopup)
+    expect(host().popupCount).toBe(0)
+    expect(doc.listenerCount('pointermove')).toBe(before)
+    if (closed === 'popup') expect(await clientGets(page(), release)).not.toContain('release')
+  })
+
+  test('a menu reopened under another parent does not inherit the drag', async () => {
+    await page().send(openOther)
+    await ackConfigure(page().gate, Id.OtherXdg)
+    await page().send(draw(Id.Other, Id.WideBuffer))
+    const windows = { ...parent, [Id.Other]: [layer(Id.Other, WIDE)] }
+    await page().shows(windows)
+    await clientGets(page(), press)
+    await showMenu()
+    await page().send(closePopup)
+    await page().shows(windows)
+    await page().send(
+      openPopup.slice(0, -2),
+      getPopup(Id.ChildXdg, Id.ChildRole, Id.OtherXdg),
+      commit(Id.Child),
+    )
+    await ackConfigure(page().gate, Id.ChildXdg)
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().shows({ ...windows, [Id.Child]: [layer(Id.Child, SMALL)] })
+    const cross = () => {
+      page().pointer('pointerover', Id.Child, 2, 3, held)
+      page().pointer('pointermove', Id.Child, 2, 3, held)
+      page().pointer('pointerup', Id.Child, 2, 3)
+    }
+    const heard = await clientGets(page(), cross)
+    expect(heard).toContain('release')
+    expect(heard.indexOf('release')).toBeLessThan(heard.indexOf('enter 11 at 2,3'))
+  })
+
+  test('the menu keeps the drag across a client boundary after input resumes', async () => {
+    const other = await showNeighbor()
+    swap()
+    await clientGets(page(), press)
+    await showMenu()
+    const drag = () => {
+      page().pointer('pointerover', Id.Child, 2, 3, held)
+      page().pointer('pointerleave', Id.Child, WIDE + 2, 1, held)
       page().pointer('pointerover', Id.Other, WIDE + 2, 1, held)
       page().pointer('pointermove', Id.Other, WIDE + 2, 1, held)
       page().pointer('pointerup', Id.Other, WIDE + 2, 1)
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1)
     }
-    const heard = await clientGets(page(), drag)
-    expect(heard.slice(-3)).toEqual(['motion to 18,1', 'release', 'leave 10'])
+    expect(await clientGets(page(), drag)).toEqual([
+      'leave 10',
+      'enter 11 at 2,3',
+      'motion to 18,1',
+      'release',
+      'leave 11',
+    ])
     await expectNeighborEnter(other)
+  })
+
+  test.each([
+    { name: 'suspension', end: swap },
+    { name: 'cancellation', end: () => page().pointer('pointercancel', Id.Parent, 1, 1) },
+    {
+      name: 'blur',
+      end: () => canvas(Id.Parent).ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur')),
+    },
+  ])('$name releases capture and stops following the pointer', ({ end }) => {
+    const root = canvas(Id.Parent).parentElement!
+    const doc = root.ownerDocument.body
+    const before = doc.listenerCount('pointermove')
+    press()
+    expect(root.hasPointerCapture(held.pointerId)).toBe(true)
+    end()
+    expect(root.hasPointerCapture(held.pointerId)).toBe(false)
+    expect(doc.listenerCount('pointermove')).toBe(before)
   })
 
   test('ends delivered input once, leaves a grabbed popup open and admits the next gesture', async () => {
@@ -131,11 +273,7 @@ describe('a presentation leaves a running client', () => {
       'enter 10 at 1,1',
       'press',
     ])
-    const serial = eventsOf(page(), Id.Pointer, WlPointerEvent.Button).at(-1)![0]!
-    await page().send(openPopup.slice(0, -1), grabPopup(Id.ChildRole, serial), commit(Id.Child))
-    await ackConfigure(page().gate, Id.ChildXdg)
-    await page().send(draw(Id.Child, Id.SmallBuffer))
-    await page().shows({ ...parent, [Id.Child]: [layer(Id.Child, SMALL)] })
+    await showMenu()
     const contacts = (type: string) => {
       page().pointer(type, Id.Parent, 2, 2, first)
       page().pointer(type, Id.Child, 3, 3, second)
@@ -145,7 +283,7 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), touch)).toEqual(touches)
     const window = canvas(Id.Parent)
     const popup = canvas(Id.Child)
-    expect(window.parentElement?.pointerCaptures).toEqual([held.pointerId, first.pointerId])
+    expect(window.parentElement?.pointerCaptures).toEqual([first.pointerId])
     expect(popup.parentElement?.pointerCaptures).toEqual([second.pointerId])
     const layers = page().host.engine.layers
     expect(layers).toHaveLength(1)

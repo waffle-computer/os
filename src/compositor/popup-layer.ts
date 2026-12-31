@@ -344,7 +344,7 @@ export class PopupLayer {
     if (!active || !popup.root.contains(active)) popup.root.hidden = true
   }
 
-  #rootWindowKey(startKey: string): string {
+  rootWindowKey(startKey: string): string {
     let key = startKey
     const visited = new Set<string>()
     while (!visited.has(key)) {
@@ -357,7 +357,7 @@ export class PopupLayer {
   }
 
   #overlayForParent(parentKey: string): DocumentOverlay | undefined {
-    const windowKey = this.#rootWindowKey(parentKey)
+    const windowKey = this.rootWindowKey(parentKey)
     const doc =
       this.#port.windowDocument?.(windowKey) ??
       this.#port.windowPlace(windowKey)?.document ??
