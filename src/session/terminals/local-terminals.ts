@@ -5,7 +5,7 @@ import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
-import type { ShellSignal, StartupOptions } from '../shell-startup'
+import { ShellReadiness, type ShellSignal, type StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from '../terminal-io'
@@ -83,6 +83,10 @@ export class LocalTerminals {
   private retired = false
   private readonly over = new AbortController()
   private first?: FirstShell
+  private readonly prompt = Promise.withResolvers<ShellReadiness>()
+
+  /** The first local shell to take input, or Ended if the boot ends without one. */
+  readonly firstPrompt = this.prompt.promise
 
   constructor(
     private readonly boot: BootedSystem,
@@ -119,14 +123,9 @@ export class LocalTerminals {
   /**
    * Attaches the console, and tells init where its login shell goes: to `primary`, or to the
    * terminal of a first window with `title`. Then the console prints to `primary`'s output and is
-   * one boot's only, so that the window can take it over without holding the next one. Returns that
-   * shell's signal.
+   * one boot's only, so that the window can take it over without holding the next one.
    */
-  async attachConsole(
-    primary: TerminalIo,
-    current: () => boolean,
-    title?: string,
-  ): Promise<Pick<ShellSignal, 'ready'>> {
+  async attachConsole(primary: TerminalIo, current: () => boolean, title?: string): Promise<void> {
     const shared = shareTerminal(this.boot.console, { title: title ?? CONSOLE_TITLE })
     const consoleReady = await shared.local.ready.catch((error: unknown) => {
       shared.local.close()
@@ -161,7 +160,13 @@ export class LocalTerminals {
     console.onExited = () => this.host.onPrimaryExited?.(failure)
     this.attachTerminal(console)
     this.nameShell(console)
-    return io
+    this.watchPrompt(io)
+  }
+
+  private watchPrompt(shell: Pick<ShellSignal, 'ready'>): void {
+    void shell.ready.then((state) => {
+      if (state === ShellReadiness.Ready) this.prompt.resolve(state)
+    })
   }
 
   /** Init starts its one login shell on this terminal. */
@@ -175,7 +180,7 @@ export class LocalTerminals {
   }
 
   /** The console only prints, and init's shell gets a terminal of its own. */
-  private async openFirst(console: TrackedTerminal, title: string): Promise<FirstShell> {
+  private async openFirst(console: TrackedTerminal, title: string): Promise<void> {
     console.onFailed = (message) => this.host.onOutputError?.(new Error(message))
     const { geometry } = console.io
     const tty = this.boot.openTerminal(geometry)
@@ -206,7 +211,7 @@ export class LocalTerminals {
     this.attachTerminal(console)
     this.attachTerminal(entry)
     this.nameShell(entry)
-    return this.first
+    this.watchPrompt(this.first)
   }
 
   private found(entry: TrackedTerminal, pid: number): void {
@@ -273,6 +278,7 @@ export class LocalTerminals {
 
   async drain(): Promise<void> {
     this.over.abort()
+    this.prompt.resolve(ShellReadiness.Ended)
     this.first?.retire()
     for (const entry of Array.from(this.terminals.values())) {
       this.retireTerminal(entry)
@@ -464,6 +470,7 @@ export class LocalTerminals {
       return null
     }
     entry.opened = true
+    this.watchPrompt(io)
     this.shareTerminals()
     return this.portOf(entry)
   }
