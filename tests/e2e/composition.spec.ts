@@ -9,6 +9,7 @@ import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
 import { runOnceAcrossWorkers } from './warm-coordinator'
 import { SEED_DIR_ENV } from './warm-profile'
+import { typeLikeAMac } from './workspace'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
@@ -265,11 +266,58 @@ for (const during of ['click', 'first title click', 'second press', 'dblclick'])
   })
 }
 
+// WebKit on macOS needs Option to include buttons in keyboard navigation.
+function tabToButton(browserName: string) {
+  return browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+}
+
 test.describe('frame parts', () => {
   test.use({ viewport: { width: 1400, height: 900 }, reducedMotion: 'reduce' })
   test.beforeEach(async ({ page }) => {
+    await typeLikeAMac(page.context())
     await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
     await expect(page.getByRole('article')).toHaveCount(2)
+  })
+
+  test('Tab reveals the covered title before Enter can close its window', async ({
+    page,
+    browserName,
+  }) => {
+    const tab = tabToButton(browserName)
+    const notes = page.locator('[data-window-id="Notes"]')
+    // The host hands focus to a newly selected client's input.
+    await notes.getByRole('article').evaluate((el) => el.append(document.createElement('input')))
+    await page.locator('[data-window-id="Tools"] .wos-win-max').click()
+    await expect(notes).toHaveCSS('opacity', '0')
+
+    await button(page, 'Rebind').press(tab)
+    await expect(notes.locator('.wos-win-fullscreen')).toBeFocused()
+    await expect(notes).toHaveCSS('opacity', '1')
+    await page.keyboard.press(tab)
+    await page.keyboard.press(tab)
+    await expect(notes.locator('.wos-win-close')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('article')).toHaveText(['Tools'])
+  })
+
+  test('Tab keeps a full screen window aligned on the pinned strip', async ({
+    page,
+    browserName,
+  }) => {
+    await page.keyboard.press('Alt+Shift+Space')
+    await page.keyboard.press('Alt+Shift+Equal')
+    await page.keyboard.press('Alt+Shift+Equal')
+    const tools = page.locator('[data-window-id="Tools"]')
+    await tools.locator('.wos-win-fullscreen').click()
+    const strip = page.locator('.wos-wm')
+    await expect(strip).toHaveAttribute('data-wm-scroll', 'pinned')
+    expect(await strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+
+    await button(page, 'Rebind').press(tabToButton(browserName))
+    await expect(page.getByLabel('Selected window')).toHaveText('Notes')
+    await expect.poll(() => tools.boundingBox()).toEqual(await strip.boundingBox())
+    await page.keyboard.press('Alt+Shift+KeyQ')
+    await expect(page.getByRole('article')).toHaveText(['Tools'])
   })
 
   test('a mixed title and its replacement keep controls native and shortcuts local', async ({
