@@ -23,8 +23,8 @@ export const ExitCode = {
 } as const
 
 export interface StatusSnapshot {
-  readonly cols: number
-  readonly rows: number
+  readonly cols?: number
+  readonly rows?: number
   readonly backend: string
   readonly total: number
   readonly installed: number
@@ -110,7 +110,7 @@ export function formatStatusLines(snapshot: StatusSnapshot): string {
   for (const id of held) {
     lines.push(`Saved edits in /.waffle/images/${id} (copy files, then run pkg clean)`)
   }
-  lines.push(`Terminal: ${cols}x${rows}`)
+  if (cols !== undefined && rows !== undefined) lines.push(`Terminal: ${cols}x${rows}`)
   return lines.join('\n') + '\n'
 }
 

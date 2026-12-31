@@ -72,10 +72,6 @@ export class FirstShell implements FirstShellPort {
     this.hold(meant, this.output)
   }
 
-  get geometry(): TerminalGeometry {
-    return this.entry.io.geometry
-  }
-
   /** Init said that a shell started or failed on `entry`, or that terminal broke before it could. */
   reported(entry: TrackedTerminal): void {
     if (entry === this.meant) this.settle(entry)
