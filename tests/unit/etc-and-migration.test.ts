@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict'
 import { expect, test } from 'bun:test'
 import {
   CONTROL,
@@ -11,7 +12,16 @@ import {
   STAMP,
   type Image,
 } from '../../src/session/catalog'
-import { decode, digest, encode, names, rooted, stat, write } from '../../src/session/disk'
+import {
+  decode,
+  digest,
+  encode,
+  names,
+  ROOT_OPTIONS,
+  rooted,
+  stat,
+  write,
+} from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
@@ -239,25 +249,62 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
   })
 })
 
-test('writeEtc keeps a .draft of the user while it adds a missing default file', async () => {
-  const app = fixture()
-  const fs = await app.disk
+test.each(['guest', 'root'])(
+  'writeEtc restores a missing default beside a .draft directory owned by %s',
+  async (owner) => {
+    const fs = await fixture().disk
+    const { signal } = new AbortController()
+    await rooted(fs, async (root) => {
+      await root.mkdir('etc/.draft', { mode: Mode.Executable, recursive: true })
+      await write(root, 'etc/.draft/notes', encode('keep me'), Mode.Data, signal)
+    })
+    const guest = guestOwned(
+      fs,
+      (name) => name === 'etc' || (owner === 'guest' && name.startsWith('etc/.draft')),
+    )
+    await writeEtc(guest, 'programs-v0.0.40', signal)
+    await rooted(fs, async (root) => {
+      expect(decode((await root.readFile('etc/.draft/notes')).bytes)).toBe('keep me')
+      expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+      expect(await stat(root, 'etc/hostname')).toMatchObject({ uid: 0, gid: 0, mode: Mode.Data })
+    })
+  },
+)
+
+test('writeEtc keeps guest drafts and leaves no scratch after a failed repair and retry', async () => {
+  const fs = await fixture().disk
   const { signal } = new AbortController()
   await writeEtc(fs, 'programs-v0.0.40', signal)
   await rooted(fs, async (root) => {
     await root.unlink('etc/hostname')
     await write(root, 'etc/.draft', encode('unfinished notes'), Mode.Data, signal)
+    await write(root, 'etc/.draft-copy', encode('copy'), Mode.Data, signal)
   })
-  const guest = guestOwned(fs, (name) => name.startsWith('etc'))
+  const guest = guestOwned(fs, (name) => ['etc', 'etc/.draft', 'etc/.draft-copy'].includes(name))
+  const interrupted = await guest.root('/', ROOT_OPTIONS)
+  const stop = async () => {
+    throw new Error('interrupted before publication')
+  }
+  interrupted.rename = stop
+  interrupted.replaceFile = stop
+  await rejects(
+    writeEtc({ root: async () => interrupted }, 'programs-v0.0.40', signal),
+    /interrupted before publication/,
+  )
+  expect(await rooted(fs, (root) => stat(root, 'etc/hostname'))).toBeUndefined()
   await writeEtc(guest, 'programs-v0.0.40', signal)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/.draft')).bytes)).toBe('unfinished notes')
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
-    expect((await names(root, 'etc')).filter((name) => name.startsWith('.draft-'))).toEqual([])
+    expect(decode((await root.readFile('etc/.draft-copy')).bytes)).toBe('copy')
+    expect((await names(root, 'etc')).filter((name) => name.startsWith('.draft-'))).toEqual([
+      '.draft-copy',
+    ])
   })
 })
 
-test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async (path) => {
+test('writeEtc names a directory in place of a default file', async () => {
+  const path = 'etc/motd'
   const app = fixture()
   const fs = await app.disk
   await rooted(fs, (root) => root.mkdir(path, { mode: Mode.Executable, recursive: true }))
