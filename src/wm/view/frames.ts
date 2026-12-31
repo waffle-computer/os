@@ -907,7 +907,7 @@ export class FrameView {
   /** Leave visible controls alone. If raising the window focused its client, give Tab its target back. */
   #revealControl(hit: PartHit, target: EventTarget | null): void {
     const control = this.#doc.activeElement as HTMLElement | null
-    if (!control || control !== target || !this.#obscuredTitle(hit.windowId)) return
+    if (!control || control !== target || !this.#obscuredControl(hit.windowId, control)) return
     this.#actions.focus(hit.windowId, false)
     const nodes = this.#frames.get(hit.windowId)
     if (nodes?.body.contains(this.#doc.activeElement) && this.hit(control) === hit)
@@ -915,12 +915,32 @@ export class FrameView {
   }
 
   /** A pinned fill hides even columns outside its rectangle. The active column can sit above it. */
-  #obscuredTitle(id: string): boolean {
+  #obscuredControl(id: string, control: HTMLElement): boolean {
     const nodes = this.#frames.get(id)
     if (!nodes?.view) return false
     if (nodes.frame.hasAttribute(COVERED)) return true
+    if (this.#output?.layout === LayoutMode.Floating)
+      return this.#behindFloatingWindow(nodes.frame, control)
     if (!this.#output?.scrollPinned || this.#output.activeId === id) return false
     return !nodes.view.maximized && !nodes.view.fullscreen
+  }
+
+  /** A hit on another live frame distinguishes overlap from clipping. Leave exposed edges alone. */
+  #behindFloatingWindow(frame: HTMLElement, control: HTMLElement): boolean {
+    if (this.#stripPressed || this.#drag || this.#motion.moving(frame)) return false
+    const box = control.getBoundingClientRect()
+    if (!box.width || !box.height) return false
+    const hit = this.hit(this.#doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    if (!hit) return false
+    const front = this.#frames.get(hit.windowId)!.frame
+    if (front === frame || this.#motion.moving(front)) return false
+    const cover = front.getBoundingClientRect()
+    return (
+      cover.left <= box.left &&
+      cover.top <= box.top &&
+      cover.right >= box.right &&
+      cover.bottom >= box.bottom
+    )
   }
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */
