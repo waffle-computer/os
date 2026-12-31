@@ -538,7 +538,7 @@ export class SurfaceInput {
       dy: event.movementY,
     })
     // Changes between the first press and the last release can arrive as moves.
-    if (event.button !== BrowserButton.Unchanged && held && this.held) this.#button(event)
+    if (event.button !== BrowserButton.Unchanged && this.#pressed) this.#button(event)
   }
 
   readonly #pointerDown = (event: PointerEvent): void => {
