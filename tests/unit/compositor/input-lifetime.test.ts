@@ -31,7 +31,7 @@ import {
   WIDE,
 } from './worker-client'
 
-const held = { buttons: 1 }
+const held = { pointerId: 1, buttons: 1 }
 const first = { pointerType: 'touch', pointerId: 5 }
 const second = { ...first, pointerId: 6 }
 const parent = { [Id.Parent]: [layer(Id.Parent, WIDE)] }
@@ -55,6 +55,67 @@ describe('a presentation leaves a running client', () => {
 
   beforeEach(async () => {
     await page().send(getPointer, getTouch, getKeyboard)
+  })
+
+  async function showNeighbor() {
+    const { gate } = page()
+    const other = 2
+    gate.connect(other)
+    await gate.send(other, setup.concat(openOther, getPointer))
+    await ackConfigure(gate, Id.OtherXdg, other)
+    await gate.send(other, draw(Id.Other, Id.WideBuffer))
+    await page().shows({ ...parent, [Id.Other]: [layer(Id.Other, WIDE)] })
+    const neighbor = canvas(Id.Other).parentElement!
+    neighbor.getBoundingClientRect = () => ({ left: WIDE, top: 0, width: WIDE, height: WIDE })
+    return other
+  }
+
+  async function expectNeighborEnter(other: number) {
+    const { gate } = page()
+    await gate.send(other, [])
+    const events = gate.events(other).filter(({ objectId }) => objectId === Id.Pointer)
+    expect(events.map(({ opcode }) => opcode)).toEqual([WlPointerEvent.Enter, WlPointerEvent.Frame])
+  }
+
+  test('a drag releases on the pressed client before entering the window under it', async () => {
+    const other = await showNeighbor()
+    const drag = () => {
+      press()
+      // WebKit can report no buttons as capture shifts from the canvas to its root.
+      page().pointer('pointerover', Id.Parent, 1, 1, { pointerId: held.pointerId })
+      // The fake DOM records capture but leaves dispatch to the test.
+      const captured = canvas(Id.Parent).parentElement!.hasPointerCapture(held.pointerId)
+      const target = captured ? Id.Parent : Id.Other
+      page().pointer('pointermove', target, WIDE + 2, 1, held)
+      page().pointer('pointerup', target, WIDE + 2, 1, { pointerId: held.pointerId })
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1)
+    }
+    expect(await clientGets(page(), drag)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'motion to 18,1',
+      'release',
+      'leave 10',
+    ])
+    expect(canvas(Id.Parent).parentElement!.hasPointerCapture(held.pointerId)).toBe(false)
+    await expectNeighborEnter(other)
+  })
+
+  test('keeps the last release on the pressed client if the first ends capture', async () => {
+    const other = await showNeighbor()
+    const drag = () => {
+      press()
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+      page().pointer('pointerup', Id.Parent, 1, 1, { button: 2, buttons: 1 })
+      canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
+      page().pointer('pointerleave', Id.Parent, WIDE + 2, 1, held)
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1, held)
+      page().pointer('pointermove', Id.Other, WIDE + 2, 1, held)
+      page().pointer('pointerup', Id.Other, WIDE + 2, 1)
+    }
+    const heard = await clientGets(page(), drag)
+    expect(heard.slice(-3)).toEqual(['motion to 18,1', 'release', 'leave 10'])
+    await expectNeighborEnter(other)
   })
 
   test('ends delivered input once, leaves a grabbed popup open and admits the next gesture', async () => {
@@ -84,7 +145,7 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), touch)).toEqual(touches)
     const window = canvas(Id.Parent)
     const popup = canvas(Id.Child)
-    expect(window.parentElement?.pointerCaptures).toEqual([first.pointerId])
+    expect(window.parentElement?.pointerCaptures).toEqual([held.pointerId, first.pointerId])
     expect(popup.parentElement?.pointerCaptures).toEqual([second.pointerId])
     const layers = page().host.engine.layers
     expect(layers).toHaveLength(1)

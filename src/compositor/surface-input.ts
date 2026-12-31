@@ -341,7 +341,8 @@ export class SurfaceInput {
   /** Live touches on this root, keyed by local browser pointer ID. */
   readonly #touches = new Map<number, LiveTouchContact>()
   readonly #lifetime = new AbortController()
-  #pressed = false
+  #pressedPointer: number | null = null
+  #remainingButtons: AbortController | null = null
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
   /** The focused surface went away. No other surface gets the rest of a drag. */
@@ -367,46 +368,49 @@ export class SurfaceInput {
     this.#on(
       PointerEventName.Over,
       (event) => {
-        if (!isHeld(event)) this.#pressed = false
-        void this.#updateFocus(event, isHeld(event))
+        // A capture change can fire pointerover with no buttons while the drag is live.
+        const held =
+          isHeld(event) ||
+          (event.pointerId === this.#pressedPointer && element.hasPointerCapture(event.pointerId))
+        if (!held) this.#releasePointer()
+        void this.#updateFocus(event, held)
       },
       ignore,
     )
     this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
     this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
     this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
+    this.#on(PointerEventName.Cancel, this.#releasePointer, this.#touchCancel)
     this.#on(
-      PointerEventName.Cancel,
-      () => {
-        this.#pressed = false
+      PointerEventName.Leave,
+      (event) => {
+        if (this.#remainingButtons && event.pointerId === this.#pressedPointer) return
+        this.#setFocus(null)
       },
-      this.#touchCancel,
+      ignore,
     )
-    this.#on(PointerEventName.Leave, () => void this.#setFocus(null), ignore)
     const signal = this.#lifetime.signal
     element.addEventListener(PointerEventName.Wheel, this.#wheel, { passive: true, signal })
     const doc = element.ownerDocument
     doc.addEventListener(
       PointerEventName.Up,
       (event) => {
-        if (event.pointerType !== TOUCH_POINTER && !isHeld(event)) this.#pressed = false
+        if (event.pointerId !== this.#pressedPointer) return
+        if (this.#remainingButtons && !event.composedPath().includes(element)) {
+          return this.#pointerUp(event)
+        }
+        if (!isHeld(event)) this.#releasePointer()
       },
       { capture: true, signal },
     )
     doc.addEventListener(
       PointerEventName.Cancel,
       (event) => {
-        if (event.pointerType !== TOUCH_POINTER) this.#pressed = false
+        if (event.pointerId === this.#pressedPointer) this.#releasePointer()
       },
       { capture: true, signal },
     )
-    doc.defaultView?.addEventListener(
-      PointerEventName.Blur,
-      () => {
-        this.#pressed = false
-      },
-      { signal },
-    )
+    doc.defaultView?.addEventListener(PointerEventName.Blur, this.#releasePointer, { signal })
   }
 
   get element(): HTMLElement {
@@ -420,7 +424,8 @@ export class SurfaceInput {
       for (const pointerId of input.#touches.keys()) captures.push([input.#element, pointerId])
       input.#touches.clear()
       input.#awaitsPress = true
-      input.#pressed = false
+      if (input.#pressedPointer !== null) captures.push([input.#element, input.#pressedPointer])
+      input.#forgetPress()
       input.#focus = null
       input.#lostFocus = false
     }
@@ -448,14 +453,14 @@ export class SurfaceInput {
   /** The window or popup closed. The page sends no event for an element that is taken away. */
   leave(): void {
     this.#setFocus(null)
+    this.#releasePointer()
   }
 
   get held(): boolean {
-    return this.#pressed || this.#touches.size > 0
+    return this.#pressedPointer !== null || this.#touches.size > 0
   }
 
   retire(): void {
-    this.#pressed = false
     this.leave()
     this.loseTouches()
     this.#lifetime.abort()
@@ -546,7 +551,7 @@ export class SurfaceInput {
 
   readonly #pointerMove = (event: PointerEvent): void => {
     const held = isHeld(event)
-    if (!held) this.#pressed = false
+    if (!held) this.#releasePointer()
     this.#track(event, held, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
@@ -556,7 +561,9 @@ export class SurfaceInput {
 
   readonly #pointerDown = (event: PointerEvent): void => {
     if (!this.#track(event, false)) return
-    this.#pressed = true
+    if (this.#remainingButtons) this.#forgetPress()
+    this.#pressedPointer = event.pointerId
+    this.#capture(event.pointerId)
     this.#button(event, WlPointerButtonState.Pressed)
   }
 
@@ -577,8 +584,9 @@ export class SurfaceInput {
     if (this.#focus && this.#track(event, true)) {
       this.#button(event, WlPointerButtonState.Released)
     }
-    this.#pressed = isHeld(event)
-    if (!this.#pressed) this.#track(event, false)
+    if (isHeld(event)) return this.#followRemainingButtons(event.pointerId)
+    this.#releasePointer()
+    this.#track(event, false)
   }
 
   #button(event: PointerEvent, state: number): void {
@@ -633,15 +641,40 @@ export class SurfaceInput {
     })
   }
 
-  /**
-   * The browser ties a touch to the canvas it began on, so this element would miss its end once
-   * that canvas is gone or in another window. A pointer made by a script cannot be captured.
-   */
+  /** WebKit drops capture at the first pointerup even when another button is down. */
+  #followRemainingButtons(pointerId: number): void {
+    if (this.#remainingButtons || pointerId !== this.#pressedPointer) return
+    this.#remainingButtons = new AbortController()
+    const options = { capture: true, signal: this.#remainingButtons.signal }
+    const follow = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId || event.composedPath().includes(this.#element)) return
+      event.stopPropagation()
+      if (event.type === PointerEventName.Move) this.#pointerMove(event)
+    }
+    const doc = this.#element.ownerDocument
+    doc.addEventListener(PointerEventName.Over, follow, options)
+    doc.addEventListener(PointerEventName.Move, follow, options)
+  }
+
+  #forgetPress(): void {
+    this.#pressedPointer = null
+    this.#remainingButtons?.abort()
+    this.#remainingButtons = null
+  }
+
+  readonly #releasePointer = (): void => {
+    const id = this.#pressedPointer
+    if (id === null) return
+    this.#forgetPress()
+    releaseCaptures([[this.#element, id]])
+  }
+
+  /** Keep the drag on this root even outside it or when the original canvas goes away. */
   #capture(pointerId: number): void {
     try {
       this.#element.setPointerCapture(pointerId)
     } catch {
-      // Its events still bubble up from the canvas.
+      // Synthetic pointers cannot be captured. Their events still bubble from the canvas.
     }
   }
 
@@ -692,7 +725,7 @@ export class SurfaceInput {
 
   readonly #wheel = (event: WheelEvent): void => {
     const held = isHeld(event)
-    if (!held) this.#pressed = false
+    if (!held) this.#releasePointer()
     if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && held)) return
     if (!this.#track(event, held)) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
