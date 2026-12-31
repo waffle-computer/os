@@ -52,7 +52,13 @@ import {
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from '../ports'
-import { DocumentLifecycle, SurfaceInput, TouchContactSeat, type InputHit } from '../surface-input'
+import {
+  DocumentLifecycle,
+  SurfaceInput,
+  TouchContactSeat,
+  type InputHit,
+  type PointerSeat,
+} from '../surface-input'
 import { surfaceKey } from '../surface-turns'
 import type { createStationaryHost } from './host-crossing'
 import {
@@ -124,6 +130,7 @@ export class RuntimeCompositorHost {
   /** Surface roots retired on their current document until adopted elsewhere or re-entered. */
   readonly #retiredHosts = new WeakMap<HTMLElement, Document>()
   readonly #docs: DocumentLifecycle
+  readonly #pointer: PointerSeat = { press: null }
   readonly #contacts: TouchContactSeat
   readonly #overlayRoot: HTMLElement
   readonly #clipboardDocs: DocumentClipboard
@@ -1092,6 +1099,7 @@ export class RuntimeCompositorHost {
       {
         connectionGen,
         rootIncarnation: root.surfaceIncarnation,
+        pointer: this.#pointer,
         acceptsInput: () =>
           this.#acceptsRootInput(surfaceHost) && this.#inputs.get(surfaceHost) === input,
         popupPeer: (path) => this.#popupPeer(key, path),

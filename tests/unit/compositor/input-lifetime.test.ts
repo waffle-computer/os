@@ -105,6 +105,43 @@ describe('a presentation leaves a running client', () => {
     await expectNeighborEnter(other)
   })
 
+  test.each([held.buttons, 0])(
+    'a wheel over another client with buttons=%i stays with the drag after capture loss',
+    async (buttons) => {
+      const other = await showNeighbor()
+      const drag = () => {
+        press()
+        canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
+        page().pointer('pointermove', Id.Other, WIDE + 2, 1, held)
+        page().pointer('wheel', Id.Other, WIDE + 2, 1, { buttons, deltaY: 3 })
+        page().pointer('pointerup', Id.Other, WIDE + 2, 1)
+      }
+      expect(await clientGets(page(), drag)).toEqual([
+        'enter 10 at 1,1',
+        'press',
+        'motion to 18,1',
+        'scroll 3',
+        'release',
+        'leave 10',
+      ])
+      await expectNeighborEnter(other)
+    },
+  )
+
+  test('a wheel reporting no buttons on the pressed window does not end the drag', async () => {
+    const scroll = () => {
+      press()
+      page().pointer('wheel', Id.Parent, 1, 1, { buttons: 0, deltaY: 3 })
+      release()
+    }
+    expect(await clientGets(page(), scroll)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'scroll 3',
+      'release',
+    ])
+  })
+
   function pressBothAndReleaseRight(firstRelease: string) {
     press()
     page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
@@ -239,6 +276,7 @@ describe('a presentation leaves a running client', () => {
       page().pointer('pointerleave', Id.Child, WIDE + 2, 1, held)
       page().pointer('pointerover', Id.Other, WIDE + 2, 1, held)
       page().pointer('pointermove', Id.Other, WIDE + 2, 1, held)
+      page().pointer('wheel', Id.Other, WIDE + 2, 1, { ...held, deltaY: 3 })
       page().pointer('pointerup', Id.Other, WIDE + 2, 1)
       page().pointer('pointerover', Id.Other, WIDE + 2, 1)
     }
@@ -246,6 +284,7 @@ describe('a presentation leaves a running client', () => {
       'leave 10',
       'enter 11 at 2,3',
       'motion to 18,1',
+      'scroll 3',
       'release',
       'leave 11',
     ])

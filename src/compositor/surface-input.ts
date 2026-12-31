@@ -136,8 +136,20 @@ function releaseCaptures(captures: readonly (readonly [HTMLElement, number])[]):
 /** A surface under a point, by its name on the page and the one that the worker has for it. */
 export interface InputHit extends SurfaceHit, InputTarget {}
 
+interface PointerPress {
+  readonly input: SurfaceInput
+  readonly pointerId: number
+  readonly lifetime: AbortController
+  buttons: number
+}
+
+export interface PointerSeat {
+  press: PointerPress | null
+}
+
 /** The surfaces of one window or popup, as its input sees them. */
 export interface InputSurfaces {
+  readonly pointer: PointerSeat
   acceptsInput(): boolean
   readonly rootIncarnation: number
   readonly connectionGen: number
@@ -328,7 +340,6 @@ export class SurfaceInput {
   /** Live touches on this root, keyed by local browser pointer ID. */
   readonly #touches = new Map<number, LiveTouchContact>()
   readonly #lifetime = new AbortController()
-  #pressed: { pointerId: number; buttons: number; lifetime: AbortController } | null = null
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
   /** The focused surface went away. No other surface gets the rest of a drag. */
@@ -420,6 +431,11 @@ export class SurfaceInput {
   leave(): void {
     this.#setFocus(null)
     this.#releasePointer()
+  }
+
+  get #pressed(): PointerPress | null {
+    const { press } = this.#surfaces.pointer
+    return press?.input === this ? press : null
   }
 
   get held(): boolean {
@@ -622,10 +638,11 @@ export class SurfaceInput {
   }
 
   #beginPress({ pointerId, buttons }: Pick<PointerEvent, 'pointerId' | 'buttons'>): void {
-    this.#releasePointer()
+    const { pointer } = this.#surfaces
+    if (pointer.press) pointer.press.input.#releasePointer()
     this.#awaitsPress = false
     const lifetime = new AbortController()
-    this.#pressed = { pointerId, buttons, lifetime }
+    pointer.press = { input: this, pointerId, buttons, lifetime }
     const doc = this.#element.ownerDocument
     const options = { capture: true, signal: lifetime.signal }
     doc.addEventListener(PointerEventName.Over, this.#followPress, options)
@@ -666,8 +683,10 @@ export class SurfaceInput {
   }
 
   #forgetPress(): void {
-    this.#pressed?.lifetime.abort()
-    this.#pressed = null
+    const press = this.#pressed
+    if (!press) return
+    this.#surfaces.pointer.press = null
+    press.lifetime.abort()
   }
 
   readonly #releasePointer = (): void => {
@@ -732,12 +751,17 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
-    const held = isHeld(event)
-    if (!held) this.#releasePointer()
-    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && held)) return
-    if (!this.#track(event, held)) return
-    this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
-    this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
+    if (!this.#surfaces.acceptsInput()) return
+    // Wheels ignore pointer capture and can report no buttons during a drag.
+    const { press } = this.#surfaces.pointer
+    const input = press?.input ?? this
+    if (input.#element.ownerDocument !== this.#element.ownerDocument) return
+    if (input !== this && !input.#surfaces.acceptsInput()) return
+    const held = press !== null || isHeld(event)
+    if (input.#awaitsPress && held) return
+    if (!input.#track(event, held)) return
+    input.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
+    input.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
   }
 
   #scroll(event: WheelEvent, axis: number, delta: number): void {
