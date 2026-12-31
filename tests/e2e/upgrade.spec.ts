@@ -241,7 +241,15 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
 test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
   test.setTimeout(180_000)
   await open(page)
-  const swap = 'cp -r /etc mine && echo edited > mine/motd && mv /etc /etc.old && mv mine /etc'
+  const swap = [
+    'cp -r /etc mine',
+    'echo edited > mine/motd',
+    'mkdir mine/.draft',
+    'echo notes > mine/.draft/notes',
+    'rm mine/hostname',
+    'mv /etc /etc.old',
+    'mv mine /etc',
+  ].join(' && ')
   expect((await runShellCapture(page, `${swap} && sync`)).code).toBe(0)
 
   for (const [edit, expected] of [
@@ -254,10 +262,11 @@ test('an /etc the user put in place of the default one survives a reload', async
 
     await page.reload()
     await ready(page)
-    const read = 'echo "${LANG-unset}"; cat /etc/motd /etc/init.toml'
+    const read =
+      'echo "${LANG-unset}"; cat /etc/motd /etc/.draft/notes /etc/hostname /etc/init.toml'
     expect(await runShellCapture(page, read)).toEqual({
       code: 0,
-      stdout: `${expected}\nedited\n${before.stdout}`,
+      stdout: `${expected}\nedited\nnotes\nwaffle\n${before.stdout}`,
       stderr: '',
     })
   }
