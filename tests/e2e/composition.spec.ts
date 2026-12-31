@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -271,6 +271,14 @@ function tabToButton(browserName: string) {
   return browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
 }
 
+function windowAt(control: Locator, across = 0.5) {
+  return control.evaluate((element, fraction) => {
+    const { x, y, width, height } = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(x + width * fraction, y + height / 2)
+    return hit?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
+  }, across)
+}
+
 test.describe('frame parts', () => {
   test.use({ viewport: { width: 1400, height: 900 }, reducedMotion: 'reduce' })
   test.beforeEach(async ({ page }) => {
@@ -296,6 +304,44 @@ test.describe('frame parts', () => {
     await page.keyboard.press(tab)
     await page.keyboard.press(tab)
     await expect(notes.locator('.wos-win-close')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('article')).toHaveText(['Tools'])
+  })
+
+  test('Tab raises a floating window only when its next button is covered', async ({
+    page,
+    browserName,
+  }) => {
+    const tab = tabToButton(browserName)
+    const notes = page.locator('[data-window-id="Notes"]')
+    const tools = page.locator('[data-window-id="Tools"]')
+    const selected = page.getByLabel('Selected window')
+    const maximize = notes.locator('.wos-win-max')
+    const close = notes.locator('.wos-win-close')
+    await notes.getByRole('article').evaluate((el) => el.append(document.createElement('input')))
+
+    // Extend Tools past Close, then pull its top left corner across part of Maximize.
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Alt+Shift+Equal')
+    const box = (await maximize.boundingBox())!
+    const grip = (await tools.locator('.wos-resize-nw').boundingBox())!
+    await page.mouse.move(grip.x + 3, grip.y + 3)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 8, box.y - 48, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(() => windowAt(maximize)).toBe('Tools')
+    expect(await windowAt(maximize, 0.1)).toBe('Notes')
+    expect(await windowAt(close)).toBe('Tools')
+    await expect(notes).toHaveCSS('opacity', '1')
+
+    await button(page, 'Rebind').press(tab)
+    await expect(notes.locator('.wos-win-fullscreen')).toBeFocused()
+    await page.keyboard.press(tab)
+    await expect(maximize).toBeFocused()
+    await expect(selected).toHaveText('Tools')
+    await page.keyboard.press(tab)
+    await expect(close).toBeFocused()
+    expect(await selected.textContent()).toBe('Notes')
+    await expect.poll(() => windowAt(close)).toBe('Notes')
     await page.keyboard.press('Enter')
     await expect(page.getByRole('article')).toHaveText(['Tools'])
   })
