@@ -32,6 +32,7 @@ import {
 import { decode, encode, rooted, stat, write } from '../../src/session/disk.ts'
 import { readManifest } from '../../src/session/inventory.ts'
 import { fixture } from './fixture'
+import { intercept } from './fixtures/publication'
 import { buildRawTarEntry, buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './fixtures/python-archive'
 
 const BLENDER = 'blender'
@@ -832,6 +833,88 @@ test('pre-v5 manifests without payloads (including untagged Mode.Data files) upg
     expect((await session.status()).held).toEqual([])
     expect(await rooted(await disk, (root) => stat(root, imagePath(oldGen)))).toBeUndefined()
   } finally {
+    await session.close()
+  }
+})
+
+async function upgradeWithEdit() {
+  const app = fixture()
+  const { session, disk, platform } = app
+  await session.open()
+  const { generation } = await session.status()
+  const path = imagePath(generation) + '/usr/bin/custom'
+  await rooted(await disk, async (root) => {
+    await write(root, path, encode('saved'), Mode.Data, signal)
+    await root.sync()
+  })
+  await session.close()
+  const { image, py } = dualFamilyImage({ id: 'a' })
+  platform.image = image
+  await session.open()
+  const current = await session.status()
+  expect(current.held).toEqual([generation])
+  return { session, disk, fs: app.fs, generation, path, current, py }
+}
+
+test('pkg clean rechecks the reviewed edit after an install finishes during confirmation', async () => {
+  const { session, disk, generation, path } = await upgradeWithEdit()
+  try {
+    const cleaning = session.cleanImages(async (paths) => {
+      expect(paths).toContain('/' + path)
+      await session.installProgram(PYTHON)
+      const replacement = 'home/user/replacement'
+      await rooted(await disk, (root) => write(root, replacement, encode('new'), Mode.Data, signal))
+      await rooted(await disk, (root) => root.rename(replacement, path))
+      return true
+    })
+    const result = await cleaning.catch((error: unknown) => error)
+    expect(result).toEqual(new Error('Files changed. Review them again.'))
+    expect(await session.status()).toMatchObject({ installed: 1, failed: 0, held: [generation] })
+    await rooted(await disk, async (root) => {
+      expect(decode((await root.readFile(path)).bytes)).toBe('new')
+    })
+    expect(await session.cleanImages(async () => true)).toBe(true)
+  } finally {
+    await session.close()
+  }
+})
+
+test('pkg clean confirmed during a library switch retires only the reviewed image', async () => {
+  const { session, disk, fs, generation, path, current, py } = await upgradeWithEdit()
+  const reviewing = Promise.withResolvers<void>()
+  const switched = Promise.withResolvers<void>()
+  const other = imagePath(current.generation) + '/usr/bin/other'
+  intercept(fs, (root) => {
+    const replace = root.replaceSymlink.bind(root)
+    root.replaceSymlink = async (...args) => {
+      const result = await replace(...args)
+      switched.resolve()
+      // An edit to the outgoing image before the final scan creates a separate hold.
+      await write(root, other, encode('keep'), Mode.Data, signal)
+      return result
+    }
+  })
+  try {
+    const cleaning = session.cleanImages(async (paths) => {
+      expect(paths).toContain('/' + path)
+      reviewing.resolve()
+      await switched.promise
+      return true
+    })
+    await Promise.race([reviewing.promise, cleaning])
+    const [cleaned] = await Promise.all([cleaning, session.installProgram(PYTHON)])
+    expect(cleaned).toBe(true)
+    const after = await session.status()
+    expect(after).toMatchObject({ installed: 1, failed: 0, held: [current.generation] })
+    await rooted(await disk, async (root) => {
+      expect(await stat(root, imagePath(generation))).toBeUndefined()
+      expect(decode((await root.readFile(other)).bytes)).toBe('keep')
+      expect((await root.readFile(imagePath(after.generation) + PYTHON_ARGV0)).bytes).toEqual(
+        py.bytes,
+      )
+    })
+  } finally {
+    switched.resolve()
     await session.close()
   }
 })

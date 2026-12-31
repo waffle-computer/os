@@ -237,26 +237,31 @@ export async function management(root: RootedFilesystem, selected: string | unde
 }
 
 export type Confirmation = (paths: string[]) => Promise<boolean>
+export async function reviewRetirement(
+  root: RootedFilesystem,
+  record: Manifest,
+  id: string,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  await pin(root, record)
+  if (id === record.generation) throw conflict(CURRENT)
+  await identify(root, id)
+  if (!(await stat(root, imagePath(id)))) return
+  const { paths, fingerprint } = await inspect(root, await readManifest(root, id), signal)
+  return { paths: paths.map((path) => '/' + imagePath(id) + path), fingerprint }
+}
+
 export async function retire(
   root: RootedFilesystem,
   record: Manifest,
   id: string,
   signal: AbortSignal,
-  confirm: Confirmation,
+  fingerprint: string | undefined,
 ) {
-  await pin(root, record)
-  if (id === record.generation) throw conflict(CURRENT)
-  await identify(root, id)
-  if (!(await stat(root, imagePath(id)))) return finishRetirement(root, id, signal)
-  const previous = await readManifest(root, id)
-  const scan = await inspect(root, previous, signal)
-  if (scan.paths.length && !(await confirm(scan.paths.map((path) => '/' + imagePath(id) + path))))
-    return false
-  signal.throwIfAborted()
-  await pin(root, record)
-  await identify(root, id)
-  const recheck = await inspect(root, await readManifest(root, id), signal)
-  if (scan.fingerprint !== recheck.fingerprint) throw new Error('Files changed. Review them again.')
+  const current = await reviewRetirement(root, record, id, signal)
+  if (current?.fingerprint !== fingerprint) throw new Error('Files changed. Review them again.')
+  if (!current) return finishRetirement(root, id, signal)
   return beginRetirement(root, id, signal)
 }
 
@@ -272,5 +277,4 @@ async function finishRetirement(root: RootedFilesystem, id: string, signal: Abor
   await sync(root)
   await root.unlink(holdPath(id))
   await sync(root)
-  return true
 }
