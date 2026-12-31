@@ -197,7 +197,7 @@ export class GuestServices {
   }
 
   async status(
-    geometry: TerminalGeometry,
+    geometry: TerminalGeometry | undefined,
     backend: () => string,
     isOpen: () => boolean,
   ): Promise<StatusSnapshot> {

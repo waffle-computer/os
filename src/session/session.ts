@@ -1358,9 +1358,7 @@ export class Session {
     return this.services.listPrograms()
   }
 
-  status(
-    geometry = this.terminals?.firstGeometry ?? this.primaryIo.geometry,
-  ): Promise<StatusSnapshot> {
+  status(geometry = this.terminals?.statusGeometry): Promise<StatusSnapshot> {
     return this.services.status(
       geometry,
       () => this.state.backend!,

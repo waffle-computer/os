@@ -115,9 +115,15 @@ export class LocalTerminals {
     return this.first
   }
 
-  /** The size of the window's terminal that has the boot's first shell. */
-  get firstGeometry(): TerminalGeometry | undefined {
-    return this.first?.geometry
+  /** A status request names no tty, so only a single live shell has an unambiguous grid. */
+  get statusGeometry(): TerminalGeometry | undefined {
+    let sole: TerminalIo | undefined
+    for (const { opened, io } of this.terminals.values()) {
+      if (!opened || !io.attached) continue
+      if (sole) return undefined
+      sole = io
+    }
+    return sole?.geometry
   }
 
   /**
