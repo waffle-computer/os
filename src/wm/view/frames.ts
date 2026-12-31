@@ -47,6 +47,7 @@ export interface MountLookup {
 export interface FrameViewActions {
   /** Runs commands and draws their frame before returning. */
   run(commands: readonly WmCommand[]): void
+  afterRun(action: () => void): void
   /** Whether the engine would run `command` now. */
   allows(command: ArrangeCommand): boolean
   /** The pointer holds window `id` to move it, or let it go (`null`). */
@@ -332,6 +333,16 @@ export class FrameView {
     return this.#phoneConfig !== null
   }
 
+  /** A focus effect can draw the new layout. Wait for it to finish before requesting a close. */
+  #bindClose(id: string, signal: AbortSignal): () => void {
+    const nodes = this.#frames.get(id)
+    return () =>
+      this.#actions.afterRun(() => {
+        if (signal.aborted || !nodes || nodes.retired || this.#frames.get(id) !== nodes) return
+        this.#actions.close(id)
+      })
+  }
+
   #ensurePhone(): PhoneView | null {
     if (this.#phone) return this.#phone
     const config = this.#phoneConfig
@@ -349,6 +360,7 @@ export class FrameView {
           if (!signal.aborted) actions.newTerminal()
         },
         frame: (id) => this.#frames.get(id)?.frame,
+        bindClose: (id) => this.#bindClose(id, signal),
         animated: () => this.#motion.enabled,
         layoutApplied: () => {
           if (!signal.aborted) actions.layoutApplied()
