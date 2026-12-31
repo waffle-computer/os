@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { WindowKind, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { clearLog, createViews } from './harness'
+import { clearLog, createViews, rectOf } from './harness'
 
 function createHarness() {
   const h = createViews()
@@ -118,6 +118,26 @@ describe('Window frame pointer and touch focus routing', () => {
     bar2.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'touch' }))
     expect(h.engine.focusedId).toBe('terminal-2')
   })
+
+  test.each(['touch', 'pen', 'mouse'])(
+    'resizing a terminal by its grip with %s selects it for the close shortcut',
+    (pointerType) => {
+      const { h } = createHarness()
+      const grip = h.part('terminal-2', 'wos-resize-nw')
+      const { width } = rectOf(h, 'terminal-2')!
+      const at = (clientX: number, buttons: number) => ({ pointerType, clientX, buttons })
+      grip.dispatchEvent(new FakeEvent('pointerdown', at(300, 1)))
+      expect(h.engine.focusedId).toBe('terminal-2')
+      grip.dispatchEvent(new FakeEvent('pointermove', at(270, 1)))
+      grip.dispatchEvent(new FakeEvent('pointerup', at(240, 0)))
+      expect(rectOf(h, 'terminal-2')!.width).toBe(width + 60)
+      expect(h.log.focusChanged).toEqual(['terminal-2'])
+
+      const chord = { key: 'Q', code: 'KeyQ', altKey: true, shiftKey: true }
+      h.doc.body.dispatchEvent(new FakeEvent('keydown', chord))
+      expect(h.log.closes).toEqual(['terminal-2'])
+    },
+  )
 
   test('focuses Wayland windows on pointerdown for every pointer type and raises them', () => {
     const { h, wlCanvas } = createHarness()

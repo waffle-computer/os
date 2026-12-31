@@ -470,7 +470,8 @@ export class PointerSensor implements EventListenerObject {
     if (isPrimaryPress(event)) this.#press(event.pointerId, hit.windowId)
     const commands: WmCommand[] = []
     // A terminal is picked by a finished tap (`#onTap`), so Ghostty keeps tap and scroll ownership.
-    if (!touch || kind !== WindowKind.Terminal) {
+    // A resize grip is neither, so it picks the window for any pointer.
+    if (!touch || resizes || kind !== WindowKind.Terminal) {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
     }
     if (resizes) {
