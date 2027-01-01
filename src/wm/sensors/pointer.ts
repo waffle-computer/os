@@ -189,7 +189,7 @@ interface TrackedPointer {
   readonly press: Point
   /** Only a press observed by this binding can activate its retained frame part. */
   hit: PartHit | null
-  /** Where it was pressed. An element in here can capture it. */
+  /** Where a finger was pressed. An element in here can capture it. */
   readonly path: readonly CaptureTarget[]
   at: Point
   down: boolean
@@ -440,15 +440,16 @@ export class PointerSensor implements EventListenerObject {
       before.down &&= down
       return
     }
+    const touch = isTouch(event)
     this.#tracked = {
       pointerId,
-      touch: isTouch(event),
+      touch,
       at,
       press: at,
       down: start && down,
       still: start,
       hit: down ? (hit ?? null) : null,
-      path: start ? (event.composedPath() as CaptureTarget[]) : [],
+      path: start && touch ? (event.composedPath() as CaptureTarget[]) : [],
     }
   }
 

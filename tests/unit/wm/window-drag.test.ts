@@ -1410,11 +1410,48 @@ describe('Dragging a floating window', () => {
 describe('A drag on a touch screen', () => {
   const touch = { pointerType: 'touch' }
 
-  test('starts with a hold, and brings the window to the front on release', () => {
+  function openTerminals(front: string): ViewHarness {
     const h = createViews({ layout: LayoutMode.Scrolling })
     for (const id of ['t1', 't2', 't3']) h.mount(addTerminal(id))
-    h.engine.run([focus('t1')])
+    h.engine.run([focus(front)])
     h.engine.frame.flush()
+    return h
+  }
+
+  /** A finger on the title bar of a terminal behind another. The browser captures it there. */
+  function touchTitle() {
+    const h = openTerminals('t1')
+    const finger = take(h, 't2', { ...touch, pointerId: 5 })
+    h.part('t2', 'wos-win-bar').setPointerCapture(5)
+    const hover = () => {
+      const { x, y } = finger.from
+      const mouse = { pointerId: 1, buttons: 0 }
+      h.doc.body.dispatchEvent(pointer('pointermove', x + 300, y + 200, mouse))
+    }
+    return { h, finger, hover }
+  }
+
+  test('a held window stays under the finger if the mouse hovers elsewhere', () => {
+    const poses = [false, true].map((hovers) => {
+      const { h, hover } = touchTitle()
+      if (hovers) hover()
+      h.doc.defaultView.runTimers()
+      expect(h.held).toBe('t2')
+      h.clock.tick()
+      return pose(h, 't2')
+    })
+    expect(poses[1]).toEqual(poses[0]!)
+  })
+
+  test('a tap on a title bar focuses the terminal if the mouse hovers meanwhile', () => {
+    const { h, finger, hover } = touchTitle()
+    hover()
+    finger.up(finger.from.x)
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
+  test('starts with a hold, and brings the window to the front on release', () => {
+    const h = openTerminals('t1')
     const { from, move, up } = take(h, 't2', touch)
     expect(h.engine.focusedId).toBe('t1')
     h.doc.defaultView.runTimers()
@@ -1437,10 +1474,7 @@ describe('A drag on a touch screen', () => {
       (h) => h.doc.body.dispatchEvent(escape()),
     ]
     for (const end of ends) {
-      const h = createViews({ layout: LayoutMode.Scrolling })
-      for (const id of ['t1', 't2', 't3']) h.mount(addTerminal(id))
-      h.engine.run([focus('t3')])
-      h.engine.frame.flush()
+      const h = openTerminals('t3')
       const { move, up } = take(h, 't2', touch)
       h.doc.defaultView.runTimers()
       move(300)
