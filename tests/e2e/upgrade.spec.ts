@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
 import { ShellMode } from '../../src/wm'
@@ -139,6 +139,58 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
       ]
     }, path),
   ).toEqual(['changed-mid-review', 'home', false])
+})
+
+/** less asks its helper in /usr/libexec which files a pattern names, and a shell runs it. */
+async function opensByPattern(page: Page) {
+  await submit(page, 'less first')
+  await expect.poll(() => screen(page)).toContain('in the first file')
+  await page.keyboard.type(':e o*r')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toContain('in the other file')
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+}
+
+test('less opens a file by pattern in a new home and after an upgrade that adds less', async ({
+  page,
+}) => {
+  test.setTimeout(300_000)
+  await open(page)
+  const owner = await current(page)
+  await owner.evaluate(async ({ runtime: { filesystem } }) => {
+    await filesystem.writeFile('/home/user/first', 'in the first file\n')
+    await filesystem.writeFile('/home/user/other', 'in the other file\n')
+  })
+  await opensByPattern(page)
+
+  const release = await owner.evaluateHandle((s) => s.platform.image)
+  const upgrade = async (id: string, without?: string) => {
+    await expectSettledImage(owner)
+    await owner.evaluate(
+      (s, { image, id, without }) => {
+        const units = image.units.filter((unit) => unit.family !== without)
+        s.platform.image = { ...image, id: id.repeat(64), units }
+      },
+      { image: release, id, without },
+    )
+    const { bootId } = await sessionState(page)
+    await submit(page, 'reboot')
+    await waitForReboot(page, bootId, UPGRADE_TIMEOUT_MS)
+    await ready(page)
+  }
+  const hasHelper = () =>
+    owner.evaluate(async ({ runtime: { filesystem } }) =>
+      Boolean(await filesystem.stat('/usr/libexec/lessecho')),
+    )
+  await upgrade('1', 'less')
+  expect(await hasHelper()).toBe(false)
+  await upgrade('2')
+  expect(await hasHelper()).toBe(true)
+  await opensByPattern(page)
+  await page.reload()
+  await ready(page)
+  await opensByPattern(page)
 })
 
 test('a workspace with an old default /etc/init.toml gets the new one after a reload', async ({

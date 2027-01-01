@@ -101,7 +101,7 @@ The guest owns the published copy. Edits and deletions survive upgrades and pack
 
 The desktop joins and opens `waffle-os-home` in OPFS. The previous kernel's workspace stays untouched. Only the kernel owns the volume file, writer lock and disk format. A checkpoint calls `filesystem.sync()` and requires a durable receipt for the saved volume. In-memory mounts also return volatile barriers.
 
-The build verifies a schema 6 catalog for host interface 11. It checks executable identities and ordered fork artifacts, then gives Waffle the absolute fork URLs in each prepared receipt. Waffle checks those files against the packed executable when a fork needs them. A change of download origin leaves the installed generation intact.
+The build verifies a schema 7 catalog for host interface 11. It checks executable identities and ordered fork artifacts, then gives Waffle the absolute fork URLs in each prepared receipt. Waffle checks those files against the packed executable when a fork needs them. A change of download origin leaves the installed generation intact.
 
 Before starting PID 1, the session publishes a generation with every program and alias. The boot programs (`init`, `hostctl`, `dash`, `bash`) have their bytes. Other files can be pending. The manifest's `installed` list names all the programs. On every boot the session checks each executable's pending flag to find out which downloads remain.
 
@@ -113,7 +113,7 @@ Python runs from `/usr/bin/python`. Its two aliases are hard links. When its lib
 
 Before switching to the library generation, the publisher saves a hold on the current one. A guest can still replace a file after the publisher has linked it into the new image. Once the link switches, the provisioner adopts the new inventory. It can retire the old image automatically only if the initial scan was clean, the switch has a committed receipt and the original directories still have the same identities and metadata versions. A restart loses that scan, so recovery leaves the hold for explicit cleanup.
 
-The kernel owns `/usr/share/zoneinfo`. The desktop leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. Packages can also publish a subtree such as `/usr/share/blender`. The desktop verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
+The kernel owns `/usr/share/zoneinfo`. The desktop leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. While an image has programs in `/usr/sbin` or `/usr/libexec`, it links those folders too, so an upgrade can add or remove them. Packages can also publish a subtree such as `/usr/share/blender`. The desktop verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
 
 ### Threat model and non-goals
 

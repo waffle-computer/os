@@ -1,5 +1,5 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
-import { CURRENT, SHARED, TREES, USR, ZONES, type Manifest } from './catalog'
+import { CURRENT, OPTIONAL_TREES, SHARED, TREES, USR, ZONES, type Manifest } from './catalog'
 import { conflict, decode, directory, Kind, link, owned, stat } from './disk'
 
 const pointer = (name: string) => '/' + CURRENT + '/' + name
@@ -26,33 +26,47 @@ export async function fixedLinks(root: RootedFilesystem, create: boolean, partia
 
 const prefix = '/' + SHARED + '/'
 
-/** A package may own /usr/share/name. Its files move together through the current image link. */
-function sharedTrees(record: Manifest) {
+function imageTree(path: string) {
+  if (path.startsWith(prefix)) return SHARED + '/' + path.slice(prefix.length).split('/')[0]
+  return OPTIONAL_TREES.find((tree) => path.startsWith('/' + tree + '/'))
+}
+
+/**
+ * Folders that only some images have: a package's /usr/share/name and the optional program
+ * folders. Their files move together through the current image link.
+ */
+function imageTrees(record: Manifest) {
   const trees = new Set<string>()
-  for (const { path } of record.files) {
-    if (path.startsWith(prefix)) trees.add(SHARED + '/' + path.slice(prefix.length).split('/')[0])
+  for (const { path } of record.files.concat(record.links)) {
+    const tree = imageTree(path)
+    if (tree) trees.add(tree)
   }
   return trees
 }
 
-export async function sharedLinks(root: RootedFilesystem, record: Manifest, create: boolean) {
-  for (const path of sharedTrees(record)) await fixed(root, path, create)
+export async function imageLinks(root: RootedFilesystem, record: Manifest, create: boolean) {
+  for (const path of imageTrees(record)) await fixed(root, path, create)
 }
 
-/** Recovery can leave a pointer to a payload that the selected generation doesn't have. */
-export async function retireSharedLinks(root: RootedFilesystem, selected?: Manifest) {
-  const kept = selected && sharedTrees(selected)
-  const stale = []
+/** Recovery can leave a pointer to a folder that the selected generation doesn't have. */
+export async function retireImageLinks(root: RootedFilesystem, selected?: Manifest) {
+  const kept = selected && imageTrees(selected)
+  const candidates = OPTIONAL_TREES.concat(await sharedPointers(root))
+  for (const path of candidates) {
+    if (path === ZONES || kept?.has(path)) continue
+    await removePointer(root, path)
+  }
+}
+
+async function sharedPointers(root: RootedFilesystem) {
+  const paths: string[] = []
   for await (const page of root.readdir(SHARED)) {
     for (const entry of page) {
-      if (entry.kind !== Kind.Link) continue
-      const path = sharedPath(entry.name)
-      if (!path) continue
-      if (path === ZONES || kept?.has(path)) continue
-      stale.push(path)
+      const path = entry.kind === Kind.Link ? sharedPath(entry.name) : undefined
+      if (path) paths.push(path)
     }
   }
-  for (const path of stale) await removePointer(root, path)
+  return paths
 }
 
 // A guest can create names that never came from a catalog.

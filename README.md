@@ -2,7 +2,7 @@
 
 Waffle OS opens a persistent browser workspace on the [Waffle kernel](https://github.com/waffle-computer/kernel).
 
-This source requires a runtime with host interface 11 and a matching schema 6 program catalog. Check the runtime and program pins before building. Earlier releases cannot run this image.
+This source requires a runtime with host interface 11 and a matching schema 7 program catalog. Check the runtime and program pins before building. Earlier releases cannot run this image.
 
 ```sh
 bun install --frozen-lockfile

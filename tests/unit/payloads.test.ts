@@ -1,5 +1,4 @@
 import { catalogProgram } from './fixtures/catalog-program'
-import { receipt } from './fixtures/receipt'
 import { expect, test } from 'bun:test'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
 import { buildImage } from '../../scripts/manifest.ts'
@@ -29,6 +28,7 @@ import { decode, encode, rooted, stat } from '../../src/session/disk.ts'
 import { readManifest } from '../../src/session/inventory.ts'
 import { fixture } from './fixture'
 import { buildRawTarEntry, buildTar, PYTHON_PATH, VALID_ENTRIES } from './fixtures/python-archive'
+import { makeUnit } from './fixtures/program-unit'
 
 const BLENDER = 'blender'
 const BLENDER_RESOURCES_KEY = 'blender/resources'
@@ -151,30 +151,6 @@ function syntheticCatalog() {
   }
   const fetchHome = async () => new Response(new Uint8Array(BTOP_ARCHIVE))
   return { catalog, pythonFamily, blenderFamily, btopFamily, fetchHome }
-}
-
-function makeUnit(
-  name: string,
-  family: string,
-  path: string,
-  payloads: readonly string[],
-  aliases: readonly string[] = [],
-): { readonly unit: Unit; readonly bytes: Uint8Array; readonly url: string } {
-  const bytes = encode(name + '-binary-bytes')
-  const sha256 = sha256Hex(bytes)
-  return {
-    bytes,
-    url: 'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64'),
-    unit: {
-      name,
-      family,
-      base: false,
-      file: { path, mode: Mode.Executable, bytes: bytes.byteLength, sha256 },
-      links: aliases.map((alias) => ({ path: alias, target: path })),
-      payloads,
-      receipt: receipt({ bytes: bytes.length, sha256 }),
-    },
-  }
 }
 
 function dualFamilyImage(options: {
