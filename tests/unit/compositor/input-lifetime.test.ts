@@ -195,14 +195,7 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), drag)).toEqual(takenOver.concat('motion to 1,1'))
   })
 
-  test('every button that the mouse holds comes up before the pen goes down', async () => {
-    const chord = () => {
-      press()
-      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
-      penDown()
-      penUp()
-    }
-    await clientGets(page(), chord)
+  function expectBothReleasedBeforeNextPress() {
     expect(buttonChanges()).toEqual([
       [left, WlPointerButtonState.Pressed],
       [right, WlPointerButtonState.Pressed],
@@ -211,6 +204,17 @@ describe('a presentation leaves a running client', () => {
       [left, WlPointerButtonState.Pressed],
       [left, WlPointerButtonState.Released],
     ])
+  }
+
+  test('every button that the mouse holds comes up before the pen goes down', async () => {
+    const chord = () => {
+      press()
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+      penDown()
+      penUp()
+    }
+    await clientGets(page(), chord)
+    expectBothReleasedBeforeNextPress()
   })
 
   test('a press after a missed release ends the old one first', async () => {
@@ -250,14 +254,7 @@ describe('a presentation leaves a running client', () => {
       release()
     }
     await clientGets(page(), drag)
-    expect(buttonChanges()).toEqual([
-      [left, WlPointerButtonState.Pressed],
-      [right, WlPointerButtonState.Pressed],
-      [left, WlPointerButtonState.Released],
-      [right, WlPointerButtonState.Released],
-      [left, WlPointerButtonState.Pressed],
-      [left, WlPointerButtonState.Released],
-    ])
+    expectBothReleasedBeforeNextPress()
   })
 
   test('another button of the mouse goes down in its own pointerdown', async () => {
