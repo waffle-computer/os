@@ -245,6 +245,26 @@ describe('a presentation leaves a running client', () => {
     ])
   })
 
+  test('another button that goes down over another client belongs to the drag', async () => {
+    const other = await showNeighbor()
+    const drag = () => {
+      pressBothAndReleaseRight('pointerup')
+      canvas(Id.Parent).parentElement!.releasePointerCapture(held.pointerId)
+      page().pointer('pointerdown', Id.Other, WIDE + 2, 1, { button: 2, buttons: 3 })
+      page().pointer('pointerup', Id.Other, WIDE + 2, 1, { button: 2, buttons: 1 })
+      page().pointer('pointerup', Id.Other, WIDE + 2, 1)
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1)
+    }
+    const heard = await clientGets(page(), drag)
+    expect(heard.slice(5)).toEqual(['motion to 18,1', 'press', 'release', 'release', 'leave 10'])
+    expect(buttonChanges().slice(3)).toEqual([
+      [right, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Released],
+      [left, WlPointerButtonState.Released],
+    ])
+    await expectNeighborEnter(other)
+  })
+
   test('a pen posts no release to the surface that left from under the mouse', async () => {
     await showSubsurface()
     expect(await clientGets(page(), press)).toEqual(['enter 11 at 1,1', 'press'])

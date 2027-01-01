@@ -729,6 +729,7 @@ export class SurfaceInput {
     const options = { capture: true, signal: lifetime.signal }
     doc.addEventListener(PointerEventName.Over, this.#followPress, options)
     doc.addEventListener(PointerEventName.Move, this.#followPress, options)
+    doc.addEventListener(PointerEventName.Down, this.#followPress, options)
     doc.addEventListener(PointerEventName.Up, this.#followPress, options)
     doc.addEventListener(PointerEventName.Cancel, this.#followPress, options)
     doc.defaultView?.addEventListener(PointerEventName.Blur, this.#releasePointer, {
@@ -745,12 +746,15 @@ export class SurfaceInput {
     const path = event.composedPath()
     if (path.includes(this.#element)) return
     if (event.type === PointerEventName.Move && !isHeld(event)) return this.leave()
+    // With no older button down, the release was missed, and this press is the other window's.
+    if (event.type === PointerEventName.Down && !addsButton(this.#pressed, event)) return
     if (this.#enterPopupChain(event, path)) return
     if (event.type === PointerEventName.Up) {
       this.#pointerUp(event)
       if (!isHeld(event)) return
     }
     event.stopPropagation()
+    if (event.type === PointerEventName.Down) this.#pointerDown(event)
     if (event.type === PointerEventName.Move) this.#pointerMove(event)
   }
 
