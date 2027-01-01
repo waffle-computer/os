@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import {
   InterfaceName,
+  WlKeyboardEvent,
   WlPointerEvent,
   WlTouchEvent,
   XdgToplevelRequest,
@@ -55,7 +56,10 @@ describe('a window asks the WM to take its press', () => {
       device === mouse
         ? eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
         : eventsOf(page(), Id.Touch, WlTouchEvent.Down)
-    const serial = presses.at(-1)![0]!
+    return requestWith(presses.at(-1)![0]!, opcode)
+  }
+
+  function requestWith(serial: number, opcode: number) {
     const args = [Id.Seat, serial]
     if (opcode === Resize) args.push(XdgToplevelResizeEdge.Right)
     return encodeWaylandReq(Id.ParentRole, InterfaceName.XdgToplevel, opcode, args)
@@ -147,6 +151,104 @@ describe('a window asks the WM to take its press', () => {
     }
     expect(await clientGets(page(), replace, [delayed])).toEqual(['release', 'press'])
     expect(await finish()).toEqual(['motion to 14,1', 'release'])
+  })
+
+  /** Toolkits such as GTK and Qt ask with the newest serial they have, also a key's. */
+  async function requestAfterKey(type: string, opcode: number) {
+    const event = new FakeEvent(type, { key: 'Shift', code: 'ShiftLeft' })
+    const { host } = page().host
+    await clientGets(page(), () => {
+      if (type === 'keydown') host.handleKeyDown(event as unknown as KeyboardEvent)
+      else host.handleKeyUp(event as unknown as KeyboardEvent)
+    })
+    return requestWith(eventsOf(page(), Id.Keyboard, WlKeyboardEvent.Key).at(-1)![0]!, opcode)
+  }
+
+  const keyed = gestures.flatMap((gesture) =>
+    ['keydown', 'keyup'].map((type) => ({ ...gesture, type })),
+  )
+
+  test.each(keyed)('a $type after the press still asks for a $name', async (asked) => {
+    const { opcode, device, type } = asked
+    if (type === 'keyup') await requestAfterKey('keydown', opcode)
+    await press(device)
+    const message = await requestAfterKey(type, opcode)
+    expect(await ask(message)).toEqual([device === mouse ? 'leave 10' : 'touches cancelled'])
+    await move(device)
+    expect(desktop().isDragging || engine().interacting).toBe(true)
+    expect(await finish(device)).toEqual([])
+  })
+
+  test('another button after the press still asks for the move', async () => {
+    await press()
+    const { left, top } = surface().getBoundingClientRect()
+    const right = { ...mouse, clientX: left + 1, clientY: top + 1, button: 2, buttons: 3 }
+    await clientGets(page(), () => surface().dispatchEvent(new FakeEvent('pointermove', right)))
+    expect(eventsOf(page(), Id.Pointer, WlPointerEvent.Button)).toHaveLength(2)
+    expect(await ask(request(Move))).toEqual(['leave 10'])
+    expect(await finish()).toEqual([])
+  })
+
+  test('a key pressed before the button asks for nothing', async () => {
+    const early = await requestAfterKey('keydown', Move)
+    await press()
+    expect(await ask(early)).toEqual([])
+    expect(await finish()).toEqual(['motion to 14,1', 'release'])
+  })
+
+  test('a key of an earlier press cannot take a newer one', async () => {
+    await press()
+    const late = await requestAfterKey('keydown', Move)
+    await finish()
+    expect(await ask(late)).toEqual([])
+    await press()
+    expect(await ask(late)).toEqual([])
+    const replace = () => {
+      point('pointerup', 1)
+      point('pointerdown', 1)
+    }
+    // The worker answers this key before it hears that its press was replaced.
+    const stale = await requestAfterKey('keyup', Move)
+    expect(await clientGets(page(), replace, [stale])).toEqual(['release', 'press'])
+    expect(await finish()).toEqual(['motion to 14,1', 'release'])
+  })
+
+  test('a press that begins while the WM takes the old one stays with the client', async () => {
+    const pen = { pointerType: 'pen', pointerId: 7 }
+    await press()
+    const { host } = page().host
+    const configure = spyOn(host, 'handleWindowConfigure').mockImplementationOnce(() =>
+      point('pointerdown', 2, pen),
+    )
+    const heard = await ask(request(Resize))
+    configure.mockRestore()
+    expect(heard.at(-1)).toBe('press')
+    expect(engine().interacting).toBe(true)
+    expect(capture(pen)).toBe(surface())
+    expect(await clientGets(page(), () => point('pointerup', 2, pen))).toEqual(['release'])
+  })
+
+  test('a button that outlives the move brings no input back', async () => {
+    await press()
+    await ask(request(Move))
+    await move()
+    const report = (type: string, button: number, buttons: number) => {
+      const { left, top } = surface().getBoundingClientRect()
+      const at = { clientX: left + 2, clientY: top + 1 }
+      surface().dispatchEvent(new FakeEvent(type, { ...mouse, ...at, button, buttons }))
+    }
+    const chord = () => {
+      report('pointermove', 2, 3)
+      report('pointermove', 0, 2)
+      // Browsers end the capture with the first button that comes up.
+      report('pointerover', -1, 2)
+    }
+    expect(await clientGets(page(), chord)).toEqual([])
+    expect(desktop().isDragging).toBe(false)
+    expect(await clientGets(page(), () => report('pointerup', 2, 0))).toEqual([])
+    expect(await clientGets(page(), () => report('pointerover', -1, 0))).toEqual([
+      'enter 10 at 2,1',
+    ])
   })
 
   test('a mouse resize leaves a finger on the same surface alone', async () => {
