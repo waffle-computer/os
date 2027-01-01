@@ -485,7 +485,9 @@ export class SurfaceInput {
         if (event.pointerType === TOUCH_POINTER) return touch(event)
         if (type === PointerEventName.Down) return pointer(event)
         if (this.#awaitsPress && (isHeld(event) || type === PointerEventName.Up)) return
-        if (this.#pressed && event.pointerId !== this.#pressed.pointerId) return
+        // A second pointer that hovers over any window leaves the pressed one its drag.
+        const { press } = this.#surfaces.pointer
+        if (press && event.pointerId !== press.pointerId) return
         pointer(event)
       },
       { signal: this.#lifetime.signal },

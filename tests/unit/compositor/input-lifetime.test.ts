@@ -128,6 +128,28 @@ describe('a presentation leaves a running client', () => {
     },
   )
 
+  test('a pen hovering over another client leaves the mouse drag alone', async () => {
+    const other = await showNeighbor()
+    const pen = { pointerType: 'pen', pointerId: 2 }
+    const drag = () => {
+      press()
+      page().pointer('pointerover', Id.Other, WIDE + 2, 1, pen)
+      page().pointer('pointermove', Id.Other, WIDE + 3, 1, pen)
+      page().pointer('pointermove', Id.Parent, 5, 1, held)
+      release()
+      page().pointer('pointerover', Id.Other, WIDE + 3, 1, pen)
+    }
+    expect(await clientGets(page(), drag)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'motion to 5,1',
+      'motion to 1,1',
+      'release',
+      'leave 10',
+    ])
+    await expectNeighborEnter(other)
+  })
+
   test('a wheel reporting no buttons on the pressed window does not end the drag', async () => {
     const scroll = () => {
       press()
