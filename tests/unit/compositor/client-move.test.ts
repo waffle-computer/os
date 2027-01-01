@@ -275,6 +275,61 @@ describe('a window asks the WM to take its press', () => {
     expect(await finish()).toEqual([])
   })
 
+  function hoverWith(other: typeof mouse) {
+    const { left, top } = surface().getBoundingClientRect()
+    const at = { clientX: left + 3, clientY: top + 1, buttons: 0 }
+    surface().dispatchEvent(new FakeEvent('pointermove', { ...other, ...at }))
+  }
+
+  const losses = [
+    {
+      loss: 'a mouse that is held',
+      device: mouse,
+      other: { pointerType: 'pen', pointerId: 7 },
+      lose: () => {},
+    },
+    {
+      loss: 'a finger that lost its capture',
+      device: touch,
+      other: mouse,
+      lose: () => surface().releasePointerCapture(touch.pointerId),
+    },
+    {
+      loss: 'a finger that was down when the tab was hidden',
+      device: touch,
+      other: mouse,
+      lose: () => {
+        const doc = surface().ownerDocument
+        doc.visibilityState = 'hidden'
+        doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+        doc.visibilityState = 'visible'
+      },
+    },
+  ]
+
+  test.each(losses)('$loss starts no late resize after a hover', async (asked) => {
+    const { device, other, lose } = asked
+    await press(device)
+    const late = request(Resize, device)
+    await clientGets(page(), lose)
+    await clientGets(page(), () => hoverWith(other))
+    expect(await ask(late)).toEqual([])
+    expect(engine().interacting).toBe(false)
+  })
+
+  test('a mouse that hovers leaves the finger its move', async () => {
+    await press(touch)
+    const message = request(Move, touch)
+    const hover = () => hoverWith(mouse)
+    await clientGets(page(), hover)
+    expect(await ask(message)).toContain('touches cancelled')
+    await clientGets(page(), hover)
+    await move(touch)
+    expect(desktop().isDragging).toBe(true)
+    await finish(touch)
+    expect(desktop().isDragging).toBe(false)
+  })
+
   test('a touch move leaves the mouse pressed on the same surface', async () => {
     await press()
     await press(touch)
