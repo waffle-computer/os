@@ -9,7 +9,6 @@ import {
   ZwpPointerConstraintsV1Lifetime,
   ZwpPointerConstraintsV1Request,
 } from '../../../src/compositor'
-import { WorkerInType } from '../../../src/compositor/worker-protocol'
 import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { clientGets } from './input-events'
@@ -28,7 +27,6 @@ import {
   getTouch,
   grabPopup,
   Id,
-  leave,
   makeSubsurface,
   openOther,
   openPopup,
@@ -171,7 +169,7 @@ describe('a presentation leaves a running client', () => {
     eventsOf(page(), Id.Pointer, WlPointerEvent.Button).map((args) => args.slice(2))
   const penDown = (x = 5) => page().pointer('pointerdown', Id.Parent, x, 1, { ...pen, buttons: 1 })
   const penUp = () => page().pointer('pointerup', Id.Parent, 5, 1, pen)
-  const takenOver = ['enter 10 at 1,1', 'press', 'release', 'motion to 5,1', 'press', 'release']
+  const takenOver = ['enter 10 at 1,1', 'press', 'leave 10', 'enter 10 at 5,1', 'press', 'release']
 
   test('a pen that presses the window the mouse holds ends its press first', async () => {
     const drag = () => {
@@ -195,41 +193,22 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), drag)).toEqual(takenOver.concat('motion to 1,1'))
   })
 
-  function expectBothReleasedBeforeNextPress() {
-    expect(buttonChanges()).toEqual([
-      [left, WlPointerButtonState.Pressed],
-      [right, WlPointerButtonState.Pressed],
-      [left, WlPointerButtonState.Released],
-      [right, WlPointerButtonState.Released],
-      [left, WlPointerButtonState.Pressed],
-      [left, WlPointerButtonState.Released],
-    ])
-  }
-
-  test('every button that the mouse holds comes up before the pen goes down', async () => {
-    const chord = () => {
-      press()
-      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
-      penDown()
-      penUp()
-    }
-    await clientGets(page(), chord)
-    expectBothReleasedBeforeNextPress()
-  })
-
+  const blur = () =>
+    canvas(Id.Parent).ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur'))
+  const moveUp = (x: number) => page().pointer('pointermove', Id.Parent, x, 1)
   const pressEnds = [
     { end: 'cancellation', act: () => page().pointer('pointercancel', Id.Parent, 1, 1) },
+    { end: 'blur', act: blur },
     {
-      end: 'blur',
-      act: () => canvas(Id.Parent).ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur')),
-    },
-    {
-      end: 'a move with no button down',
-      act: () => page().pointer('pointermove', Id.Parent, 1, 1),
+      end: 'a missed release',
+      act: () => {
+        moveUp(1)
+        moveUp(1)
+      },
     },
   ]
 
-  test.each(pressEnds)('$end releases every held button before the next press', async ({ act }) => {
+  test.each(pressEnds)('$end takes the pointer away and releases nothing', async ({ act }) => {
     const drag = () => {
       press()
       page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
@@ -238,9 +217,67 @@ describe('a presentation leaves a running client', () => {
       press()
       release()
     }
-    await clientGets(page(), drag)
-    expectBothReleasedBeforeNextPress()
+    const heard = await clientGets(page(), drag)
+    expect(heard.filter((event) => !event.startsWith('motion'))).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'press',
+      'leave 10',
+      'enter 10 at 1,1',
+      'press',
+      'release',
+    ])
   })
+
+  test('the last release takes the pointer away if another one was missed', async () => {
+    const chord = () => {
+      press()
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+      release()
+    }
+    expect((await clientGets(page(), chord)).slice(-3)).toEqual([
+      'release',
+      'leave 10',
+      'enter 10 at 1,1',
+    ])
+  })
+
+  test('a move with no button down before the release does not lose it', async () => {
+    const drag = () => {
+      press()
+      moveUp(13)
+      page().pointer('pointerup', Id.Parent, 13, 1)
+      moveUp(14)
+    }
+    expect(await clientGets(page(), drag)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'motion to 13,1',
+      'release',
+      'motion to 14,1',
+    ])
+  })
+
+  const pressRightOutside = () => {
+    press()
+    page().pointer('pointermove', Id.Parent, 1, 1, { button: -1, buttons: 3 })
+  }
+  const unheard = [
+    { how: 'a pen presses', act: () => penDown(1) },
+    {
+      how: 'it comes up',
+      act: () => page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 1 }),
+    },
+  ]
+
+  test.each(unheard)(
+    'a button pressed outside the page is not released when $how',
+    async ({ act }) => {
+      await clientGets(page(), pressRightOutside)
+      await clientGets(page(), act)
+      expect(buttonChanges().map(([code]) => code)).not.toContain(right)
+    },
+  )
 
   test('a press after a missed release ends the old one first', async () => {
     const again = () => {
@@ -251,7 +288,8 @@ describe('a presentation leaves a running client', () => {
     expect(await clientGets(page(), again)).toEqual([
       'enter 10 at 1,1',
       'press',
-      'release',
+      'leave 10',
+      'enter 10 at 1,1',
       'press',
       'release',
     ])
@@ -274,27 +312,11 @@ describe('a presentation leaves a running client', () => {
     ])
   })
 
-  test('a pen posts no release to the surface that left from under the mouse', async () => {
-    await showSubsurface()
-    expect(await clientGets(page(), press)).toEqual(['enter 11 at 1,1', 'press'])
-    await page().send(leave(Id.ChildSub))
-    await page().shows(parent)
-    const posted = () => {
-      penDown()
-      expect(page().host.posted.map(({ type }) => type)).toEqual([
-        WorkerInType.PointerLeave,
-        WorkerInType.PointerEnter,
-        WorkerInType.PointerButton,
-      ])
-    }
-    expect(await clientGets(page(), posted)).toEqual(['leave 11', 'enter 10 at 5,1', 'press'])
-  })
-
   test('a pen over a hole in the window still ends the press of the mouse', async () => {
     await page().send(setInputRegion(Id.Parent, [0, 0, 8, WIDE]), commit(Id.Parent))
     const root = canvas(Id.Parent).parentElement!
     await clientGets(page(), press)
-    expect(await clientGets(page(), () => penDown(12))).toEqual(['release', 'leave 10'])
+    expect(await clientGets(page(), () => penDown(12))).toEqual(['leave 10'])
     expect(root.hasPointerCapture(held.pointerId)).toBe(false)
   })
 
@@ -532,7 +554,6 @@ describe('a presentation leaves a running client', () => {
       host().setInputEnabled(true)
     }
     expect(await clientGets(page(), replace)).toEqual([
-      'release',
       'touches cancelled',
       'leave 10',
       'key 30 up',

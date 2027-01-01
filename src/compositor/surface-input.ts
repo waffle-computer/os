@@ -143,6 +143,10 @@ interface PointerPress {
   readonly pointerId: number
   readonly lifetime: AbortController
   buttons: number
+  /** The buttons that an app heard go down. The others changed outside the page. */
+  delivered: number
+  /** A move said that every button is up. Chromium can send one just before `pointerup`. */
+  ending: boolean
 }
 
 /** Browsers report another button as a `pointermove`. If one sends a `pointerdown`, the press stays. */
@@ -397,7 +401,7 @@ export class SurfaceInput {
     this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
     this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
     this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
-    this.#on(PointerEventName.Cancel, this.#endPress, this.#touchCancel)
+    this.#on(PointerEventName.Cancel, this.#releasePointer, this.#touchCancel)
     this.#on(
       PointerEventName.Leave,
       (event) => {
@@ -477,7 +481,7 @@ export class SurfaceInput {
   }
 
   get held(): boolean {
-    return this.#pressed !== null || this.#touches.size > 0
+    return this.#pressed?.ending === false || this.#touches.size > 0
   }
 
   retire(): void {
@@ -574,14 +578,16 @@ export class SurfaceInput {
 
   readonly #pointerMove = (event: PointerEvent): void => {
     const held = isHeld(event)
-    if (!held) this.#endPress(event)
-    this.#track(event, held, {
+    // A second move with every button up means that the page missed the release.
+    if (!held && (this.#pressed?.ending || !this.#focus)) this.leave()
+    if (this.#pressed) this.#pressed.ending = !held
+    this.#track(event, held || this.#pressed !== null, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
       dy: event.movementY,
     })
     // A move can change a button, but WebKit also names a button that stayed down.
-    if (!this.#pressed || this.#pressed.buttons === event.buttons) return
+    if (!held || !this.#pressed || this.#pressed.buttons === event.buttons) return
     this.#pressed.buttons = event.buttons
     if (event.button !== BrowserButton.Unchanged) this.#button(event)
   }
@@ -600,26 +606,12 @@ export class SurfaceInput {
       if (this.#track(event, true)) this.#button(event, WlPointerButtonState.Pressed, id)
       return
     }
-    this.#endPress(event)
+    // Wayland has one pointer for the mouse and the pen, and the old press has no release yet.
+    if (press) this.leave()
     if (!this.#track(event, false)) return
     const { pointerId, buttons } = event
-    this.#beginPress({ id, pointerId, buttons })
+    this.#beginPress({ id, pointerId, buttons, delivered: 0 })
     this.#button(event, WlPointerButtonState.Pressed, id)
-  }
-
-  /**
-   * Wayland has one pointer for the mouse and the pen, so its buttons come up where they were held
-   * before another device presses, or when the page can miss the release.
-   */
-  readonly #endPress = ({ timeStamp }: Event): void => {
-    const press = this.#pressed
-    if (!press) return
-    const focus = this.#lostFocus ? null : this.#focus
-    for (const { code, mask } of Object.values(PointerButtons)) {
-      if (!focus || (press.buttons & mask) === 0) continue
-      this.#postButton(focus, { timeStamp, code, state: WlPointerButtonState.Released })
-    }
-    this.#releasePointer()
   }
 
   #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
@@ -647,6 +639,8 @@ export class SurfaceInput {
       this.#pressed.buttons = event.buttons
       return
     }
+    // Another button came up outside the page.
+    if (this.#pressed.delivered !== 0) this.leave()
     this.#releasePointer()
     this.#track(event, false)
   }
@@ -658,12 +652,23 @@ export class SurfaceInput {
       (event.buttons & mapped.mask) !== 0
         ? WlPointerButtonState.Pressed
         : WlPointerButtonState.Released
+    if (!this.#deliver(mapped.mask, state)) return
     this.#postButton(this.#focus, {
       timeStamp: event.timeStamp,
       code: mapped.code,
       state,
       pressId,
     })
+  }
+
+  /** Returns whether the change is news to the app, which may have missed one outside the page. */
+  #deliver(mask: number, state: number): boolean {
+    const press = this.#pressed
+    if (!press) return false
+    const wasDown = (press.delivered & mask) !== 0
+    if (state === WlPointerButtonState.Pressed) press.delivered |= mask
+    else press.delivered &= ~mask
+    return wasDown !== (state === WlPointerButtonState.Pressed)
   }
 
   #postButton(focus: InputHit, { timeStamp, code, state, pressId }: ButtonChange): void {
@@ -719,19 +724,21 @@ export class SurfaceInput {
     })
   }
 
-  #beginPress({ id, pointerId, buttons }: Omit<PointerPress, 'input' | 'lifetime'>): void {
+  #beginPress(press: Omit<PointerPress, 'input' | 'lifetime' | 'ending'>): void {
+    const { id, pointerId, buttons, delivered } = press
     const { pointer } = this.#surfaces
     if (pointer.press) pointer.press.input.#releasePointer()
     this.#awaitsPress = false
     const lifetime = new AbortController()
-    pointer.press = { id, input: this, pointerId, buttons, lifetime }
+    pointer.press = { id, input: this, pointerId, buttons, delivered, ending: false, lifetime }
     const doc = this.#element.ownerDocument
     const options = { capture: true, signal: lifetime.signal }
     doc.addEventListener(PointerEventName.Over, this.#followPress, options)
     doc.addEventListener(PointerEventName.Move, this.#followPress, options)
     doc.addEventListener(PointerEventName.Up, this.#followPress, options)
     doc.addEventListener(PointerEventName.Cancel, this.#followPress, options)
-    doc.defaultView?.addEventListener(PointerEventName.Blur, this.#endPress, {
+    // The app gets a leave and no release, which could click what is under the pointer.
+    doc.defaultView?.addEventListener(PointerEventName.Blur, () => this.leave(), {
       signal: lifetime.signal,
     })
     if (!this.#surfaces.popupPeer()) this.#capture(pointerId)
@@ -740,7 +747,7 @@ export class SurfaceInput {
   /** Capture can end before the last button comes up. Only a related popup can take over. */
   readonly #followPress = (event: PointerEvent): void => {
     if (event.pointerType === TOUCH_POINTER || event.pointerId !== this.#pressed?.pointerId) return
-    if (event.type === PointerEventName.Cancel) return this.#endPress(event)
+    if (event.type === PointerEventName.Cancel) return this.leave()
     if (event.target === this.#element) return
     const path = event.composedPath()
     if (path.includes(this.#element)) return

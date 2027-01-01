@@ -202,7 +202,7 @@ export class CompositorWorkerSession {
           this.#emit({ type: WorkerOutType.InputResumed })
           return
         }
-        this.#server?.endPointerInput(msg.timeMs)
+        this.#server?.endPointerInput()
         this.#selectionPipes.cancelAll(this.#listener)
         return
       case WorkerInType.FrameTick:

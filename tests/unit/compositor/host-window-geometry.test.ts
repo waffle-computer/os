@@ -266,6 +266,7 @@ describe('A window geometry that moves within its surface', () => {
         expect.objectContaining({ type: WorkerInType.PointerMotion, x: 50.25, y: 40.5 }),
         pressed,
       ])
+      canvas.dispatchEvent(new FakeEvent('pointerup', { ...POINTER, buttons: 0 }))
       expect(press(h, canvas)).toEqual([pressed])
     })
   })

@@ -486,7 +486,6 @@ export class RuntimeCompositorHost {
     this.#userInput.post({
       type: WorkerInType.InputEnabled,
       enabled,
-      timeMs: Math.round(performance.now()),
     })
     if (enabled) {
       this.#ime.resume()
