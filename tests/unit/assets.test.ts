@@ -17,15 +17,13 @@ test('guest payloads stay on the release origin instead of bundling into dist/as
   expect(guestWasms).toEqual([])
 })
 
-test('Python, dash, bash, and btop notices ship verified against the pinned release catalog', async () => {
+test('the licenses and notices of every program in a home ship as the release has them', async () => {
   const catalog = await fetchVerifiedCatalog()
-  const families = selectFamilies(catalog)
-  for (const name of ['python', 'dash', 'bash', 'btop'] as const) {
-    const family = families.find((entry) => entry.name === name)!
-    const notices = family.artifacts.filter((artifact) =>
-      /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/.test(artifact.filename),
-    )
-    expect(notices.length).toBeGreaterThanOrEqual(3)
+  for (const { name, artifacts } of selectFamilies(catalog)) {
+    const notices = artifacts.filter((artifact) => artifact.mediaType.startsWith('text/plain'))
+    const names = notices.map((notice) => notice.filename)
+    expect(names).toContain(`${name}-NOTICES.txt`)
+    expect(names.some((file) => file.startsWith(`${name}-license-`))).toBe(true)
     for (const notice of notices) {
       const bytes = readFileSync(join('dist/notices', name, notice.filename))
       expect(bytes.byteLength).toBe(notice.bytes)

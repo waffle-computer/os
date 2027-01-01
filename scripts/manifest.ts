@@ -17,6 +17,7 @@ import {
   checkPayloadArtifact,
   fetchVerifiedCatalog,
   forkFiles,
+  groupedFamilies,
   selectFamilies,
   sha256Hex,
   wasmArtifact,
@@ -157,7 +158,7 @@ export async function buildImage(
   const payloads = collectImagePayloads(catalog, families)
   const units: Unit[] = []
   const urls: Record<string, string> = {}
-  const baseSet = new Set(catalog.baseFamilies)
+  const baseSet = groupedFamilies(catalog)
   for (const family of families) {
     const unitPayloads = resolveFamilyPayloads(family, payloads)
     appendFamilyUnits(catalog, family, unitPayloads, baseSet, units, urls)

@@ -8,6 +8,7 @@ import { buildImage } from './manifest.ts'
 import {
   fetchVerifiedBytes,
   fetchVerifiedCatalog,
+  homeFamilies,
   selectFamilies,
   type CatalogArtifact,
   type ProgramReleaseCatalog,
@@ -57,6 +58,9 @@ let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
 const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
 let cachedImage: ReturnType<typeof buildImage> | undefined
 const getImage = () => (cachedImage ??= getCatalog().then((catalog) => buildImage(catalog)))
+
+/** How many program families a home has. */
+export const familyCount = async () => homeFamilies(await getCatalog()).length
 
 /** The programs a boot installs before it starts init. */
 export async function firstPrograms(): Promise<readonly EarlyProgram[]> {

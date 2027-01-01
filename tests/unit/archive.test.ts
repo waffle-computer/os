@@ -7,7 +7,7 @@ import {
   CATALOG_SHA256,
   CATALOG_URL,
   RELEASE_TAG,
-  SELECTED_FAMILIES,
+  homeFamilies,
   fetchVerifiedCatalog,
   readBoundedBytes,
 } from '../../scripts/release-pin.ts'
@@ -153,7 +153,7 @@ test('program delivery URLs can change without changing image identity, but home
   const mirror = { ...catalog, assetBase: mirrorBase }
   await expect(buildImage(mirror)).rejects.toThrow('Unexpected profile origin')
 
-  const programs = SELECTED_FAMILIES.filter((name) => name !== BTOP)
+  const programs = homeFamilies(catalog).filter((name) => name !== BTOP)
   const primary = await buildImage(catalog, programs)
   const mirrored = await buildImage(mirror, programs)
   expect(mirrored.id).toBe(primary.id)

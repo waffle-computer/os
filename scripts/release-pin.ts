@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 import { isCanonicalMountPath, PAYLOAD_NAME_PATTERN, payloadKey } from '../src/session/catalog.ts'
 
-export const RELEASE_SCHEMA = 'waffle-program-release/6'
+export const RELEASE_SCHEMA = 'waffle-program-release/7'
 export const RELEASE_TAG = 'programs-v0.0.43'
 export const RELEASE_ORIGIN = 'https://packages.waffleos.dev'
 export const RELEASE_BASE = `${RELEASE_ORIGIN}/v1/program-releases/${RELEASE_TAG}/`
@@ -12,22 +12,8 @@ export const CATALOG_SHA256 = '98a99acb33904b961f6118b28e7c704ec70e3de346a607b3f
 export const HOST_INTERFACE = 11
 export const CATALOG_MAX_BYTES = 16 * 1024 * 1024
 
-export const SELECTED_FAMILIES = [
-  'init',
-  'hostctl',
-  'coreutils',
-  'findutils',
-  'grep',
-  'ripgrep',
-  'sed',
-  'diffutils',
-  'jq',
-  'tar',
-  'python',
-  'dash',
-  'bash',
-  'btop',
-] as const
+/** What a home has beside the groups of the release. */
+const OWN_FAMILIES = ['init', 'hostctl', 'jq', 'python', 'btop'] as const
 
 export const GZIP_MEDIA_TYPE = 'application/gzip'
 export type ReleaseFetch = (url: string, init: RequestInit) => Promise<Response>
@@ -102,6 +88,8 @@ export interface ProgramReleaseCatalog {
   readonly assetBase: string
   readonly runtime: CatalogRuntime
   readonly baseFamilies: readonly string[]
+  /** What people and scripts expect of a Unix shell. A family can be in both groups. */
+  readonly shellFamilies: readonly string[]
   readonly families: readonly CatalogFamily[]
 }
 
@@ -171,6 +159,16 @@ export async function fetchVerifiedCatalog(
   return catalog
 }
 
+/** The families of both groups, each once. `pkg install base` asks for these. */
+export function groupedFamilies(catalog: ProgramReleaseCatalog): ReadonlySet<string> {
+  return new Set(catalog.baseFamilies.concat(catalog.shellFamilies))
+}
+
+/** The families that a home gets. */
+export function homeFamilies(catalog: ProgramReleaseCatalog): readonly string[] {
+  return Array.from(new Set(Array.from(groupedFamilies(catalog)).concat(OWN_FAMILIES)))
+}
+
 const TAR_BLOCK_BYTES = 512
 const TAR_MIN_BYTES = TAR_BLOCK_BYTES * 2
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
@@ -237,7 +235,7 @@ function validateSelectedRequirements(selected: readonly CatalogFamily[]) {
 
 export function selectFamilies(
   catalog: ProgramReleaseCatalog,
-  selection: readonly string[] = SELECTED_FAMILIES,
+  selection: readonly string[] = homeFamilies(catalog),
 ): readonly CatalogFamily[] {
   const byName = new Map<string, CatalogFamily>()
   const artifacts = new Set<string>()

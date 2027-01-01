@@ -146,6 +146,7 @@ function syntheticCatalog() {
       waffleHostInterface: HOST_INTERFACE,
     },
     baseFamilies: [],
+    shellFamilies: [],
     families: [pythonFamily, blenderFamily, btopFamily],
   }
   const fetchHome = async () => new Response(new Uint8Array(BTOP_ARCHIVE))

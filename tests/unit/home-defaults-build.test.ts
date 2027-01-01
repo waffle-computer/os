@@ -80,6 +80,7 @@ function fixture(bytes = ARCHIVE) {
       waffleHostInterface: HOST_INTERFACE,
     },
     baseFamilies: [],
+    shellFamilies: [],
     families,
   } satisfies ProgramReleaseCatalog
   const requests: string[] = []

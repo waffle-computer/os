@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cacheControl } from './scripts/preview-server.ts'
-import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/release-pin.ts'
+import { HOST_INTERFACE, RELEASE_TAG } from './scripts/release-pin.ts'
 import { updateRecovery } from './scripts/update.ts'
-import { programImage } from './scripts/program-assets.ts'
+import { familyCount, programImage } from './scripts/program-assets.ts'
 import { waffle } from '@waffle-os/runtime/vite'
 import { defineConfig, type Connect, type Plugin } from 'vite'
 
@@ -43,14 +43,14 @@ function firmwareInfo(): Plugin {
     resolveId(id) {
       if (id === FIRMWARE_MODULE) return '\0' + FIRMWARE_MODULE
     },
-    load(id) {
+    async load(id) {
       if (id !== '\0' + FIRMWARE_MODULE) return
       const payload = {
         runtimeVersion: installedVersion(RUNTIME_PACKAGE),
         ghosttyVersion: installedVersion(GHOSTTY_PACKAGE),
         releaseTag: RELEASE_TAG,
         hostInterface: HOST_INTERFACE,
-        familyCount: SELECTED_FAMILIES.length,
+        familyCount: await familyCount(),
       }
       return `export default Object.freeze(${JSON.stringify(payload)})`
     },

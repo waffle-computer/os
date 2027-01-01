@@ -48,6 +48,7 @@ function catalog() {
       sha256: '',
     },
     baseFamilies: [],
+    shellFamilies: [],
     families: [family],
   }
   return { release, family, program }
@@ -95,7 +96,8 @@ test('a served release gives every program and fork file by its own digest', asy
 
 test('a served catalog of another schema or with other bytes is refused', async () => {
   const { release } = catalog()
-  release.schema = 'waffle-program-release/5'
+  // The last one without the shell group.
+  release.schema = 'waffle-program-release/6'
   const { server, options } = serveRelease(release)
   try {
     await expect(fetchVerifiedCatalog(options)).rejects.toThrow('Unexpected catalog schema')
