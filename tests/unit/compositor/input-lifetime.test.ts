@@ -36,6 +36,7 @@ import {
 } from './worker-client'
 
 const held = { pointerId: 1, buttons: 1 }
+const pen = { pointerType: 'pen', pointerId: 2 }
 const first = { pointerType: 'touch', pointerId: 5 }
 const second = { ...first, pointerId: 6 }
 const parent = { [Id.Parent]: [layer(Id.Parent, WIDE)] }
@@ -130,7 +131,6 @@ describe('a presentation leaves a running client', () => {
 
   test('a pen hovering over another client leaves the mouse drag alone', async () => {
     const other = await showNeighbor()
-    const pen = { pointerType: 'pen', pointerId: 2 }
     const drag = () => {
       press()
       page().pointer('pointerover', Id.Other, WIDE + 2, 1, pen)
@@ -148,6 +148,86 @@ describe('a presentation leaves a running client', () => {
       'leave 10',
     ])
     await expectNeighborEnter(other)
+  })
+
+  const penDown = (x = 5) => page().pointer('pointerdown', Id.Parent, x, 1, { ...pen, buttons: 1 })
+  const penUp = () => page().pointer('pointerup', Id.Parent, 5, 1, pen)
+  const takenOver = ['enter 10 at 1,1', 'press', 'release', 'motion to 5,1', 'press', 'release']
+
+  test('a pen that presses the window the mouse holds ends its press first', async () => {
+    const drag = () => {
+      press()
+      penDown()
+      release()
+      penUp()
+    }
+    expect(await clientGets(page(), drag)).toEqual(takenOver)
+    expect(canvas(Id.Parent).parentElement!.hasPointerCapture(held.pointerId)).toBe(false)
+    expect(canvas(Id.Parent).parentElement!.hasPointerCapture(pen.pointerId)).toBe(false)
+  })
+
+  test('the mouse hears no second release if it comes up after the pen', async () => {
+    const drag = () => {
+      press()
+      penDown()
+      penUp()
+      release()
+    }
+    expect(await clientGets(page(), drag)).toEqual(takenOver.concat('motion to 1,1'))
+  })
+
+  test('every button that the mouse holds comes up before the pen goes down', async () => {
+    const chord = () => {
+      press()
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+      penDown()
+      penUp()
+    }
+    await clientGets(page(), chord)
+    const left = 0x110
+    const right = 0x111
+    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
+    expect(buttons.map((args) => args.slice(2))).toEqual([
+      [left, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Pressed],
+      [left, WlPointerButtonState.Released],
+      [right, WlPointerButtonState.Released],
+      [left, WlPointerButtonState.Pressed],
+      [left, WlPointerButtonState.Released],
+    ])
+  })
+
+  test('a press after a missed release ends the old one first', async () => {
+    const again = () => {
+      press()
+      press()
+      release()
+    }
+    expect(await clientGets(page(), again)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'release',
+      'press',
+      'release',
+    ])
+  })
+
+  test('a pen that presses another client takes the pointer there', async () => {
+    const other = await showNeighbor()
+    const drag = () => {
+      press()
+      page().pointer('pointerdown', Id.Other, WIDE + 2, 1, { ...pen, buttons: 1 })
+      release()
+      page().pointer('pointerup', Id.Other, WIDE + 2, 1, pen)
+    }
+    expect(await clientGets(page(), drag)).toEqual(['enter 10 at 1,1', 'press', 'leave 10'])
+    const { gate } = page()
+    await gate.send(other, [])
+    const states = gate
+      .events(other)
+      .filter(({ objectId, opcode }) => objectId === Id.Pointer && opcode === WlPointerEvent.Button)
+      .map(({ args }) => args[3])
+    expect(states).toEqual([WlPointerButtonState.Pressed, WlPointerButtonState.Released])
   })
 
   test('a wheel reporting no buttons on the pressed window does not end the drag', async () => {

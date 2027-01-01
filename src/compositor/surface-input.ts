@@ -151,6 +151,13 @@ export interface PointerSeat {
   lastPressId: number
 }
 
+interface ButtonChange {
+  readonly timeStamp: number
+  readonly code: number
+  readonly state: number
+  readonly pressId?: number
+}
+
 /** The surfaces of one window or popup, as its input sees them. */
 export interface InputSurfaces {
   readonly pointer: PointerSeat
@@ -580,10 +587,26 @@ export class SurfaceInput {
 
   readonly #pointerDown = (event: PointerEvent): void => {
     const id = this.#nextPressId(event)
+    this.#endPress(event)
     if (!this.#track(event, false)) return
     const { pointerId, buttons } = event
     this.#beginPress({ id, pointerId, buttons })
     this.#button(event, WlPointerButtonState.Pressed, id)
+  }
+
+  /**
+   * Wayland has one pointer for the mouse and the pen, so its buttons come up where they were held
+   * before another device presses, or the same one after a release that never came.
+   */
+  #endPress({ timeStamp }: PointerEvent): void {
+    const press = this.#pressed
+    if (!press) return
+    const focus = this.#lostFocus ? null : this.#focus
+    for (const { code, mask } of Object.values(PointerButtons)) {
+      if (!focus || (press.buttons & mask) === 0) continue
+      this.#postButton(focus, { timeStamp, code, state: WlPointerButtonState.Released })
+    }
+    this.#releasePointer()
   }
 
   #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
@@ -622,11 +645,20 @@ export class SurfaceInput {
       (event.buttons & mapped.mask) !== 0
         ? WlPointerButtonState.Pressed
         : WlPointerButtonState.Released
+    this.#postButton(this.#focus, {
+      timeStamp: event.timeStamp,
+      code: mapped.code,
+      state,
+      pressId,
+    })
+  }
+
+  #postButton(focus: InputHit, { timeStamp, code, state, pressId }: ButtonChange): void {
     this.#post({
       type: WorkerInType.PointerButton,
-      ...this.#target(this.#focus),
-      timeMs: Math.round(event.timeStamp),
-      button: mapped.code,
+      ...this.#target(focus),
+      timeMs: Math.round(timeStamp),
+      button: code,
       state,
       pressId,
     })
