@@ -137,6 +137,8 @@ function releaseCaptures(captures: readonly (readonly [HTMLElement, number])[]):
 export interface InputHit extends SurfaceHit, InputTarget {}
 
 interface PointerPress {
+  /** Names a primary press to the worker. It stays the same when the press moves into a menu. */
+  readonly id: number | undefined
   readonly input: SurfaceInput
   readonly pointerId: number
   readonly lifetime: AbortController
@@ -145,6 +147,8 @@ interface PointerPress {
 
 export interface PointerSeat {
   press: PointerPress | null
+  /** The newest primary press of a mouse or finger. Browsers reuse pointer IDs. */
+  lastPressId: number
 }
 
 /** The surfaces of one window or popup, as its input sees them. */
@@ -166,6 +170,8 @@ export interface InputSurfaces {
 export interface LiveTouchContact {
   /** Monotonic protocol contact ID, unambiguous across documents and never reused while in flight. */
   readonly touchId: number
+  /** Names a primary touch to the worker, like the `id` of a pointer press. */
+  readonly pressId: number | undefined
   /** Local browser pointer ID within `document`. */
   readonly pointerId: number
   readonly connectionGen: number
@@ -206,7 +212,7 @@ export class TouchContactSeat {
 
   allocate(
     input: SurfaceInput,
-    pointerId: number,
+    { pointerId, pressId }: Pick<LiveTouchContact, 'pointerId' | 'pressId'>,
     hit: InputHit,
     surfaces: InputSurfaces,
     doc: Document,
@@ -217,6 +223,7 @@ export class TouchContactSeat {
     const touchId = this.#allocateTouchId()
     const contact: LiveTouchContact = {
       touchId,
+      pressId,
       pointerId,
       connectionGen: surfaces.connectionGen,
       rootIncarnation: surfaces.rootIncarnation,
@@ -433,6 +440,24 @@ export class SurfaceInput {
     this.#releasePointer()
   }
 
+  /**
+   * Hands the press of a move or resize request to the window manager, if it takes it. That one
+   * takes the newest press, so the request must be for it, and the press must still be here.
+   */
+  adopt(pressId: number, take: () => boolean): void {
+    if (this.#surfaces.pointer.lastPressId !== pressId) return
+    const press = this.#pressed
+    if (press?.id === pressId) {
+      // Window callbacks can end the press or start another one.
+      if (!take() || this.#pressed !== press) return
+      this.#awaitsPress = true
+      this.leave()
+      return
+    }
+    const contact = Array.from(this.#touches.values()).find((touch) => touch.pressId === pressId)
+    if (contact && take()) this.#contacts.loseContacts([contact])
+  }
+
   get #pressed(): PointerPress | null {
     const { press } = this.#surfaces.pointer
     return press?.input === this ? press : null
@@ -548,10 +573,17 @@ export class SurfaceInput {
     if (event.button !== BrowserButton.Unchanged) this.#button(event)
   }
 
+  #nextPressId({ isPrimary, button }: PointerEvent): number | undefined {
+    if (!isPrimary || button !== BrowserButton.Primary) return
+    return ++this.#surfaces.pointer.lastPressId
+  }
+
   readonly #pointerDown = (event: PointerEvent): void => {
+    const id = this.#nextPressId(event)
     if (!this.#track(event, false)) return
-    this.#beginPress(event)
-    this.#button(event, WlPointerButtonState.Pressed)
+    const { pointerId, buttons } = event
+    this.#beginPress({ id, pointerId, buttons })
+    this.#button(event, WlPointerButtonState.Pressed, id)
   }
 
   #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
@@ -583,7 +615,7 @@ export class SurfaceInput {
     this.#track(event, false)
   }
 
-  #button(event: PointerEvent, state?: number): void {
+  #button(event: PointerEvent, state?: number, pressId?: number): void {
     const mapped = PointerButtons[event.button]
     if (!mapped || !this.#focus) return
     state ??=
@@ -596,6 +628,7 @@ export class SurfaceInput {
       timeMs: Math.round(event.timeStamp),
       button: mapped.code,
       state,
+      pressId,
     })
   }
 
@@ -608,6 +641,7 @@ export class SurfaceInput {
   }
 
   readonly #touchDown = (event: PointerEvent): void => {
+    const pressId = this.#nextPressId(event)
     if (!this.#element.isConnected) return
     const existing = this.#touches.get(event.pointerId)
     if (existing) {
@@ -621,7 +655,7 @@ export class SurfaceInput {
     if (!hit) return
     const contact = this.#contacts.allocate(
       this,
-      event.pointerId,
+      { pointerId: event.pointerId, pressId },
       hit,
       this.#surfaces,
       this.#element.ownerDocument,
@@ -634,17 +668,18 @@ export class SurfaceInput {
       ...this.#target(hit),
       timeMs: Math.round(event.timeStamp),
       touchId: contact.touchId,
+      pressId,
       x: hit.x,
       y: hit.y,
     })
   }
 
-  #beginPress({ pointerId, buttons }: Pick<PointerEvent, 'pointerId' | 'buttons'>): void {
+  #beginPress({ id, pointerId, buttons }: Omit<PointerPress, 'input' | 'lifetime'>): void {
     const { pointer } = this.#surfaces
     if (pointer.press) pointer.press.input.#releasePointer()
     this.#awaitsPress = false
     const lifetime = new AbortController()
-    pointer.press = { input: this, pointerId, buttons, lifetime }
+    pointer.press = { id, input: this, pointerId, buttons, lifetime }
     const doc = this.#element.ownerDocument
     const options = { capture: true, signal: lifetime.signal }
     doc.addEventListener(PointerEventName.Over, this.#followPress, options)

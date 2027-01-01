@@ -130,7 +130,7 @@ export class RuntimeCompositorHost {
   /** Surface roots retired on their current document until adopted elsewhere or re-entered. */
   readonly #retiredHosts = new WeakMap<HTMLElement, Document>()
   readonly #docs: DocumentLifecycle
-  readonly #pointer: PointerSeat = { press: null }
+  readonly #pointer: PointerSeat = { press: null, lastPressId: 0 }
   readonly #contacts: TouchContactSeat
   readonly #overlayRoot: HTMLElement
   readonly #clipboardDocs: DocumentClipboard
@@ -892,10 +892,10 @@ export class RuntimeCompositorHost {
         this.#unmapToplevel(msg.connectionGen, msg.toplevelId)
         return
       case WorkerOutType.ToplevelMoveRequested:
-        this.#adopt(msg.connectionGen, msg.toplevelId, null)
+        this.#adopt(msg.connectionGen, msg.toplevelId, msg.pressId, null)
         return
       case WorkerOutType.ToplevelResizeRequested:
-        this.#adopt(msg.connectionGen, msg.toplevelId, msg.edges as ResizeEdgeValue)
+        this.#adopt(msg.connectionGen, msg.toplevelId, msg.pressId, msg.edges as ResizeEdgeValue)
         return
       case WorkerOutType.PopupRegistered: {
         const popup = this.#popups.register(msg.snapshot)
@@ -1186,10 +1186,16 @@ export class RuntimeCompositorHost {
     if (state !== WindowStateKey.Minimized) win.stateReply = true
   }
 
-  #adopt(connectionGen: number, toplevelId: number, edge: ResizeEdgeValue | null): void {
+  #adopt(
+    connectionGen: number,
+    toplevelId: number,
+    pressId: number,
+    edge: ResizeEdgeValue | null,
+  ): void {
     const win = this.#windows.get(toplevelKey(connectionGen, toplevelId))
-    if (this.#inputEnabled && !this.#pendingResumes && win?.mapped)
-      this.#wm.adopt(win.windowId, edge)
+    if (!this.#inputEnabled || this.#pendingResumes || !win?.mapped) return
+    const input = this.#inputs.get(win.surfaceHost)
+    input?.adopt(pressId, () => this.#wm.adopt(win.windowId, edge))
   }
 
   #createStationary(createStationary: CreateStationaryHost): Stationary {

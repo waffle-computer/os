@@ -388,13 +388,17 @@ export class PointerSensor implements EventListenerObject {
     if (edge !== null) {
       if (!this.#engine.canRunImmediately) return false
       const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
-      return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
+      return this.#beginResize(begin, [], tracked.pointerId, tracked.at, tracked.hit.element)
     }
     if (!this.#windows.draggable(windowId)) return false
     const { pointerId, press, touch, at, hit } = tracked
     const pending = this.#pend({ pointerId, hit, press, touch, start: DragStart.Distance })
     this.#checkDistance(pending, at)
-    return true
+    // The client gives up capture even before pickup. An already lifted mouse has the frame.
+    const gesture = this.#gestureOf(pointerId)
+    if (!gesture) return false
+    if (gesture === pending || touch) this.#capture(hit.element, pointerId)
+    return this.#gesture === gesture
   }
 
   /** The last pointer this document saw is pressed. */
@@ -578,7 +582,7 @@ export class PointerSensor implements EventListenerObject {
     commands: WmCommand[],
     pointerId: number,
     { x, y }: Point,
-    capture: CaptureTarget | null,
+    capture: CaptureTarget,
   ): boolean {
     const gesture: ResizeGesture = {
       phase: GesturePhase.Resize,
@@ -602,7 +606,7 @@ export class PointerSensor implements EventListenerObject {
         return
       }
       if (this.#gesture !== gesture) return this.#cancelResize(gesture)
-      if (capture) this.#capture(capture, pointerId)
+      this.#capture(capture, pointerId)
     })
     return this.#gesture === gesture
   }

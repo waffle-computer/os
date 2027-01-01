@@ -59,7 +59,8 @@ export interface InputFocusState {
   keyboardEnterSerial: number | null
   /** The touches that clients were told of and that have not ended. */
   readonly touchIds: Set<number>
-  validInputSerials: Set<number>
+  /** Only primary downs name a page press that a move or resize can take. */
+  readonly validInputSerials: Map<number, number | undefined>
 }
 
 export function createInputFocusState(): InputFocusState {
@@ -70,14 +71,14 @@ export function createInputFocusState(): InputFocusState {
     keyboardSurfaceId: null,
     keyboardEnterSerial: null,
     touchIds: new Set(),
-    validInputSerials: new Set(),
+    validInputSerials: new Map(),
   }
 }
 
-export function recordInputSerial(focus: InputFocusState, serial: number): void {
-  focus.validInputSerials.add(serial)
+export function recordInputSerial(focus: InputFocusState, serial: number, pressId?: number): void {
+  focus.validInputSerials.set(serial, pressId)
   if (focus.validInputSerials.size > 64) {
-    const oldest = focus.validInputSerials.values().next().value
+    const oldest = focus.validInputSerials.keys().next().value
     if (oldest !== undefined) focus.validInputSerials.delete(oldest)
   }
 }
