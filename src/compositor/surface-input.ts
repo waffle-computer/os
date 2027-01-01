@@ -145,7 +145,7 @@ interface PointerPress {
   buttons: number
 }
 
-/** A browser can send another `pointerdown` while an older button of the same pointer is held. */
+/** Browsers report another button as a `pointermove`. If one sends a `pointerdown`, the press stays. */
 function addsButton(press: PointerPress, { pointerId, button, buttons }: PointerEvent): boolean {
   const added = PointerButtons[button]?.mask ?? 0
   return press.pointerId === pointerId && (press.buttons & buttons & ~added) !== 0
