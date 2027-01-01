@@ -215,8 +215,8 @@ const Primary = {
 type PrimaryValue = (typeof Primary)[keyof typeof Primary]
 
 /**
- * While another button is down, a release is a pointermove in Chromium and Firefox and a pointerup
- * in WebKit. So the buttons decide first, and not the type of the event. A pointerup that leaves the
+ * While another button is down, a release is a pointermove. An earlier WebKit sent a pointerup, but
+ * 27.2 does not. So the buttons decide first, and not the type of the event. A pointerup that leaves the
  * primary one up is its release whatever `button` says: Firefox on a Mac calls it the right button
  * while Ctrl is down.
  */
@@ -228,8 +228,8 @@ function primaryIn(event: PointerEvent): PrimaryValue {
 }
 
 /**
- * Another button goes down while the primary one is. That is a pointermove, but in WebKit only until
- * the first time that another one comes up.
+ * Another button goes down while the primary one is. That is a pointermove. In an earlier WebKit it
+ * was a pointerdown once another button had come up, but not in 27.2.
  */
 function isSecondButton(event: PointerEvent): boolean {
   return event.button !== DomPointer.PrimaryButton && primaryIn(event) === Primary.Down
