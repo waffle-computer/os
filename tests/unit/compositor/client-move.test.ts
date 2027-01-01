@@ -228,15 +228,31 @@ describe('a window asks the WM to take its press', () => {
     expect(await clientGets(page(), () => point('pointerup', 2, pen))).toEqual(['release'])
   })
 
+  function report(type: string, button: number, buttons: number) {
+    const { left, top } = surface().getBoundingClientRect()
+    const at = { clientX: left + 2, clientY: top + 1 }
+    surface().dispatchEvent(new FakeEvent(type, { ...mouse, ...at, button, buttons }))
+  }
+
+  test('the left button asks for a move if it goes down again while the right one is', async () => {
+    await press()
+    const again = () => {
+      report('pointermove', 2, 3)
+      report('pointerup', 0, 2)
+      report('pointerdown', 0, 3)
+    }
+    await clientGets(page(), again)
+    expect(await ask(request(Move))).toContain('leave 10')
+    await move()
+    expect(desktop().isDragging).toBe(true)
+    await finish()
+    expect(desktop().isDragging).toBe(false)
+  })
+
   test('a button that outlives the move brings no input back', async () => {
     await press()
     await ask(request(Move))
     await move()
-    const report = (type: string, button: number, buttons: number) => {
-      const { left, top } = surface().getBoundingClientRect()
-      const at = { clientX: left + 2, clientY: top + 1 }
-      surface().dispatchEvent(new FakeEvent(type, { ...mouse, ...at, button, buttons }))
-    }
     const chord = () => {
       report('pointermove', 2, 3)
       report('pointermove', 0, 2)

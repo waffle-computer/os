@@ -138,11 +138,17 @@ export interface InputHit extends SurfaceHit, InputTarget {}
 
 interface PointerPress {
   /** Names a primary press to the worker. It stays the same when the press moves into a menu. */
-  readonly id: number | undefined
+  id: number | undefined
   readonly input: SurfaceInput
   readonly pointerId: number
   readonly lifetime: AbortController
   buttons: number
+}
+
+/** A browser can send another `pointerdown` while an older button of the same pointer is held. */
+function addsButton(press: PointerPress, { pointerId, button, buttons }: PointerEvent): boolean {
+  const added = PointerButtons[button]?.mask ?? 0
+  return press.pointerId === pointerId && (press.buttons & buttons & ~added) !== 0
 }
 
 export interface PointerSeat {
@@ -587,6 +593,13 @@ export class SurfaceInput {
 
   readonly #pointerDown = (event: PointerEvent): void => {
     const id = this.#nextPressId(event)
+    const press = this.#pressed
+    if (press && addsButton(press, event)) {
+      press.id = id ?? press.id
+      press.buttons = event.buttons
+      if (this.#track(event, true)) this.#button(event, WlPointerButtonState.Pressed, id)
+      return
+    }
     this.#endPress(event)
     if (!this.#track(event, false)) return
     const { pointerId, buttons } = event

@@ -9,10 +9,11 @@ import {
   ZwpPointerConstraintsV1Lifetime,
   ZwpPointerConstraintsV1Request,
 } from '../../../src/compositor'
+import { WorkerInType } from '../../../src/compositor/worker-protocol'
 import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { clientGets } from './input-events'
-import { installDrawnPage, layer } from './page-harness'
+import { installDrawnPage, layer, type Screen } from './page-harness'
 import { eventsOf } from './popup-client'
 import {
   ackConfigure,
@@ -27,9 +28,11 @@ import {
   getTouch,
   grabPopup,
   Id,
+  leave,
   makeSubsurface,
   openOther,
   openPopup,
+  setInputRegion,
   setup,
   SMALL,
   WIDE,
@@ -75,6 +78,18 @@ describe('a presentation leaves a running client', () => {
     const neighbor = canvas(Id.Other).parentElement!
     neighbor.getBoundingClientRect = () => ({ left: WIDE, top: 0, width: WIDE, height: WIDE })
     return other
+  }
+
+  async function showSubsurface(beside: Screen = {}) {
+    await page().send(
+      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+      draw(Id.Child, Id.SmallBuffer),
+      commit(Id.Parent),
+    )
+    await page().shows({
+      [Id.Parent]: [layer(Id.Parent, WIDE), layer(Id.Child, SMALL)],
+      ...beside,
+    })
   }
 
   async function expectNeighborEnter(other: number) {
@@ -211,6 +226,47 @@ describe('a presentation leaves a running client', () => {
       'press',
       'release',
     ])
+  })
+
+  test('another button of the mouse goes down in its own pointerdown', async () => {
+    const drag = () => {
+      pressBothAndReleaseRight('pointerup')
+      page().pointer('pointerdown', Id.Parent, WIDE + 2, 1, { button: 2, buttons: 3 })
+      page().pointer('pointerup', Id.Parent, WIDE + 2, 1, { button: 2, buttons: 1 })
+      page().pointer('pointerup', Id.Parent, WIDE + 2, 1)
+    }
+    const heard = await clientGets(page(), drag)
+    // The place outside the window shows that the drag goes on.
+    expect(heard.slice(5)).toEqual(['motion to 18,1', 'press', 'release', 'release', 'leave 10'])
+    expect(buttonChanges().slice(3)).toEqual([
+      [right, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Released],
+      [left, WlPointerButtonState.Released],
+    ])
+  })
+
+  test('a pen posts no release to the surface that left from under the mouse', async () => {
+    await showSubsurface()
+    expect(await clientGets(page(), press)).toEqual(['enter 11 at 1,1', 'press'])
+    await page().send(leave(Id.ChildSub))
+    await page().shows(parent)
+    const posted = () => {
+      penDown()
+      expect(page().host.posted.map(({ type }) => type)).toEqual([
+        WorkerInType.PointerLeave,
+        WorkerInType.PointerEnter,
+        WorkerInType.PointerButton,
+      ])
+    }
+    expect(await clientGets(page(), posted)).toEqual(['leave 11', 'enter 10 at 5,1', 'press'])
+  })
+
+  test('a pen over a hole in the window still ends the press of the mouse', async () => {
+    await page().send(setInputRegion(Id.Parent, [0, 0, 8, WIDE]), commit(Id.Parent))
+    const root = canvas(Id.Parent).parentElement!
+    await clientGets(page(), press)
+    expect(await clientGets(page(), () => penDown(12))).toEqual(['release', 'leave 10'])
+    expect(root.hasPointerCapture(held.pointerId)).toBe(false)
   })
 
   test('a pen that presses another client takes the pointer there', async () => {
@@ -501,15 +557,7 @@ describe('a presentation leaves a running client', () => {
     await gate.send(other, setup.concat(openOther, getTouch))
     await ackConfigure(gate, Id.OtherXdg, other)
     await gate.send(other, draw(Id.Other, Id.WideBuffer))
-    await page().send(
-      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
-      draw(Id.Child, Id.SmallBuffer),
-      commit(Id.Parent),
-    )
-    await page().shows({
-      [Id.Parent]: [layer(Id.Parent, WIDE), layer(Id.Child, SMALL)],
-      [Id.Other]: [layer(Id.Other, WIDE)],
-    })
+    await showSubsurface({ [Id.Other]: [layer(Id.Other, WIDE)] })
     const queue = () => {
       page().pointer('pointerdown', Id.Parent, 1, 1, first)
       page().pointer('pointerdown', Id.Parent, 9, 9, second)
