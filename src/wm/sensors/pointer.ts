@@ -406,7 +406,10 @@ export class PointerSensor implements EventListenerObject {
     return this.#tracked?.down ?? false
   }
 
-  /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
+  /**
+   * Remembers the primary pointer for `adopt()`. Other touches never replace it, and while it is
+   * down another device does only by pressing.
+   */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
     const before = this.#tracked
     if (!event.isPrimary) {
@@ -416,6 +419,7 @@ export class PointerSensor implements EventListenerObject {
     const { pointerId } = event
     const at = pointOf(event)
     const start = event.type === PointerDomEvent.PointerDown
+    if (!start && before?.down && before.pointerId !== pointerId) return
     if (!start && before?.pointerId === pointerId) {
       before.at = at
       before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx

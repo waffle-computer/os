@@ -259,6 +259,29 @@ describe('a window asks the WM to take its press', () => {
     expect(await finish()).toEqual([])
   })
 
+  const hovers = [
+    { held: 'finger', device: touch, hovering: 'mouse', other: mouse },
+    { held: 'mouse', device: mouse, hovering: 'pen', other: { pointerType: 'pen', pointerId: 7 } },
+  ]
+
+  test.each(hovers)('a $hovering that hovers leaves the $held its move', async (asked) => {
+    const { device, other } = asked
+    await press(device)
+    const message = request(Move, device)
+    const hover = () => {
+      const { left, top } = surface().getBoundingClientRect()
+      const at = { clientX: left + 3, clientY: top + 1, buttons: 0 }
+      surface().dispatchEvent(new FakeEvent('pointermove', { ...other, ...at }))
+    }
+    await clientGets(page(), hover)
+    expect(await ask(message)).toContain(device === mouse ? 'leave 10' : 'touches cancelled')
+    await clientGets(page(), hover)
+    await move(device)
+    expect(desktop().isDragging).toBe(true)
+    await finish(device)
+    expect(desktop().isDragging).toBe(false)
+  })
+
   test('a touch move leaves the mouse pressed on the same surface', async () => {
     await press()
     await press(touch)
