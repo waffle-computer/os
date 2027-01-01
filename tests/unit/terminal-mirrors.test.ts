@@ -179,6 +179,16 @@ async function oneExtra() {
   return { session, presence, view, a }
 }
 
+/** The same with its display open. `shown` is what that has got. */
+async function oneShown() {
+  const { session, a } = await oneExtra()
+  const shown: Uint8Array[] = []
+  const { io } = session.mirrors!.extras[0]!.open(geometry, (bytes) => {
+    shown.push(bytes)
+  })!
+  return { session, a, io, shown }
+}
+
 test('typing waits for the last frame of the first answer, and later output is not reset', async () => {
   const { session, a } = await oneExtra()
   const shown: Uint8Array[] = []
@@ -207,11 +217,7 @@ test('typing waits for the last frame of the first answer, and later output is n
 })
 
 test('a view that fell behind starts its display over and keeps accepting input', async () => {
-  const { session, a } = await oneExtra()
-  const shown: Uint8Array[] = []
-  const { io } = session.mirrors!.extras[0]!.open(geometry, (bytes) => {
-    shown.push(bytes)
-  })!
+  const { session, a, io, shown } = await oneShown()
   a.push(encode('before'))
   await io.ready
   a.cut()
@@ -225,11 +231,7 @@ test('a view that fell behind starts its display over and keeps accepting input'
 })
 
 test('an answer that ends without bytes still makes the copy ready', async () => {
-  const { session, a } = await oneExtra()
-  const shown: Uint8Array[] = []
-  const { io } = session.mirrors!.extras[0]!.open(geometry, (bytes) => {
-    shown.push(bytes)
-  })!
+  const { session, a, io, shown } = await oneShown()
   a.push(encode('prompt'), false)
   a.push(new Uint8Array())
   expect(await io.ready).toBe(ShellReadiness.Ready)
