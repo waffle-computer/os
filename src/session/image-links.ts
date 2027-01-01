@@ -37,7 +37,8 @@ function imageTree(path: string) {
  */
 function imageTrees(record: Manifest) {
   const trees = new Set<string>()
-  for (const { path } of record.files.concat(record.links)) {
+  const paths = record.files.map(({ path }) => path).concat(record.links.map(({ path }) => path))
+  for (const path of paths) {
     const tree = imageTree(path)
     if (tree) trees.add(tree)
   }

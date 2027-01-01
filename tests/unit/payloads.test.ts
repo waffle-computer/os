@@ -16,13 +16,11 @@ import { readPayloadArchive } from '../../src/session/archive.ts'
 import {
   CURRENT,
   imagePath,
-  Mode,
   PYTHON,
   PYTHON_STDLIB_KEY,
   ROOT_MOUNT,
   SKEL_MOUNT,
   type Image,
-  type Unit,
 } from '../../src/session/catalog.ts'
 import { decode, encode, rooted, stat } from '../../src/session/disk.ts'
 import { readManifest } from '../../src/session/inventory.ts'

@@ -98,9 +98,15 @@ function pagerImage(id: string, helpers: readonly (readonly [string, string])[])
 
 async function expectHelpers({ disk, session }: ReturnType<typeof fixture>) {
   const fs = await disk
-  for (const [name, path] of HELPERS) {
-    await session.installProgram(name)
-    expect(decode((await fs.readFile(path)).bytes)).toBe(name + '-binary-bytes')
+  for (const [name] of HELPERS) await session.installProgram(name)
+  // A program reaches its helper through the links, which the session's own handle refuses.
+  const shell = await fs.root('/')
+  try {
+    for (const [name, path] of HELPERS) {
+      expect(decode((await shell.readFile(path)).bytes)).toBe(name + '-binary-bytes')
+    }
+  } finally {
+    await shell.close()
   }
   await rooted(fs, async (root) => {
     for (const path of OPTIONAL_TREES) {
