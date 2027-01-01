@@ -189,10 +189,17 @@ interface TrackedPointer {
   readonly press: Point
   /** Only a press observed by this binding can activate its retained frame part. */
   hit: PartHit | null
+  /** Where it was pressed. An element in here can capture it. */
+  readonly path: readonly CaptureTarget[]
   at: Point
   down: boolean
   /** It has stayed where it was pressed, and no other finger came down. */
   still: boolean
+}
+
+/** The browser brings a captured pointer's release here, wherever it comes up. */
+function isCaptured({ path, pointerId }: TrackedPointer): boolean {
+  return path.some((target) => target.hasPointerCapture?.(pointerId))
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -321,7 +328,7 @@ export class PointerSensor implements EventListenerObject {
       case PointerDomEvent.Wheel:
         return this.#onWheel(event)
       case PointerDomEvent.VisibilityChange:
-        if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.cancel()
+        if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.#hide()
         return
       case PointerDomEvent.PointerLockChange:
         if (this.#locked) this.cancel()
@@ -336,6 +343,12 @@ export class PointerSensor implements EventListenerObject {
    */
   get #locked(): boolean {
     return Boolean(this.#doc.pointerLockElement)
+  }
+
+  /** Another tab can get the release, even of a captured pointer. */
+  #hide(): void {
+    if (this.#tracked) this.#tracked.down = false
+    this.cancel()
   }
 
   /** Cancels the current gesture; returns whether a window was held or resized. */
@@ -408,7 +421,7 @@ export class PointerSensor implements EventListenerObject {
 
   /**
    * Remembers the primary pointer for `adopt()`. Other touches never replace it, and while it is
-   * down another device does only by pressing.
+   * down and captured another device does only by pressing. Without capture its release can be lost.
    */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
     const before = this.#tracked
@@ -419,7 +432,8 @@ export class PointerSensor implements EventListenerObject {
     const { pointerId } = event
     const at = pointOf(event)
     const start = event.type === PointerDomEvent.PointerDown
-    if (!start && before?.down && before.pointerId !== pointerId) return
+    const other = before?.pointerId !== pointerId
+    if (!start && other && before?.down && isCaptured(before)) return
     if (!start && before?.pointerId === pointerId) {
       before.at = at
       before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx
@@ -434,6 +448,7 @@ export class PointerSensor implements EventListenerObject {
       down: start && down,
       still: start,
       hit: down ? (hit ?? null) : null,
+      path: start ? (event.composedPath() as CaptureTarget[]) : [],
     }
   }
 

@@ -275,20 +275,57 @@ describe('a window asks the WM to take its press', () => {
     expect(await finish()).toEqual([])
   })
 
+  const pen = { pointerType: 'pen', pointerId: 7 }
   const hovers = [
     { held: 'finger', device: touch, hovering: 'mouse', other: mouse },
-    { held: 'mouse', device: mouse, hovering: 'pen', other: { pointerType: 'pen', pointerId: 7 } },
+    { held: 'mouse', device: mouse, hovering: 'pen', other: pen },
   ]
+
+  function hoverWith(other: typeof pen) {
+    const { left, top } = surface().getBoundingClientRect()
+    const at = { clientX: left + 3, clientY: top + 1, buttons: 0 }
+    surface().dispatchEvent(new FakeEvent('pointermove', { ...other, ...at }))
+  }
+
+  const losses = [
+    {
+      loss: 'a mouse that lost its capture',
+      device: mouse,
+      other: pen,
+      lose: () => {
+        report('pointermove', 2, 3)
+        report('pointermove', 2, 1)
+        surface().releasePointerCapture(mouse.pointerId)
+      },
+    },
+    {
+      loss: 'a finger that was down when the tab was hidden',
+      device: touch,
+      other: mouse,
+      lose: () => {
+        const doc = surface().ownerDocument
+        doc.visibilityState = 'hidden'
+        doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+        doc.visibilityState = 'visible'
+      },
+    },
+  ]
+
+  test.each(losses)('$loss starts no late resize after a hover', async (asked) => {
+    const { device, other, lose } = asked
+    await press(device)
+    const late = request(Resize, device)
+    await clientGets(page(), lose)
+    await clientGets(page(), () => hoverWith(other))
+    expect(await ask(late)).toEqual([])
+    expect(engine().interacting).toBe(false)
+  })
 
   test.each(hovers)('a $hovering that hovers leaves the $held its move', async (asked) => {
     const { device, other } = asked
     await press(device)
     const message = request(Move, device)
-    const hover = () => {
-      const { left, top } = surface().getBoundingClientRect()
-      const at = { clientX: left + 3, clientY: top + 1, buttons: 0 }
-      surface().dispatchEvent(new FakeEvent('pointermove', { ...other, ...at }))
-    }
+    const hover = () => hoverWith(other)
     await clientGets(page(), hover)
     expect(await ask(message)).toContain(device === mouse ? 'leave 10' : 'touches cancelled')
     await clientGets(page(), hover)
