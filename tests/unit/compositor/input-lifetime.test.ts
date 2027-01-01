@@ -36,6 +36,8 @@ import {
 } from './worker-client'
 
 const held = { pointerId: 1, buttons: 1 }
+const left = 0x110
+const right = 0x111
 const pen = { pointerType: 'pen', pointerId: 2 }
 const first = { pointerType: 'touch', pointerId: 5 }
 const second = { ...first, pointerId: 6 }
@@ -150,6 +152,8 @@ describe('a presentation leaves a running client', () => {
     await expectNeighborEnter(other)
   })
 
+  const buttonChanges = () =>
+    eventsOf(page(), Id.Pointer, WlPointerEvent.Button).map((args) => args.slice(2))
   const penDown = (x = 5) => page().pointer('pointerdown', Id.Parent, x, 1, { ...pen, buttons: 1 })
   const penUp = () => page().pointer('pointerup', Id.Parent, 5, 1, pen)
   const takenOver = ['enter 10 at 1,1', 'press', 'release', 'motion to 5,1', 'press', 'release']
@@ -184,10 +188,7 @@ describe('a presentation leaves a running client', () => {
       penUp()
     }
     await clientGets(page(), chord)
-    const left = 0x110
-    const right = 0x111
-    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
-    expect(buttons.map((args) => args.slice(2))).toEqual([
+    expect(buttonChanges()).toEqual([
       [left, WlPointerButtonState.Pressed],
       [right, WlPointerButtonState.Pressed],
       [left, WlPointerButtonState.Released],
@@ -251,10 +252,7 @@ describe('a presentation leaves a running client', () => {
   }
 
   function expectRightClickDuringDrag() {
-    const left = 0x110
-    const right = 0x111
-    const buttons = eventsOf(page(), Id.Pointer, WlPointerEvent.Button)
-    expect(buttons.map((args) => args.slice(2))).toEqual([
+    expect(buttonChanges()).toEqual([
       [left, WlPointerButtonState.Pressed],
       [right, WlPointerButtonState.Pressed],
       [right, WlPointerButtonState.Released],
