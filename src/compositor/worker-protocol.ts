@@ -172,6 +172,7 @@ export type WorkerInMessage =
   | {
       readonly type: typeof WorkerInType.InputEnabled
       readonly enabled: boolean
+      readonly timeMs: number
     }
   | (GpuKey & { readonly type: typeof WorkerInType.GpuBound; readonly bindingId: number })
   | (GpuKey & { readonly type: typeof WorkerInType.GpuRevoked; readonly reason: number })

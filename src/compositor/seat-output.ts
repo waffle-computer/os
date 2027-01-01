@@ -54,6 +54,7 @@ export interface DataDeviceState {
 export interface InputFocusState {
   pointerSurfaceId: number | null
   pointerEnterSerial: number | null
+  readonly buttons: Set<number>
   keyboardSurfaceId: number | null
   keyboardEnterSerial: number | null
   /** The touches that clients were told of and that have not ended. */
@@ -68,6 +69,7 @@ export function createInputFocusState(): InputFocusState {
   return {
     pointerSurfaceId: null,
     pointerEnterSerial: null,
+    buttons: new Set(),
     keyboardSurfaceId: null,
     keyboardEnterSerial: null,
     touchIds: new Set(),

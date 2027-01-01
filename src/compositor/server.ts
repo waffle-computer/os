@@ -163,9 +163,9 @@ export class WaylandServer {
     return total
   }
 
-  endPointerInput(): void {
+  endPointerInput(timeMs: number): void {
     for (const conn of this.#connections.values()) {
-      if (!conn.dead) conn.endPointerInput()
+      if (!conn.dead) conn.endPointerInput(timeMs)
     }
   }
 

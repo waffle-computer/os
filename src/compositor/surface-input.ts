@@ -143,10 +143,6 @@ interface PointerPress {
   readonly pointerId: number
   readonly lifetime: AbortController
   buttons: number
-  /** The buttons that an app heard go down. The others changed outside the page. */
-  delivered: number
-  /** A move said that every button is up. Chromium can send one just before `pointerup`. */
-  ending: boolean
 }
 
 /** Browsers report another button as a `pointermove`. If one sends a `pointerdown`, the press stays. */
@@ -481,7 +477,7 @@ export class SurfaceInput {
   }
 
   get held(): boolean {
-    return this.#pressed?.ending === false || this.#touches.size > 0
+    return this.#pressed !== null || this.#touches.size > 0
   }
 
   retire(): void {
@@ -578,16 +574,14 @@ export class SurfaceInput {
 
   readonly #pointerMove = (event: PointerEvent): void => {
     const held = isHeld(event)
-    // A second move with every button up means that the page missed the release.
-    if (!held && (this.#pressed?.ending || !this.#focus)) this.leave()
-    if (this.#pressed) this.#pressed.ending = !held
-    this.#track(event, held || this.#pressed !== null, {
+    if (!held) this.#releasePointer()
+    this.#track(event, held, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
       dy: event.movementY,
     })
     // A move can change a button, but WebKit also names a button that stayed down.
-    if (!held || !this.#pressed || this.#pressed.buttons === event.buttons) return
+    if (!this.#pressed || this.#pressed.buttons === event.buttons) return
     this.#pressed.buttons = event.buttons
     if (event.button !== BrowserButton.Unchanged) this.#button(event)
   }
@@ -606,12 +600,26 @@ export class SurfaceInput {
       if (this.#track(event, true)) this.#button(event, WlPointerButtonState.Pressed, id)
       return
     }
-    // Wayland has one pointer for the mouse and the pen, and the old press has no release yet.
-    if (press) this.leave()
+    this.#endPress(event)
     if (!this.#track(event, false)) return
     const { pointerId, buttons } = event
-    this.#beginPress({ id, pointerId, buttons, delivered: 0 })
+    this.#beginPress({ id, pointerId, buttons })
     this.#button(event, WlPointerButtonState.Pressed, id)
+  }
+
+  /**
+   * Wayland has one pointer for the mouse and the pen, so its buttons come up where they were held
+   * before another device presses, or the same one after a release that never came.
+   */
+  #endPress({ timeStamp }: PointerEvent): void {
+    const press = this.#pressed
+    if (!press) return
+    const focus = this.#lostFocus ? null : this.#focus
+    for (const { code, mask } of Object.values(PointerButtons)) {
+      if (!focus || (press.buttons & mask) === 0) continue
+      this.#postButton(focus, { timeStamp, code, state: WlPointerButtonState.Released })
+    }
+    this.#releasePointer()
   }
 
   #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
@@ -639,8 +647,6 @@ export class SurfaceInput {
       this.#pressed.buttons = event.buttons
       return
     }
-    // Another button came up outside the page.
-    if (this.#pressed.delivered !== 0) this.leave()
     this.#releasePointer()
     this.#track(event, false)
   }
@@ -652,23 +658,12 @@ export class SurfaceInput {
       (event.buttons & mapped.mask) !== 0
         ? WlPointerButtonState.Pressed
         : WlPointerButtonState.Released
-    if (!this.#deliver(mapped.mask, state)) return
     this.#postButton(this.#focus, {
       timeStamp: event.timeStamp,
       code: mapped.code,
       state,
       pressId,
     })
-  }
-
-  /** Returns whether the change is news to the app, which may have missed one outside the page. */
-  #deliver(mask: number, state: number): boolean {
-    const press = this.#pressed
-    if (!press) return false
-    const wasDown = (press.delivered & mask) !== 0
-    if (state === WlPointerButtonState.Pressed) press.delivered |= mask
-    else press.delivered &= ~mask
-    return wasDown !== (state === WlPointerButtonState.Pressed)
   }
 
   #postButton(focus: InputHit, { timeStamp, code, state, pressId }: ButtonChange): void {
@@ -724,13 +719,12 @@ export class SurfaceInput {
     })
   }
 
-  #beginPress(press: Omit<PointerPress, 'input' | 'lifetime' | 'ending'>): void {
-    const { id, pointerId, buttons, delivered } = press
+  #beginPress({ id, pointerId, buttons }: Omit<PointerPress, 'input' | 'lifetime'>): void {
     const { pointer } = this.#surfaces
     if (pointer.press) pointer.press.input.#releasePointer()
     this.#awaitsPress = false
     const lifetime = new AbortController()
-    pointer.press = { id, input: this, pointerId, buttons, delivered, ending: false, lifetime }
+    pointer.press = { id, input: this, pointerId, buttons, lifetime }
     const doc = this.#element.ownerDocument
     const options = { capture: true, signal: lifetime.signal }
     doc.addEventListener(PointerEventName.Over, this.#followPress, options)

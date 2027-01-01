@@ -459,7 +459,6 @@ describe('input of a window with subsurfaces', () => {
           act()
         })
         expect(heard).toEqual(['motion to 2,3', event])
-        await clientGets(page(), () => page().pointer('pointerup', Id.Parent, 7, 6))
         expect(await clientGets(page(), act)).toEqual([event])
       })
     }
