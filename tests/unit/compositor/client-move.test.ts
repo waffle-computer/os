@@ -275,13 +275,7 @@ describe('a window asks the WM to take its press', () => {
     expect(await finish()).toEqual([])
   })
 
-  const pen = { pointerType: 'pen', pointerId: 7 }
-  const hovers = [
-    { held: 'finger', device: touch, hovering: 'mouse', other: mouse },
-    { held: 'mouse', device: mouse, hovering: 'pen', other: pen },
-  ]
-
-  function hoverWith(other: typeof pen) {
+  function hoverWith(other: typeof mouse) {
     const { left, top } = surface().getBoundingClientRect()
     const at = { clientX: left + 3, clientY: top + 1, buttons: 0 }
     surface().dispatchEvent(new FakeEvent('pointermove', { ...other, ...at }))
@@ -289,14 +283,16 @@ describe('a window asks the WM to take its press', () => {
 
   const losses = [
     {
-      loss: 'a mouse that lost its capture',
+      loss: 'a mouse that is held',
       device: mouse,
-      other: pen,
-      lose: () => {
-        report('pointermove', 2, 3)
-        report('pointermove', 2, 1)
-        surface().releasePointerCapture(mouse.pointerId)
-      },
+      other: { pointerType: 'pen', pointerId: 7 },
+      lose: () => {},
+    },
+    {
+      loss: 'a finger that lost its capture',
+      device: touch,
+      other: mouse,
+      lose: () => surface().releasePointerCapture(touch.pointerId),
     },
     {
       loss: 'a finger that was down when the tab was hidden',
@@ -321,17 +317,16 @@ describe('a window asks the WM to take its press', () => {
     expect(engine().interacting).toBe(false)
   })
 
-  test.each(hovers)('a $hovering that hovers leaves the $held its move', async (asked) => {
-    const { device, other } = asked
-    await press(device)
-    const message = request(Move, device)
-    const hover = () => hoverWith(other)
+  test('a mouse that hovers leaves the finger its move', async () => {
+    await press(touch)
+    const message = request(Move, touch)
+    const hover = () => hoverWith(mouse)
     await clientGets(page(), hover)
-    expect(await ask(message)).toContain(device === mouse ? 'leave 10' : 'touches cancelled')
+    expect(await ask(message)).toContain('touches cancelled')
     await clientGets(page(), hover)
-    await move(device)
+    await move(touch)
     expect(desktop().isDragging).toBe(true)
-    await finish(device)
+    await finish(touch)
     expect(desktop().isDragging).toBe(false)
   })
 

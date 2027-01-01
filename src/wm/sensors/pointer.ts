@@ -197,9 +197,9 @@ interface TrackedPointer {
   still: boolean
 }
 
-/** The browser brings a captured pointer's release here, wherever it comes up. */
-function isCaptured({ path, pointerId }: TrackedPointer): boolean {
-  return path.some((target) => target.hasPointerCapture?.(pointerId))
+/** A captured finger ends here, wherever it comes up. Another page can get that of a mouse or pen. */
+function isHeldFinger({ down, touch, path, pointerId }: TrackedPointer): boolean {
+  return down && touch && path.some((target) => target.hasPointerCapture?.(pointerId))
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -345,7 +345,7 @@ export class PointerSensor implements EventListenerObject {
     return Boolean(this.#doc.pointerLockElement)
   }
 
-  /** Another tab can get the release, even of a captured pointer. */
+  /** Another tab can get the release, even of a finger. */
   #hide(): void {
     if (this.#tracked) this.#tracked.down = false
     this.cancel()
@@ -420,8 +420,8 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /**
-   * Remembers the primary pointer for `adopt()`. Other touches never replace it, and while it is
-   * down and captured another device does only by pressing. Without capture its release can be lost.
+   * Remembers the primary pointer for `adopt()`. Other touches never replace it, and a mouse or pen
+   * replaces a held finger only by pressing.
    */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
     const before = this.#tracked
@@ -433,7 +433,7 @@ export class PointerSensor implements EventListenerObject {
     const at = pointOf(event)
     const start = event.type === PointerDomEvent.PointerDown
     const other = before?.pointerId !== pointerId
-    if (!start && other && before?.down && isCaptured(before)) return
+    if (!start && other && before && isHeldFinger(before)) return
     if (!start && before?.pointerId === pointerId) {
       before.at = at
       before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx
