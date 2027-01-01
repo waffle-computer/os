@@ -228,6 +228,38 @@ describe('a presentation leaves a running client', () => {
     ])
   })
 
+  const pressEnds = [
+    { end: 'cancellation', act: () => page().pointer('pointercancel', Id.Parent, 1, 1) },
+    {
+      end: 'blur',
+      act: () => canvas(Id.Parent).ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur')),
+    },
+    {
+      end: 'a move with no button down',
+      act: () => page().pointer('pointermove', Id.Parent, 1, 1),
+    },
+  ]
+
+  test.each(pressEnds)('$end releases every held button before the next press', async ({ act }) => {
+    const drag = () => {
+      press()
+      page().pointer('pointermove', Id.Parent, 1, 1, { button: 2, buttons: 3 })
+      act()
+      release()
+      press()
+      release()
+    }
+    await clientGets(page(), drag)
+    expect(buttonChanges()).toEqual([
+      [left, WlPointerButtonState.Pressed],
+      [right, WlPointerButtonState.Pressed],
+      [left, WlPointerButtonState.Released],
+      [right, WlPointerButtonState.Released],
+      [left, WlPointerButtonState.Pressed],
+      [left, WlPointerButtonState.Released],
+    ])
+  })
+
   test('another button of the mouse goes down in its own pointerdown', async () => {
     const drag = () => {
       pressBothAndReleaseRight('pointerup')

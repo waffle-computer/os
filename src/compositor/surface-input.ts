@@ -397,7 +397,7 @@ export class SurfaceInput {
     this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
     this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
     this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
-    this.#on(PointerEventName.Cancel, this.#releasePointer, this.#touchCancel)
+    this.#on(PointerEventName.Cancel, this.#endPress, this.#touchCancel)
     this.#on(
       PointerEventName.Leave,
       (event) => {
@@ -574,7 +574,7 @@ export class SurfaceInput {
 
   readonly #pointerMove = (event: PointerEvent): void => {
     const held = isHeld(event)
-    if (!held) this.#releasePointer()
+    if (!held) this.#endPress(event)
     this.#track(event, held, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
@@ -609,9 +609,9 @@ export class SurfaceInput {
 
   /**
    * Wayland has one pointer for the mouse and the pen, so its buttons come up where they were held
-   * before another device presses, or the same one after a release that never came.
+   * before another device presses, or when the page can miss the release.
    */
-  #endPress({ timeStamp }: PointerEvent): void {
+  readonly #endPress = ({ timeStamp }: Event): void => {
     const press = this.#pressed
     if (!press) return
     const focus = this.#lostFocus ? null : this.#focus
@@ -731,7 +731,7 @@ export class SurfaceInput {
     doc.addEventListener(PointerEventName.Move, this.#followPress, options)
     doc.addEventListener(PointerEventName.Up, this.#followPress, options)
     doc.addEventListener(PointerEventName.Cancel, this.#followPress, options)
-    doc.defaultView?.addEventListener(PointerEventName.Blur, this.#releasePointer, {
+    doc.defaultView?.addEventListener(PointerEventName.Blur, this.#endPress, {
       signal: lifetime.signal,
     })
     if (!this.#surfaces.popupPeer()) this.#capture(pointerId)
@@ -740,7 +740,7 @@ export class SurfaceInput {
   /** Capture can end before the last button comes up. Only a related popup can take over. */
   readonly #followPress = (event: PointerEvent): void => {
     if (event.pointerType === TOUCH_POINTER || event.pointerId !== this.#pressed?.pointerId) return
-    if (event.type === PointerEventName.Cancel) return this.#releasePointer()
+    if (event.type === PointerEventName.Cancel) return this.#endPress(event)
     if (event.target === this.#element) return
     const path = event.composedPath()
     if (path.includes(this.#element)) return
