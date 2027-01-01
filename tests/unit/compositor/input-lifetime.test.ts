@@ -217,21 +217,6 @@ describe('a presentation leaves a running client', () => {
     expectBothReleasedBeforeNextPress()
   })
 
-  test('a press after a missed release ends the old one first', async () => {
-    const again = () => {
-      press()
-      press()
-      release()
-    }
-    expect(await clientGets(page(), again)).toEqual([
-      'enter 10 at 1,1',
-      'press',
-      'release',
-      'press',
-      'release',
-    ])
-  })
-
   const pressEnds = [
     { end: 'cancellation', act: () => page().pointer('pointercancel', Id.Parent, 1, 1) },
     {
@@ -255,6 +240,21 @@ describe('a presentation leaves a running client', () => {
     }
     await clientGets(page(), drag)
     expectBothReleasedBeforeNextPress()
+  })
+
+  test('a press after a missed release ends the old one first', async () => {
+    const again = () => {
+      press()
+      press()
+      release()
+    }
+    expect(await clientGets(page(), again)).toEqual([
+      'enter 10 at 1,1',
+      'press',
+      'release',
+      'press',
+      'release',
+    ])
   })
 
   test('another button of the mouse goes down in its own pointerdown', async () => {
