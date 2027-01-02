@@ -46,7 +46,7 @@ const WINDOW =
 
 export const list: Grammar<Arguments<ListInput>> = {
   usage: '',
-  details: 'Run waffle list --json for IDs, focus, desktops, outputs and rectangles.',
+  details: 'Run waffle list --json for IDs, focus, desktops, output layouts and rectangles.',
   parse(words) {
     if (words.length) return invalidArguments('This command takes no arguments.')
     return { ok: true, input: {} }

@@ -1,8 +1,9 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import type { Listing, Result } from '../../src/commands/contract'
+import { LayoutMode } from '../../src/wm'
 import { runShellCapture, screen, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, rectOf, windowFrame } from './desktop'
-import { closeButton, openSystemMenu, systemItem, task } from './desktop-controls'
+import { chooseLayout, closeButton, openSystemMenu, systemItem, task } from './desktop-controls'
 import { holdAsset, waitForAsset } from './held-asset'
 import { current, test } from './workspace'
 
@@ -63,7 +64,7 @@ test('Bash reports the rectangles on screen and cannot focus a replacement by a 
   expect(file.id).toMatch(/^w\d+$/)
   expect(opened).toMatchObject({ target: file.id })
   expect(terminal.title).toBe('Terminal 1')
-  expect(outputs).toContain(terminal.output)
+  expect(outputs).toContainEqual({ id: terminal.output, layout: LayoutMode.Floating })
   expect(desktops).toContainEqual({ id: terminal.desktop, output: terminal.output, active: true })
   const placed = await json(page, 'waffle window place Files left-half --json')
   const moved = await json(page, 'waffle window place right-half --json')
@@ -104,6 +105,17 @@ test('Bash reports the rectangles on screen and cannot focus a replacement by a 
   await json(page, focus + ' --json', 1)
   await expect(shell).toHaveClass(/is-focused/)
   expect((await list(page)).windows.map((win) => win.id)).not.toContain(file.id)
+})
+
+test('plain and JSON listings follow a layout chosen in the command bar', async ({ page }) => {
+  const initial = await list(page)
+  const id = initial.windows.find((win) => win.focused)!.output
+  expect(initial.outputs).toEqual([{ id, layout: LayoutMode.Floating }])
+  await chooseLayout(page, LayoutMode.Tiling)
+  expect((await list(page)).outputs).toEqual([{ id, layout: LayoutMode.Tiling }])
+  const plain = await runShellCapture(page, 'waffle list')
+  expect(plain).toMatchObject({ code: 0, stderr: '' })
+  expect(plain.stdout).toContain(`Outputs: ${id} (tiling)`)
 })
 
 test('a detached shell places its own terminal while another terminal has focus', async ({

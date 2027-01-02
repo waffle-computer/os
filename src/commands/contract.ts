@@ -1,4 +1,4 @@
-import type { Destination, WindowRect, WmCommand } from '../wm'
+import type { Destination, LayoutModeValue, WindowRect, WmCommand } from '../wm'
 import type { Command } from './declaration'
 
 export const Kind = { Look: 'look', Change: 'change', Effect: 'effect' } as const
@@ -58,10 +58,15 @@ export interface WindowInfo {
   readonly rect: WindowRect
 }
 
+export interface OutputInfo {
+  readonly id: string
+  readonly layout: LayoutModeValue
+}
+
 export interface Listing {
   readonly windows: readonly WindowInfo[]
   readonly desktops: readonly { id: string; output: string; active: boolean }[]
-  readonly outputs: readonly string[]
+  readonly outputs: readonly OutputInfo[]
   readonly apps: readonly string[]
 }
 

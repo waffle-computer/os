@@ -86,7 +86,7 @@ test('list and ambiguous names include inactive desktops and the IDs needed to f
   expect(await guest(List, {})).toMatchObject({
     ok: true,
     apps,
-    outputs: ['o1'],
+    outputs: [{ id: 'o1', layout: LayoutMode.Floating }],
     desktops: [
       { id: 'd1', output: 'o1', active: false },
       { id: 'd2', output: 'o1', active: true },
@@ -187,6 +187,31 @@ test('direct UI focus closes the phone overview and selects the window on its ow
   h.abort.abort()
 })
 
+test('list reads the latest layout of each output independently of its desktop IDs', async () => {
+  const { h, guest } = desktop()
+  const output = 'second'
+  h.engine.run([{ kind: Op.AttachOutput, id: output, viewport: DEFAULT_VIEWPORT }])
+  const first = await guest(List, {})
+  if (!first.ok) throw new Error(first.error)
+  h.engine.run([{ kind: Op.SetLayout, output, layout: LayoutMode.Tiling }])
+  expect(await guest(List, {})).toMatchObject({
+    outputs: [
+      { id: 'o1', layout: LayoutMode.Floating },
+      { id: 'o2', layout: LayoutMode.Tiling },
+    ],
+    desktops: first.desktops,
+  })
+  h.engine.run([{ kind: Op.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Scrolling }])
+  expect(await guest(List, {})).toMatchObject({
+    outputs: [
+      { id: 'o1', layout: LayoutMode.Scrolling },
+      { id: 'o2', layout: LayoutMode.Tiling },
+    ],
+    desktops: first.desktops,
+  })
+  h.abort.abort()
+})
+
 test('a transferred window keeps its ID and the two default workspaces have distinct IDs', async () => {
   const { h, guest, windowId, bind } = desktop()
   const { engine, views, abort } = h
@@ -206,7 +231,10 @@ test('a transferred window keeps its ID and the two default workspaces have dist
   expect(views.refreshMount('shell', next)).toBe(true)
   expect(windowId('shell')).toBe('w1')
   expect(await guest(List, {})).toMatchObject({
-    outputs: ['o1', 'o2'],
+    outputs: [
+      { id: 'o1', layout: LayoutMode.Floating },
+      { id: 'o2', layout: LayoutMode.Floating },
+    ],
     desktops: [
       { id: 'd1', output: 'o1' },
       { id: 'd2', output: 'o2' },

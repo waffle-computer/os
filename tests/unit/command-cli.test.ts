@@ -8,7 +8,7 @@ import { Focus, List, Place } from '../../src/commands/window-actions'
 import { SetTheme } from '../../src/desktop/theme-command'
 import { DesktopProgram as Program } from '../../src/session/desktop-command'
 import { ExitCode, type HostCommandWriter } from '../../src/session/host-commands'
-import { DestinationKind, Direction, Region } from '../../src/wm/core'
+import { DestinationKind, Direction, LayoutMode, Region } from '../../src/wm/core'
 
 function fixture(response: Result = { ok: true }) {
   const calls: unknown[] = []
@@ -258,11 +258,15 @@ test('plain listings identify active desktops, focus, hidden windows and apps wi
     ok: true,
     apps: ['Files', 'Terminal'],
     desktops: [{ id: 'd1', output: 'o1', active: true }],
-    outputs: ['o1'],
+    outputs: [
+      { id: 'o1', layout: LayoutMode.Floating },
+      { id: 'o2', layout: LayoutMode.Tiling },
+    ],
     windows: [win, { ...win, id: 'w2', focused: false, hidden: true, title: 'hidden\x1b[2J' }],
   })
   const result = await invoke(declarations, ['list'])
   expect(result.stderr).toBeEmpty()
+  expect(result.stdout[0]).toContain('Outputs: o1 (floating), o2 (tiling)')
   expect(result.stdout[0]).toContain('d1  o1  active')
   expect(result.stdout[0]).toContain('w1  Terminal  Terminal 1  d1  o1  focused')
   expect(result.stdout[0]).toContain('w2  Terminal  hidden\\u001b[2J  d1  o1  hidden')

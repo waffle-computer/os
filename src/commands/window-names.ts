@@ -1,6 +1,13 @@
 import type { ShellWm } from '../ui/shell/wm'
 import { WindowKind, type OutputView, type WindowView, type WmFrame } from '../wm'
-import { Application, Source, type Caller, type Listing, type WindowInfo } from './contract'
+import {
+  Application,
+  Source,
+  type Caller,
+  type Listing,
+  type OutputInfo,
+  type WindowInfo,
+} from './contract'
 
 type Windows = Pick<ShellWm, 'engine' | 'views'>
 interface OutputNames {
@@ -84,12 +91,12 @@ export class WindowNames {
   list(apps: readonly string[]): Listing {
     const frame = this.wm.engine.frame.get()
     this.#sync(frame)
-    const outputs: string[] = []
+    const outputs: OutputInfo[] = []
     const desktops: Listing['desktops'][number][] = []
     const windows: WindowInfo[] = []
     for (const [key, output] of frame.outputs) {
       const names = this.#outputs.get(key)!
-      outputs.push(names.id)
+      outputs.push({ id: names.id, layout: output.layout })
       for (const [workspace, id] of names.desktops)
         desktops.push({ id, output: names.id, active: workspace === output.activeWorkspaceId })
     }

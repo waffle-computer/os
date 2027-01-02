@@ -12,7 +12,8 @@ function safe(text: string): string {
 }
 
 function listing(result: Success) {
-  const lines = ['Outputs: ' + (result.outputs ?? []).join(', ')]
+  const outputs = (result.outputs ?? []).map(({ id, layout }) => `${id} (${layout})`)
+  const lines = ['Outputs: ' + outputs.join(', ')]
   for (const desk of result.desktops ?? []) {
     lines.push(`${desk.id}  ${desk.output}` + (desk.active ? '  active' : ''))
   }

@@ -7,7 +7,7 @@ open -a Files && waffle window focus && waffle window place Files left-half && w
 waffle theme nord
 ```
 
-Use `waffle list` for window IDs, focus, desktops, outputs, and available apps. A unique app name works in place of an ID. Use `waffle help` to see the registered commands, their arguments, and examples.
+Use `waffle list` for window IDs, focus, desktops, the layout of each output, and available apps. A unique app name works in place of an ID. Use `waffle help` to see the registered commands, their arguments, and examples.
 
 ## Prior art
 
