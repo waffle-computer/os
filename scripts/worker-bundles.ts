@@ -3,6 +3,7 @@ import type { Plugin, Rolldown } from 'vite'
 
 const PROGRAM = '/@waffle-os/runtime/kernel/worker/worker.ts'
 const ADMIT = '/@waffle-os/runtime/kernel/worker/admission/admit.ts'
+const EXCHANGE = '/@waffle-os/runtime/kernel/shared-memory/exchange/exchange.ts'
 const CALLS = '/@waffle-os/runtime/kernel/graphics/calls.ts'
 const GRAPHICS = /\/@waffle-os\/runtime\/(?:kernel\/graphics|browser\/(?:display|gpu))\//
 const UTILITIES =
@@ -34,8 +35,8 @@ export function workerBundles(onBundle: (bundle: Rolldown.OutputBundle) => void)
     },
     outputOptions(options) {
       if (!program) return
-      // An unchecked program needs the admitter, which must not import back from the Worker.
-      const test = (id: string) => id.endsWith(PROGRAM) || id.endsWith(ADMIT)
+      // Admission and shared mappings both call back into the Worker. Keep their bindings here.
+      const test = (id: string) => id.endsWith(PROGRAM) || id.endsWith(ADMIT) || id.endsWith(EXCHANGE)
       return { ...options, codeSplitting: { groups: [{ name: 'worker', test }] } }
     },
     // Give the lazy client its own copies of the utility imports it shares with the Worker.
