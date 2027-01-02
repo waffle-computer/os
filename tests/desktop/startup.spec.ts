@@ -110,7 +110,7 @@ test('the menu, command bar and lock follow the desktop color scheme', async ({ 
 
 async function markInk(mark: Locator) {
   await using shot = await screenshotCanvas(mark)
-  return shot.evaluate((ctx) => {
+  return await shot.evaluate((ctx) => {
     const { width, height } = ctx.canvas
     return Array.from(ctx.getImageData(width / 2, height / 2, 1, 1).data.slice(0, 3))
   })
