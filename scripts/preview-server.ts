@@ -303,7 +303,8 @@ async function serveFile(site: Site, request: Request): Promise<Response> {
   return new Response(Bun.file(rep.path), { status: Status.Ok, headers })
 }
 
-export function preview(
+/** Let a staged server add its own routes while keeping the preview's file and error handling. */
+export function previewOptions(
   directory: string,
   port = Number(process.env.PORT ?? DEFAULT_PORT),
   onRequest?: (request: Request, response: Promise<Response>) => void,
@@ -312,17 +313,21 @@ export function preview(
   const index = join(root, INDEX)
   const id = lstatSync(index, { throwIfNoEntry: false }) && buildId(readMetadata(index))
   const site = { root, id }
-  return Bun.serve({
+  return {
     hostname: process.env.HOST ?? '127.0.0.1',
     port,
     idleTimeout: PREVIEW_IDLE_TIMEOUT_SECONDS,
-    fetch(request) {
+    fetch(request: Request) {
       const response = serveFile(site, request)
       onRequest?.(request, response)
       return response
     },
     error: () => new Response(null, { status: Status.Error, headers: isolation }),
-  })
+  }
+}
+
+export function preview(...args: Parameters<typeof previewOptions>) {
+  return Bun.serve(previewOptions(...args))
 }
 
 if (import.meta.main) preview(join(import.meta.dir, 'dist'))
