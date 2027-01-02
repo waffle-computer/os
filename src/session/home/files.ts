@@ -130,7 +130,7 @@ export async function desktopFiles(fs: HomeFilesystem, home: string) {
     const path = relative(entry.path)
     const active = AbortSignal.any([signal, cancel])
     active.throwIfAborted()
-    const { exportEntry } = await import('./export')
+    const { exportEntry } = await untilAbort(active, () => import('./export'))
     // A session close must join the reader even if the host is still saving.
     const send: WriteChunk = (chunk) => untilAbort(active, () => write(chunk))
     await exportEntry(root, path, entry, send, active)

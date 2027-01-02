@@ -2,7 +2,7 @@ import type { DirectoryEntry, RootedFilesystem, VfsPathStat } from '@waffle-os/r
 import { createTarPacker, type TarPackController } from 'modern-tar'
 import { Mode } from '../catalog'
 import { Kind } from '../disk'
-import { filename, validName } from './files'
+import { filename, validName } from './paths'
 import { checkCurrent, checkedStat, streamFile } from './stream'
 import type { WriteChunk } from './transfer'
 
