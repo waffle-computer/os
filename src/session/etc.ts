@@ -1,7 +1,14 @@
 import type { EntryCondition, RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
 import { conflict, encode, Kind, owned, rooted, stat, sync } from './disk'
-import { INPUT_MARK, PROMPT_MARK } from './terminals/prompt'
+import {
+  BOLD_INDEX,
+  DIRECTORY_STYLE,
+  ERROR_MARK,
+  INPUT_MARK,
+  PROMPT_MARK,
+  PromptColor,
+} from './terminals/prompt'
 import { HOME } from './storage'
 
 const VISIBLE = 'visible'
@@ -83,15 +90,28 @@ const DEFAULT_BASHRC = [
   'case "$-" in',
   '  *i*)',
   '    # OSC 133 marks where a prompt, its command and the output start, for jumping between prompts.',
-  '    # redraw=0: bash redraws only the last line after a resize, so the terminal must clear nothing.',
-  '    # Only the last line belongs to Readline. Send the quoted logical path separately.',
-  String.raw`    [[ ${'${PS1@a}'} == *x* ]] || PS1='\[\e]133;P;k=i\a\e[1;36m\]\w\[\e[0m\e]${PROMPT_MARK}${'${PWD@Q}'}\a\]\n\[\e[1;32m\]${INPUT_MARK}\[\e[0m\e]133;B\a\] '`,
+  '    # Keep the editable line in Readline. Only the default prompt asks for Git details.',
+  '    if [[ ${PS1@a} != *x* ]]; then',
+  `      __waffle_marks=('${INPUT_MARK}' '${ERROR_MARK}')`,
+  String.raw`      __waffle_full='\w'`,
+  `      __waffle_colors=(${PromptColor.Success} ${PromptColor.Failure})`,
+  String.raw`      PS1='\[\e]133;P;k=i\a\e[${DIRECTORY_STYLE}\]${'${__waffle_dir-${__waffle_full@P}}'} \[\e[${BOLD_INDEX}${'${__waffle_colors[!!$?]}'}m\]${'${__waffle_marks[!!$?]}'}\[\e[0m\e]133;B\a\] '`,
+  '    fi',
   String.raw`    PS0='\e]133;C\a'`,
   '    shopt -s histappend',
-  '    # It is sent now for startup files that replace PROMPT_COMMAND, and at every prompt for programs',
-  '    # that reset the terminal. `bash -lic COMMAND 2>FILE` must not put it in the file.',
+  '    # Mark startup even if the user replaces PROMPT_COMMAND. Keep redirected stderr clean.',
   String.raw`    [ ! -t 2 ] || printf '\e]133;A;redraw=0\a\e]133;C\a' >&2`,
-  String.raw`    [[ -v PROMPT_COMMAND ]] || PROMPT_COMMAND='history -a; printf "\e]133;A;redraw=0\a" >&2'`,
+  '    __waffle_prompt() {',
+  '      [[ $PS1 == *"__waffle_marks["* ]] || return 0',
+  '      local dir=${__waffle_full@P} parent',
+  '      if [[ $dir == ?*/*/* ]]; then',
+  '        parent=${dir%/*}',
+  '        dir="…/${parent##*/}/${dir##*/}"',
+  '      fi',
+  '      __waffle_dir=$dir',
+  String.raw`      printf '\e]${PROMPT_MARK}%s\a\n' "${'${PWD@Q}'}" >&2`,
+  '    }',
+  String.raw`    [[ -v PROMPT_COMMAND ]] || PROMPT_COMMAND='history -a; __waffle_prompt; printf "\e]133;A;redraw=0\a" >&2'`,
   '    ;;',
   'esac',
   '',
@@ -131,11 +151,19 @@ const DEFAULT_INPUTRC = [
   )
   .join('\n')
 
-const DEFAULT_MOTD = [
-  'Waffle OS (wasm32-wasi)',
-  'Commands: pkg list, pkg install NAME, pkg clean, status, save, sync, reboot, poweroff, reset',
-  '',
-].join('\n')
+function welcome(desktop: boolean) {
+  const highlight = (text: string) => `\x1b[${DIRECTORY_STYLE}${text}\x1b[0m`
+  return [
+    highlight('Welcome to Waffle OS'),
+    desktop
+      ? 'Open apps from the command bar.\nBrowse your home in Files.'
+      : '~ is your home in this browser.',
+    'Write and run Bash or Python.',
+    `Run ${highlight('pkg list')} to see programs.`,
+    `Type ${highlight('status')} for system commands.`,
+    '',
+  ].join('\n')
+}
 
 const DEFAULT_PASSWD = [
   'root:x:0:0:root:/root:/bin/sh',
@@ -164,7 +192,7 @@ function buildEtcFiles(release: string, desktop: boolean): readonly (readonly [s
     [`${ETC_DIR}/profile`, DEFAULT_PROFILE],
     [`${ETC_DIR}/bashrc`, DEFAULT_BASHRC],
     [`${ETC_DIR}/inputrc`, DEFAULT_INPUTRC],
-    [`${ETC_DIR}/motd`, DEFAULT_MOTD],
+    [`${ETC_DIR}/motd`, welcome(desktop)],
     [`${ETC_DIR}/passwd`, DEFAULT_PASSWD],
     [`${ETC_DIR}/group`, DEFAULT_GROUP],
     [`${ETC_DIR}/hostname`, DEFAULT_HOSTNAME],

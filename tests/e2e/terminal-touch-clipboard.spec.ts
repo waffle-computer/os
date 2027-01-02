@@ -47,7 +47,7 @@ test('holding a word copies it and holding empty space pastes into the current e
   })
   await openDesktop(page)
   await submit(page, String.raw`printf '\033[2J\033[Hpeach\n'`)
-  await expect.poll(() => screen(page)).toMatch(/^peach\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/^peach\n\n~ ❯$/)
   const canvas = windowFrame(page, FIRST_TERMINAL).locator('canvas')
   const { hold, menu } = await touchMenu(canvas)
   await hold(22, 9)
@@ -58,7 +58,7 @@ test('holding a word copies it and holding empty space pastes into the current e
   await menu.getByRole('button', { name: 'Paste' }).tap()
   await expect.poll(() => screen(page)).toMatch(/❯ echo peach$/)
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toMatch(/echo peach\npeach\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/echo peach\npeach\n\n~ ❯$/)
 })
 
 test('a paste requested before a Console reboot cannot reach the new shell', async ({ page }) => {
@@ -82,5 +82,5 @@ test('a paste requested before a Console reboot cannot reach the new shell', asy
   await waitForReboot(page, bootId)
   await clipboard.evaluate((read) => read.finish('stale'))
   await submit(page, 'echo fresh')
-  await expect.poll(() => screen(page)).toMatch(/❯ echo fresh\nfresh\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/❯ echo fresh\nfresh\n\n~ ❯$/)
 })

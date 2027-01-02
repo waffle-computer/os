@@ -14,14 +14,14 @@ for (const key of ['q', 'k']) {
     await page.keyboard.press('z')
     await expect.poll(() => screen(page)).toMatch(/122$/)
     await page.keyboard.press(key)
-    await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+    await expect.poll(() => screen(page)).toMatch(key === 'q' ? /~ ❯$/ : /~ ✗$/)
     await cat(page)
     await page.keyboard.type('hello')
     await expect.poll(() => screen(page)).toMatch(/\nhello$/)
     await page.keyboard.press('Enter')
     await expect.poll(() => screen(page)).toMatch(/\nhello\nhello$/)
     await page.keyboard.press('Control+c')
-    await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+    await expect.poll(() => screen(page)).toMatch(/~ ✗$/)
     await command(page, 'pwd', '/home/user')
   })
 }
@@ -44,7 +44,7 @@ test('SIGWINCH lets the guest query the fitted grid after rotation', async ({ pa
   await expect.poll(async () => (await grid())[0]).toBeGreaterThan(cols)
   expect((await grid())[1]).toBeLessThan(rows)
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
 })
 
 test('large paste is delivered intact and overflow rejects the entire block', async ({ page }) => {
@@ -62,6 +62,6 @@ test('large paste is delivered intact and overflow rejects the entire block', as
   await notice.getByRole('button', { name: 'Dismiss' }).click()
   await rendered(page)
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
   await command(page, 'pwd', '/home/user')
 })

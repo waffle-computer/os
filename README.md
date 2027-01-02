@@ -27,7 +27,9 @@ Waffle OS runs in one tab at a time. When another tab takes over, it restarts Wa
 
 Waffle OS starts Desktop automatically unless you choose another mode or have a saved preference. Press F2 or tap **Boot menu** early in startup to choose a mode. Open `?boot=menu` to wait for a choice. The browser remembers your selection when storage is available. Use `?shell=console` or `?shell=desktop` to override the saved choice. Both modes use the same files.
 
-In both modes, type at the `❯` arrow as soon as it appears. The row above shows your current folder. In a project, it can also show the Git branch, working tree status and Python version. These details arrive while you work.
+On Desktop, open apps from the command bar and browse your home in Files. Both modes run Bash and Python. Type `pkg list` to see the available programs or `status` to see storage and system commands.
+
+The prompt shows your current folder. `~` is your home in this browser. A `✗` replaces `❯` if the last command failed. You can type immediately. In a Git repository, the branch and working tree marks appear when they fit on the line.
 
 On a touch screen, hold a word in the terminal to select it. Drag to extend the selection, then lift and tap **Copy**. To paste into the current command, hold an empty area of the terminal and tap **Paste**.
 

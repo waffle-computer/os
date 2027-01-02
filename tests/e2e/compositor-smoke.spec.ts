@@ -12,7 +12,7 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
   })
 
   await openDesktop(page)
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS')
 
   // Desktop opens its display before the first client, but SHM needs no GPU replay.
   expect(requestedUrls.some((url) => isGpuReplayUrl(url))).toBe(false)

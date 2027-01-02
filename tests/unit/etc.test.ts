@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { Mode } from '../../src/session/catalog'
 import { decode, encode, names, ROOT_OPTIONS, rooted, stat, write } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
-import { INPUT_MARK, PROMPT_MARK } from '../../src/session/terminals/prompt'
+import { ERROR_MARK, INPUT_MARK, PROMPT_MARK } from '../../src/session/terminals/prompt'
 import { fixture } from './fixture'
 
 test('writeEtc writes the default /etc files', async () => {
@@ -23,12 +23,18 @@ test('writeEtc writes the default /etc files', async () => {
     const bashrc = decode((await root.readFile('etc/bashrc')).bytes)
     expect(bashrc).toContain('PS1=')
     expect(bashrc).not.toContain('export PS1')
-    expect(bashrc).toContain(PROMPT_MARK + '${PWD@Q}\\a\\]\\n')
-    expect(bashrc).toContain(INPUT_MARK + '\\[\\e[0m\\e]133;B\\a\\]')
+    expect(bashrc).toContain(PROMPT_MARK + '%s\\a\\n')
+    expect(bashrc).toContain(`('${INPUT_MARK}' '${ERROR_MARK}')`)
+    expect(bashrc).toContain('\\e]133;B\\a\\]')
     expect(decode((await root.readFile('etc/inputrc')).bytes)).toContain(
       '"\\e[27;2;13~": accept-line\n',
     )
-    expect(decode((await root.readFile('etc/motd')).bytes)).toContain('pkg list')
+    const welcome = decode((await root.readFile('etc/motd')).bytes)
+    expect(welcome).toContain('~ is your home in this browser.')
+    expect(welcome).toContain('pkg list')
+    expect(welcome).toContain('status')
+    expect(welcome).not.toContain('Files')
+    expect(welcome).not.toContain('pkg install')
   })
 })
 

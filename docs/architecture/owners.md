@@ -57,9 +57,11 @@ Desktop uses a text log for system output. `SystemLog` keeps the last 64 KiB tha
 
 ### Bash prompt
 
-Bash prints a folder and an input arrow. Readline owns the arrow and the command. Only the default PS1 sends a quoted working directory to the page. The session reads project details through a rooted Home handle and the shared prompt provider. The terminal can replace the folder row while the command is being edited. It checks the visible row, cursor and cell widths first. An uncertain update leaves the existing prompt in place. No path or rendered text returns to the shell.
+Init prints the welcome from `/etc/motd` once. Bash shortens its escaped working directory, marks the blank separator and gives Readline a single line with the folder and the last command's result. The default prompt sends the quoted path to the session. Only the session reads Git data, through a rooted Home handle and the shared prompt provider. The prompt and welcome use ANSI palette indices so a theme change recolors the same terminal, including scrollback. No path or rendered text returns to Bash.
 
-Bash accepts input as soon as the arrow appears. When typing pauses, the session looks for repository and tool details. Large directory reads yield between pages so the terminal can display new keystrokes. An edit pauses the lookup for that terminal only. Starting a command cancels the old lookup.
+Git work starts when typing pauses. Large directory reads yield between pages. An edit pauses the lookup for that terminal only. Starting a command cancels the old lookup.
+
+Ghostty can replace the folder with the repository path, branch and status on a verified single line. It shifts the edit and caret together, restores Bash's columns before processing edits, resizing or sharing a snapshot, and keeps the finished line in scrollback. If the edit no longer fits, the Bash prompt stays until the next command.
 
 The login profile loads the system settings before the user's startup file. A new home gets a private `.bashrc` that loads the system settings for nested Bash shells. A replacement startup file controls what those shells load. Existing homes, reset homes and deleted startup files stay untouched. A following tab displays the shared terminal state without opening a filesystem handle or looking up prompt details.
 

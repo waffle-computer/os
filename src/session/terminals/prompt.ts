@@ -1,11 +1,21 @@
 import type { PromptProvider } from '@waffle-os/prompt'
 import type { RuntimeFilesystem } from '@waffle-os/runtime'
-import { PYTHON, PYTHON_VERSION, type Image } from '../catalog'
 import { pause } from '../page-turn'
 import { HOME } from '../storage'
 
 export const PROMPT_MARK = '777;waffle-prompt;'
 export const INPUT_MARK = '❯'
+export const ERROR_MARK = '✗'
+// ANSI indices follow the active palette, including text already in scrollback.
+export const PromptColor = {
+  Failure: 1,
+  Success: 2,
+  Worktree: 3,
+  Directory: 4,
+  Branch: 5,
+} as const
+export const BOLD_INDEX = '1;38;5;'
+export const DIRECTORY_STYLE = BOLD_INDEX + PromptColor.Directory + 'm'
 
 // Wait for a pause in typing or a burst of commands before competing for the filesystem.
 const SETTLE_MS = 120
@@ -29,7 +39,6 @@ export class ShellPrompt {
 
   constructor(
     private readonly fs: Pick<RuntimeFilesystem, 'root'>,
-    private readonly image: Pick<Image, 'units'>,
     private readonly lifetime: AbortSignal,
   ) {}
 
@@ -91,26 +100,33 @@ export class ShellPrompt {
     const { createPrompt, promptFiles } = await import('./prompt-files')
     this.lifetime.throwIfAborted()
     const filesystem = await promptFiles(this.fs, this.lifetime, this.waitForEdits)
-    const python = this.image.units.some((unit) => unit.name === PYTHON)
-      ? PYTHON_VERSION
-      : undefined
     return createPrompt({
       filesystem,
-      versions: { python },
       config: {
         newline: false,
-        layout: [
-          'directory',
-          'git_branch',
-          'git_commit',
-          'git_state',
-          'git_status',
-          'package',
-          'python',
-        ],
+        layout: ['directory', 'git_branch', 'git_status'],
         segments: {
-          git_branch: { symbol: '⎇ ', truncateLength: 32 },
-          python: { symbol: 'Python ' },
+          directory: { truncationLength: 2, style: { fg: PromptColor.Directory } },
+          git_branch: {
+            prefix: '',
+            symbol: '',
+            style: { fg: PromptColor.Branch, bold: false, italic: true },
+          },
+          git_status: {
+            prefix: '',
+            suffix: '',
+            style: { fg: PromptColor.Worktree, bold: false },
+            conflicted: '! ',
+            modified: '● ',
+            untracked: '? ',
+            unknown: '',
+            stashed: '',
+            deleted: '',
+            staged: '',
+            ahead: '',
+            behind: '',
+            diverged: '',
+          },
         },
       },
     })

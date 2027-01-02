@@ -66,6 +66,10 @@ async function host(
     onData: (handler: (event: TerminalDataEvent) => void) => session.on('data', handler),
     connectInput: () => ({ dispose() {} }),
     geometry: () => session.geometry(),
+    measureTexts: session.measureTexts.bind(session),
+    readLogicalLine: session.readLogicalLine.bind(session),
+    lineCount: session.lineCount.bind(session),
+    writeAndReadGeometry: session.writeAndReadGeometry.bind(session),
     key: session.key.bind(session),
     reset: session.reset.bind(session),
     write: session.write.bind(session),
@@ -189,7 +193,9 @@ function cut(): TerminalFrame {
 test('a prompt spans first-window adoption but cannot start a lookup from mirror replay', async () => {
   const requests: PromptRequest[] = []
   const { initial, adopt } = await setup(requests)
-  const mark = encode(`\x1b]${PROMPT_MARK}'/home/user/repo'\x07\r\n${INPUT_MARK}\x1b]133;B\x07 `)
+  const mark = encode(
+    `\x1b]${PROMPT_MARK}'/home/user/repo'\x07\r\n~/repo ${INPUT_MARK}\x1b]133;B\x07 `,
+  )
   await initial.parser.write(mark.subarray(0, 5))
   const view = adopt()
   try {
@@ -211,6 +217,37 @@ test('a prompt spans first-window adoption but cannot start a lookup from mirror
     expect(requests[1]!.signal.aborted).toBe(false)
     await view.write(encode('\x1b[?1049h'))
     expect(requests[1]!.signal.aborted).toBe(true)
+  } finally {
+    view.dispose()
+  }
+})
+
+test('a snapshot and a bulk edit see Bash columns while the leader shows Git', async () => {
+  const requests: PromptRequest[] = []
+  const { initial, adopt } = await setup(requests)
+  const view = adopt()
+  const row = () => initial.session.readLines(1, 2)[0]!.text
+  try {
+    view.applySize(grid)
+    await view.write(
+      encode(`\x1b]${PROMPT_MARK}'/home/user/repo'\x07\r\n~/repo ❯\x1b]133;B\x07 echo`),
+    )
+    requests[0]!.update('repo main ')
+    expect(row()).toBe('repo main ❯ echo')
+    const state = view.serialize(grid)
+    if (!state) throw new Error('Missing terminal state')
+    const copy = await TerminalSession.create({ state })
+    try {
+      expect(copy.readLines(1, 2)[0]!.text).toBe('~/repo ❯ echo')
+    } finally {
+      copy.dispose()
+    }
+    expect(row()).toBe('repo main ❯ echo')
+    await view.write(encode('x'.repeat(4096)))
+    expect(requests[0]!.signal.aborted).toBe(true)
+    expect(initial.session.readLogicalLine(initial.session.lineCount() - 1)?.text).toBe(
+      '~/repo ❯ echo' + 'x'.repeat(4096),
+    )
   } finally {
     view.dispose()
   }

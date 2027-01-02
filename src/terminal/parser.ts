@@ -158,15 +158,17 @@ export class PreparedTerminal {
     const signal = this.grant
     signal?.throwIfAborted()
     if (bytes.length >= BULK) {
+      this.#header?.restore()
       this.prompt?.clear()
       await this.terminal.writeBatched(bytes, { signal })
-    } else if (bytes.length) this.terminal.write(bytes)
+    } else if (bytes.length) this.terminal.write(this.#header?.prepare(bytes) ?? bytes)
     signal?.throwIfAborted()
     // Replay has no local filesystem. A promoted console keeps this parser.
     if (signal || !this.prompt || this.#disposed || !this.#current) return
     if (this.terminal.inputModes.alternateScreen) return this.prompt.clear()
     this.#header ??= new PromptHeader(this.terminal)
     this.prompt.written(bytes, this.#header)
+    this.#header.paint()
   }
 
   matches({ cols, rows }: TerminalGeometry) {
@@ -177,23 +179,29 @@ export class PreparedTerminal {
   readonly applySize = (size: TerminalGeometry) => {
     const { columns, rows } = this.terminal.appearance.grid
     if (columns === size.cols && rows === size.rows) return
+    this.#header?.restore()
     this.terminal.setAppearance({ grid: { columns: size.cols, rows: size.rows } })
+    this.#header?.paint()
   }
 
   /** Null asks for another attempt after progress. Undefined declines this capture. */
   readonly serialize = (expected: TerminalGeometry): Uint8Array | null | undefined => {
     if (this.#disposed || this.grant || !this.matches(expected)) return
     try {
+      this.#header?.restore()
       return this.terminal.serializeState()
     } catch (error) {
       if (error instanceof SerializeStateDeferredError) return null
       throw error
+    } finally {
+      this.#header?.paint()
     }
   }
 
   /** Keep the live input field, including its borrowed edit, during promotion. */
   readonly clear = () => {
     this.conceal()
+    this.#header = undefined
     const { revision } = this.terminal.reset()
     const { font, theme } = this.styles.snapshot()
     this.terminal.setAppearance({

@@ -1,15 +1,17 @@
-import { INPUT_MARK, PROMPT_MARK, type RenderPrompt } from './prompt'
+import { DIRECTORY_STYLE, ERROR_MARK, INPUT_MARK, PROMPT_MARK, type RenderPrompt } from './prompt'
 import { HOME } from '../storage'
 
 interface PromptDisplay {
   geometry(): { columns: number; rows: number }
-  replace(input: string, previous: string, text: string, first: boolean): string | undefined
+  replace(folder: string, marks: readonly string[], text: string, signal: AbortSignal): void
 }
 
+const MARKS = [INPUT_MARK, ERROR_MARK]
 const ESC = 0x1b
 const ESCAPE = String.fromCharCode(ESC)
 const START = new TextEncoder().encode(ESCAPE + ']' + PROMPT_MARK)
 const BELL = '\x07'
+const INPUT = '\x1b]133;P;k=i' + BELL
 const END = '\x1b]133;B' + BELL
 const MAX_MARK = 8192
 const MAX_DEPTH = 64
@@ -29,7 +31,12 @@ function directory(quoted: string) {
 
 function echo(text: string) {
   return !CONTROL.test(
-    text.replaceAll(END, '').replace(ECHO, '').replaceAll('\b', '').replaceAll('\r', ''),
+    text
+      .replaceAll(END, '')
+      .replaceAll(INPUT, '')
+      .replace(ECHO, '')
+      .replaceAll('\b', '')
+      .replaceAll('\r', ''),
   )
 }
 
@@ -117,14 +124,12 @@ export class PromptReader {
     const { columns, rows } = display.geometry()
     const turn = new AbortController()
     this.active = turn
-    let previous = ('~' + cwd.slice(HOME.length)).trimEnd()
-    let first = true
+    const path = '~' + cwd.slice(HOME.length)
+    const parts = path.split('/')
+    const folder = parts.length > 2 ? '…/' + parts.slice(-2).join('/') : path
     const update = (text: string) => {
-      if (turn.signal.aborted) return
-      const next = display.replace(INPUT_MARK, previous, text, first)
-      if (next === undefined) return
-      previous = next
-      first = false
+      if (!turn.signal.aborted)
+        display.replace(ESCAPE + '[' + DIRECTORY_STYLE + folder + ' ', MARKS, text, turn.signal)
     }
     this.render({ cwd, columns, rows, signal: turn.signal, update, lastEdit: () => this.lastEdit })
   }

@@ -74,7 +74,7 @@ async function installed(page: Page) {
 /** Runs `clear` and waits for the next prompt below `marker`, the only line left on screen. */
 async function clear(page: Page, marker: string) {
   await submit(page, `clear && echo ${marker}`)
-  await expect.poll(() => screen(page)).toMatch(new RegExp(`^${marker}\\n[^\\n]*~\\n❯$`))
+  await expect.poll(() => screen(page)).toMatch(new RegExp(`^${marker}\\n\\n~ ❯$`))
 }
 
 test('a repeated external command makes no network requests', async ({ page, baseURL }) => {

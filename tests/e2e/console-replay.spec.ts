@@ -27,8 +27,8 @@ const VIEWPORT = { width: 1432, height: 811 }
 const DEFAULT_BACKGROUND = [17, 19, 26]
 const BLACK = [0, 0, 0]
 const CHANNEL_TOLERANCE = 2
-const INPUT = '❯ '
-const PROMPT = '~\n' + INPUT.trimEnd()
+const INPUT = '~ ❯ '
+const PROMPT = INPUT.trimEnd()
 const SCRIPT = '/tmp/full-screen.sh'
 // Default retained byte history before and after the first viewer.
 const CAPACITY = { [Scenario.Late]: 64 * 1024, [Scenario.Lag]: 1024 * 1024 }
@@ -196,7 +196,7 @@ async function expectBackground(
 }
 
 async function primary(page: Page, stage: string, marker: string) {
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
   const text = await screen(page)
   expect
     .soft(
@@ -258,7 +258,7 @@ async function checkGrid(leader: Page, other: Page, writer: Page, marker: string
   await primary(other, 'Two more rows', marker)
   await sameScreen(leader, other, cols, rows + 2)
   await writer.keyboard.press('Enter')
-  for (const page of [leader, other]) await expect.poll(() => screen(page)).toMatch(/~\n❯\n~\n❯$/)
+  for (const page of [leader, other]) await expect.poll(() => screen(page)).toMatch(/~ ❯\n\n~ ❯$/)
   await primary(other, 'Enter', marker)
   await sameScreen(leader, other, cols, rows + 2)
   const narrower = 35
@@ -280,7 +280,7 @@ async function checkGrid(leader: Page, other: Page, writer: Page, marker: string
   await primary(other, 'Narrower grid', marker)
   await sameScreen(leader, other, cols - narrower, rows + 2)
   await submit(other, String.raw`printf '\e[48;2;0;0;0m\e[2J\e[H\e[0mPRIMARY\n'`)
-  await frame(other, 'PRIMARY\n' + PROMPT)
+  await frame(other, 'PRIMARY\n\n' + PROMPT)
   await expectBackground(other, 'Explicit primary screen black', BLACK)
   await other.keyboard.press('Control+l')
   await frame(other, PROMPT)
@@ -318,7 +318,7 @@ async function checkReplay(leader: Page, program: Program, scenario: Scenario) {
   await checkGrid(leader, other, writer, marker)
   await submit(other, 'echo live-$$')
   for (const page of [leader, other]) {
-    await expect.poll(() => screen(page)).toContain(`\nlive-${pid}\n~\n❯`)
+    await expect.poll(() => screen(page)).toContain(`\nlive-${pid}\n\n~ ❯`)
   }
   const result = await observation(other)
   await test.info().attach('terminal-frames', {

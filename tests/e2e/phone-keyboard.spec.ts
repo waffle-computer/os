@@ -116,7 +116,7 @@ test('focus that moves between text fields, or leaves and returns, resizes no te
 }) => {
   await openDesktop(page)
   await openTerminals(page, 2)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ ❯$/)
   await openKeyboard(page)
   const second = terminalInput(page, 'terminal-2')
   await expect(second).toBeFocused()

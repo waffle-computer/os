@@ -77,7 +77,7 @@ export class GuestServices {
     onFatal: (error: Error) => void,
     signal: AbortSignal,
   ): void {
-    this.prompt = new ShellPrompt(runtime.filesystem, catalog, signal)
+    this.prompt = new ShellPrompt(runtime.filesystem, signal)
     this.image = new Provisioner(
       runtime.filesystem,
       catalog,

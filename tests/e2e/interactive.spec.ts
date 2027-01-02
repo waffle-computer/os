@@ -10,7 +10,7 @@ test('Ctrl-D deletes forward on a nonempty line and closes an empty prompt', asy
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Control+d')
   await submit(page, '')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯ pwd\n\/home\/user\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯ pwd\n\/home\/user\n\n~ ❯$/)
   await page.keyboard.press('Control+d')
   await halted(page)
 })
@@ -41,7 +41,7 @@ test('Ctrl-C interrupts a running Python CPU loop and restores editing', async (
   )
   await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/\nspin$/)
   await page.keyboard.press('Control+c')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ✗$/)
   await command(page, 'pwd', '/home/user')
 })
 

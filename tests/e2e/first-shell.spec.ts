@@ -30,8 +30,8 @@ import {
   type Fixture,
 } from './workspace'
 
-const WELCOME = 'Waffle OS (wasm32-wasi)'
-const PROMPT = /~\n❯/g
+const WELCOME = 'Welcome to Waffle OS'
+const PROMPT = /~ ❯/g
 const SHELL_ENDED = 'Shell ended'
 const LOST_INIT = 'Init has lost its connection to the page. Reboot to open new terminals.'
 
@@ -178,6 +178,9 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
   await openDesktop(page)
   await expectOneShell(page)
   await expect(page.locator('#console')).toBeHidden()
+  expect(await screen(page)).toContain(
+    'Open apps from the command bar.\nBrowse your home in Files.\nWrite and run Bash or Python.\nRun pkg list to see programs.\nType status for system commands.\n\n~ ❯',
+  )
 
   await submit(page, 'exit')
   await expectNoShell(page)

@@ -53,7 +53,7 @@ test.beforeEach(async ({ page, browserName }) => {
 })
 
 async function launchGuest(page: Page) {
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS')
   await installBinary(page, GUEST_PATH, await buildPointerLockGuestWasm())
   await submit(page, './wl-lock')
   const win = waylandWindow(page, POINTER_LOCK_TITLE)
@@ -71,7 +71,7 @@ async function closeGuest(page: Page) {
   // The close chord sends xdg_toplevel.close to the focused client.
   await page.keyboard.press('Alt+Shift+Q')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
 }
 
 /** How often the client was told that it has the lock. */
@@ -228,7 +228,7 @@ test('Escape keeps a late grant from grabbing the pointer when another window ta
 }) => {
   test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
   const desktop = await openDesktop(page)
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
   const { center } = await launchGuest(page)
   const focused = () => desktop.evaluate((d) => d.desktopSnapshot().focusedId)
   const guest = await focused()

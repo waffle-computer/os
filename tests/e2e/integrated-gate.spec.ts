@@ -29,7 +29,7 @@ import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 
 const WESTON_ENV = 'WESTON_SIMPLE_SHM_WASM'
 const TRIANGLE_ENV = 'WAFFLE_WGPU_TRIANGLE_WASM'
-const PROMPT = /~\n❯$/
+const PROMPT = /~ ❯$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff]
 const GPU_GREEN = [0, 255, 0, 255]
 // The triangle's fragment color (0.15, 0.85, 0.65) in an 8-bit target.

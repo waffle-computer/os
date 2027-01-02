@@ -22,7 +22,7 @@ test('idle PTY commands and SHM leave replay unloaded, then a guest discovers de
   await expect.poll(() => sampleCanvasPixel(page, canvas, 32, 32)).toEqual([255, 32, 16, 255])
   const close = closeButton(page.locator('.wayland-window').first())
   await close.click()
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
   expect(replay).toEqual([])
   await checkGuest(page, replay)
 })
@@ -51,7 +51,7 @@ async function checkGuest(page: Page, replay: string[], requireAdapter = false) 
   }
   expect(replay.length > 0).toBe(platform.capable)
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯$/)
   await command(page, 'pwd', '/home/user')
 }
 
@@ -80,7 +80,7 @@ test.describe('Chromium software WebGPU', () => {
         await installBinary(page, SUCCESSOR, await gpuGuest(Guest.Successor))
         await installBinary(page, '/home/user/inherit', await gpuGuest(Guest.Exec))
         await submit(page, './inherit')
-        await expect.poll(() => screen(page)).toContain('~\n❯ ./inherit\npublished')
+        await expect.poll(() => screen(page)).toContain('~ ❯ ./inherit\npublished')
         await expect(page.locator('.wayland-window')).toHaveCount(2)
         await expect
           .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
@@ -93,7 +93,7 @@ test.describe('Chromium software WebGPU', () => {
         await closeButton(page.locator('.wayland-window').last()).click()
         await expect
           .poll(() => screen(page))
-          .toContain('~\n❯ ./inherit\npublished\ngpu-ended\n~\n❯')
+          .toContain('~ ❯ ./inherit\npublished\ngpu-ended\n\n~ ❯')
         await expect(page.locator('.wayland-window')).toHaveCount(0)
       },
       WorkspaceProfile.Warm,
@@ -144,7 +144,7 @@ test.describe('Chromium software WebGPU', () => {
         await expect.poll(() => sampleCanvasPixel(page, canvas, 200, 160)).toEqual([0, 0, 255, 255])
 
         await closeButton(page.locator('.wayland-window').first()).click()
-        await expect.poll(() => screen(page)).toContain('published\nframe2-ok\ngpu-ended\n~\n❯')
+        await expect.poll(() => screen(page)).toContain('published\nframe2-ok\ngpu-ended\n\n~ ❯')
         const desktop = await loadDesktopModule(page)
         await expectNoWaylandLeaks(page, desktop)
         expect(pageErrors).toEqual([])

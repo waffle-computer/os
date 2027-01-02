@@ -129,7 +129,7 @@ async function expectTerminal(owner: Page, empty?: Page, capture?: CDPSession) {
 async function startShell(main: Page) {
   await open(main, '/', ShellMode.Desktop)
   await submit(main, String.raw`mark=live; n=0; printf '\033[48;2;255;0;255m PID%s \033[0m\n' $$`)
-  const prompt = /\n PID(\d+)\n~\n❯$/
+  const prompt = /\n PID(\d+)\n\n~ ❯$/
   await expect.poll(() => screen(main)).toMatch(prompt)
   const pid = prompt.exec(await screen(main))![1]!
   await expectTerminal(main)
@@ -141,7 +141,7 @@ async function checkInput(main: Page, owner: Page, pid: string, count: number) {
   const line = 'echo $mark-$$-$((++n))'
   await submit(owner, line)
   const output = `live-${pid}-${count}`
-  const ending = `~\n❯ ${line}\n${output}\n~\n❯`
+  const ending = `~ ❯ ${line}\n${output}\n\n~ ❯`
   await expect.poll(() => screen(main)).toContain(ending)
   expect((await screen(main)).split('\n').filter((row) => row.startsWith('live-'))).toEqual(
     Array.from({ length: count }, (_, i) => `live-${pid}-${i + 1}`),
@@ -348,7 +348,7 @@ test.describe('by touch', () => {
   }) => {
     const { pid, second, launcher } = await launcherOverSecond(page, async (second) => {
       await submit(second, 'for i in {1..200}; do echo row $i; done')
-      await expect.poll(() => screen(page)).toMatch(/\nrow 200\n~\n❯$/)
+      await expect.poll(() => screen(page)).toMatch(/\nrow 200\n\n~ ❯$/)
     })
     // At the last row the thumb is at the end of its track. The terminal keeps a tap on it to itself.
     const track = (await mounts(second).getByRole('scrollbar').boundingBox())!
@@ -387,7 +387,7 @@ test('a terminal of the second desktop that opens under the launcher leaves it o
   await mounts(second).click()
   await expect(launcher).toBeHidden()
   await submit(second, 'echo under-$((40 + 2))')
-  await expect.poll(() => screen(page)).toContain('\nunder-42\n~\n❯')
+  await expect.poll(() => screen(page)).toContain('\nunder-42\n\n~ ❯')
 })
 
 test('Tab into a terminal of the second desktop gives it the keyboard over the launcher', async ({
@@ -415,11 +415,11 @@ test('Tab into a terminal of the second desktop gives it the keyboard over the l
   await expect(launcher).toBeHidden()
 
   await submit(second, 'echo tabbed-$((40 + 2))')
-  await expect.poll(() => screen(page)).toContain('\ntabbed-42\n~\n❯')
+  await expect.poll(() => screen(page)).toContain('\ntabbed-42\n\n~ ❯')
   await second.keyboard.press('Alt+Shift+H')
   await expect.poll(() => screen(page)).not.toContain('tabbed')
   await submit(second, 'echo stepped-$((40 + 2))')
-  await expect.poll(() => screen(page)).toContain('\nstepped-42\n~\n❯')
+  await expect.poll(() => screen(page)).toContain('\nstepped-42\n\n~ ❯')
 })
 
 async function followShell(page: Page) {
@@ -427,7 +427,7 @@ async function followShell(page: Page) {
   const main = await follower(page, shellUrl('/', ShellMode.Desktop))
   await expect(windowFrame(main, FIRST_TERMINAL)).toBeVisible()
   await mirrorReady(main)
-  await expect.poll(() => screen(main)).toContain(`PID${pid}\n~\n❯`)
+  await expect.poll(() => screen(main)).toContain(`PID${pid}\n\n~ ❯`)
   const session = await current(main)
   const grant = await session.evaluateHandle((s) => {
     const offer = s.mirrors!.extras[0]!
