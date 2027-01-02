@@ -1,20 +1,17 @@
 import { Button } from '@kobalte/core/button'
-import ALargeSmall from '@lucide/solid/icons/a-large-small'
 import Keyboard from '@lucide/solid/icons/keyboard'
 import Palette from '@lucide/solid/icons/palette'
 import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
 import Terminal from '@lucide/solid/icons/terminal'
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
-import { bindTerminalFont } from '../../terminal/appearance'
+import { createSignal, For, Show } from 'solid-js'
 import type { LayoutModeValue } from '../../wm'
 import type { CardPicker } from '../card-picker'
 import type { shortcuts } from '../keys'
-import { ranges } from '../preferences'
-import { desktopFont } from '../themes/colors'
 import { Appearance } from './appearance'
-import { ariaState, Range, type SettingsView } from './controls'
+import { ariaState, type SettingsView } from './controls'
 import { Desktop } from './desktop'
 import { Shortcuts } from './shortcuts'
+import { TerminalSettings } from './terminal'
 import './settings.css'
 import './details.css'
 
@@ -88,51 +85,5 @@ export function SettingsApp(props: SettingsProps) {
         </Show>
       </div>
     </div>
-  )
-}
-
-function TerminalSettings(props: SettingsView) {
-  let sample!: HTMLDivElement
-  const font = createMemo(() => props.prefs.font)
-  createEffect(font, (size) => bindTerminalFont(sample, desktopFont(size)))
-  return (
-    <>
-      <header class='font-heading'>
-        <h3>JetBrains Mono</h3>
-        <span>{font()} px</span>
-      </header>
-      <div
-        class='settings-terminal'
-        role='group'
-        aria-label='Terminal font preview'
-        ref={(el) => {
-          sample = el
-        }}
-        style={{ '--max-font': ranges.font.max + 'px' }}
-      >
-        <div>
-          ABCDEFGHIJKLM
-          <wbr />
-          NOPQRSTUVWXYZ
-        </div>
-        <div>
-          abcdefghijklm
-          <wbr />
-          nopqrstuvwxyz
-        </div>
-        <div>0123456789</div>
-        <div class='similar-glyphs'>{'0Oo  1Il|  2Z  5S  8B'}</div>
-        <div>{'()[]{} <> /\\ :; ,.'}</div>
-      </div>
-      <div class='settings-options'>
-        <Range
-          icon={ALargeSmall}
-          label='Font size'
-          bounds={ranges.font}
-          value={font()}
-          change={(font) => props.model.update({ font })}
-        />
-      </div>
-    </>
   )
 }

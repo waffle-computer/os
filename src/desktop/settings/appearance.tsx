@@ -1,81 +1,19 @@
 import { Button } from '@kobalte/core/button'
 import ArrowLeft from '@lucide/solid/icons/arrow-left'
 import Blend from '@lucide/solid/icons/blend'
-import Check from '@lucide/solid/icons/check'
 import ChevronRight from '@lucide/solid/icons/chevron-right'
 import Droplets from '@lucide/solid/icons/droplets'
-import ImagePlus from '@lucide/solid/icons/image-plus'
 import { createEffect, createMemo, createSignal, For, getOwner, isDisposed, Show } from 'solid-js'
 import { ranges, themes, type Theme, type Wallpaper } from '../preferences'
 import { ariaState, Heading, Range, type SettingsView } from './controls'
+import { ThemePreview } from './theme-preview'
+import { Tick } from './tick'
 import { TipButton } from './tip'
+import { Upload } from './upload'
 import './previews.css'
 
 const featuredCount = 4
 const escapeKey = 'Escape'
-
-function Tick() {
-  return (
-    <span class='settings-tick' aria-hidden='true'>
-      <Check size={13} strokeWidth={3} />
-    </span>
-  )
-}
-
-function ThemePreview(props: { theme: Theme; selected: boolean }) {
-  const colors = () => props.theme.colors
-  return (
-    <span class='settings-preview' aria-hidden='true'>
-      <img alt='' src={props.theme.wallpapers[0].thumbnail} />
-      <span
-        class='settings-sample'
-        style={{ '--sample': colors().background, color: colors().bright_foreground }}
-      >
-        <span />
-        <span />
-        <span />
-        <span class='settings-swatches'>
-          <span style={{ background: colors().red }} />
-          <span style={{ background: colors().yellow }} />
-          <span style={{ background: colors().green }} />
-          <span style={{ background: colors().blue }} />
-          <span style={{ background: colors().magenta }} />
-        </span>
-      </span>
-      <Show when={props.selected}>
-        <Tick />
-      </Show>
-    </span>
-  )
-}
-
-function Upload(props: { add: (file: File) => void; replace: boolean }) {
-  const label = () => (props.replace ? 'Replace image' : 'Add wallpaper')
-  let input!: HTMLInputElement
-  function pick(field: HTMLInputElement) {
-    const file = field.files?.[0]
-    field.value = ''
-    if (file) props.add(file)
-  }
-
-  return (
-    <>
-      <TipButton class='settings-upload' name={label()} action={() => input.click()}>
-        <ImagePlus size={17} aria-hidden='true' />
-        {props.replace ? 'Replace image' : 'Add'}
-      </TipButton>
-      <input
-        hidden
-        type='file'
-        accept='image/png,image/webp,image/jpeg,image/avif'
-        ref={(field) => {
-          input = field
-        }}
-        onChange={(event) => pick(event.currentTarget)}
-      />
-    </>
-  )
-}
 
 export function Appearance(props: SettingsView) {
   const [error, setError] = createSignal('')
