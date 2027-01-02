@@ -25,14 +25,19 @@ export class PaintOrder {
       return 0
     }
     const next = stack.filter(({ view }) => view?.visible)
-    const live = new Set(next)
-    // Count surviving slots from the back. New arrivals and newly raised windows go in front.
-    let below = 0
-    for (let i = this.#frontToBack.length - 1; i >= 0; i--) {
-      const entry = this.#frontToBack[i]!
-      if (this.#departing.has(entry.frame)) next.splice(next.length - below, 0, entry)
-      else if (!live.has(entry)) continue
-      below++
+    // A fill can leave the surviving tiles in a different order. Keep every old foreground
+    // neighbour in front of the departure, along with any new arrivals above those neighbours.
+    const known = new Set(this.#frontToBack)
+    const positions = new Map<Frame, number>()
+    for (const [index, entry] of next.entries()) {
+      if (known.has(entry)) positions.set(entry, index)
+    }
+    let slot = positions.values().next().value ?? next.length
+    let inserted = 0
+    for (const entry of this.#frontToBack) {
+      const index = positions.get(entry)
+      if (index !== undefined) slot = Math.max(slot, index + 1)
+      if (this.#departing.has(entry.frame)) next.splice(slot + inserted++, 0, entry)
     }
     for (const [index, { frame }] of next.entries()) {
       const level = String(next.length - index)

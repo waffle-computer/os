@@ -142,3 +142,36 @@ test('restoring a minimized window during another exit puts it in front', () => 
   expect(frame.style.getPropertyValue('--wos-paint-level')).toBe('')
   expect(frame.inert).toBe(false)
 })
+
+for (const [action, command] of [
+  ['close', close],
+  ['minimize', minimize],
+] as const) {
+  test(`Floating: raising the back during ${action} keeps both survivors above the departure`, () => {
+    const { h, frame } = open()
+    h.mount(addTerminal('front'))
+    const front = h.frameOf('front')
+    draw(h, command)
+    expect(level(front)).toBeGreaterThan(level(frame))
+    draw(h, { kind: Cmd.Focus, id: 'first' })
+    expect(level(h.frameOf('first'))).toBeGreaterThan(level(front))
+    expect(level(front)).toBeGreaterThan(level(frame))
+  })
+
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
+    test(`${layout}: ${action} behind a focused tile keeps that tile above the departing fill`, () => {
+      const h = createViews({ layout })
+      h.mount(addTerminal('first'))
+      h.mount(addTerminal('second'))
+      h.mount(addTerminal(id, { requested: { maximized: true } }))
+      draw(h, { kind: Cmd.Focus, id: 'first' })
+      const front = h.frameOf('first')
+      const frame = h.frameOf(id)
+      expect(level(front)).toBeGreaterThan(level(frame))
+      h.doc.defaultView.prefersReducedMotion = false
+      draw(h, command)
+      expect(frame.animations.at(-1)?.playState).toBe('running')
+      expect(level(front)).toBeGreaterThan(level(frame))
+    })
+  }
+}
