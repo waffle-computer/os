@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { dependencies } from '../package.json'
-import { payloadKey, SKEL_MOUNT } from '../src/session/catalog.ts'
+import { BootFamily, payloadKey, SKEL_MOUNT, type Alias } from '../src/session/catalog.ts'
+import { DesktopProgram } from '../src/session/desktop-command.ts'
+import { HostCommand } from '../src/session/host-commands.ts'
 import { buildImage } from './manifest.ts'
 import {
   CATALOG_URL,
@@ -104,6 +106,14 @@ await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
 const image = await buildImage(catalog)
 assert.equal(image.host, HOST_INTERFACE)
 assert.equal(image.release, RELEASE_TAG)
+const hostctl = image.units.find((unit) => unit.name === BootFamily.Hostctl)
+assert(hostctl, 'Host commands require hostctl')
+const commands: readonly string[] = Object.values(HostCommand)
+const aliases = commands.concat(Object.values(DesktopProgram))
+for (const name of aliases) {
+  const link: Alias | undefined = hostctl.links.find(({ path }) => path === '/usr/bin/' + name)
+  assert.equal(link?.target, hostctl.file.path, 'Missing hostctl alias for ' + name)
+}
 
 const expectedPayloads = new Map(
   families.flatMap((family) =>
