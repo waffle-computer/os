@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
+import { orchard } from './bash-repository'
 import { screen, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { task } from './desktop-controls'
@@ -78,14 +79,7 @@ test('switching themes recolors the welcome, Git details and both results in the
   const canvas = windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu-canvas')
   const original = await canvas.elementHandle()
   const owner = await current(page)
-  await owner.evaluate(async ({ runtime }) => {
-    const fs = runtime.filesystem
-    const dir = '/home/user/orchard'
-    await fs.mkdirp(dir + '/.git/refs/heads')
-    await fs.writeFile(dir + '/.git/config', '[core]\nrepositoryformatversion = 0\n')
-    await fs.writeFile(dir + '/.git/HEAD', 'ref: refs/heads/apples\n')
-    await fs.writeFile(dir + '/fruit', 'apple')
-  })
+  await owner.evaluate(orchard)
   await submit(page, 'cd orchard && false')
   await expect.poll(() => screen(page)).toMatch(/orchard apples \? ✗$/)
   await submit(page, 'echo $?')

@@ -10,6 +10,7 @@ const SPACE = 0x20
 const TILDE = 0x7e
 const ESC = 0x1b
 const READLINE_END = new TextEncoder().encode('\x1b[?2004l')
+const COMMAND_START = new TextEncoder().encode('\x1b]133;C\x07')
 const LF = 0x0a
 const CR = 0x0d
 const ESCAPE = String.fromCharCode(ESC)
@@ -24,16 +25,27 @@ type Display = Pick<
   'geometry' | 'readLogicalLine' | 'lineCount' | 'measureTexts' | 'write' | 'writeAndReadGeometry'
 >
 
-// On Ctrl+C, Readline turns off bracketed paste before the line ending arrives.
-function accepted(bytes: Uint8Array) {
+function finished(bytes: Uint8Array, at: number) {
+  if (bytes[at] !== ESC) return false
+  return (
+    READLINE_END.every((value, i) => bytes[at + i] === value) ||
+    COMMAND_START.every((value, i) => bytes[at + i] === value)
+  )
+}
+
+// Readline can print CRLF for history or completions while the edit is still live.
+function boundary(bytes: Uint8Array) {
   const lf = bytes.indexOf(LF)
   const escape = bytes.indexOf(ESC)
   if (escape >= 0 && (lf < 0 || escape < lf)) {
-    if (READLINE_END.every((value, i) => bytes[escape + i] === value)) return escape
+    if (finished(bytes, escape)) return { end: escape, pending: false }
     return
   }
   if (lf < 0) return
-  return lf > 0 && bytes[lf - 1] === CR ? lf - 1 : lf
+  const pending = lf + 1 === bytes.length
+  if (!pending && !finished(bytes, lf + 1)) return
+  const end = lf > 0 && bytes[lf - 1] === CR ? lf - 1 : lf
+  return { end, pending }
 }
 
 function shift(cells: number, forward: string, backward: string) {
@@ -41,15 +53,16 @@ function shift(cells: number, forward: string, backward: string) {
   return CSI + Math.abs(cells) + (cells > 0 ? forward : backward)
 }
 
-function replacePrefix(text: string, delta: number) {
+function replacePrefix(text: string, delta: number, previous = false) {
   return (
     SAVE_CURSOR +
+    (previous ? CSI + 'A' : '') +
     '\r' +
     shift(delta, '@', 'P') +
     text +
     RESET +
     RESTORE_CURSOR +
-    shift(delta, 'C', 'D')
+    (previous ? '' : shift(delta, 'C', 'D'))
   )
 }
 
@@ -58,6 +71,7 @@ interface Decoration {
   readonly folder: string
   readonly marks: readonly string[]
   readonly delta: number
+  readonly history: string
   readonly paint: string
   readonly undo: string
 }
@@ -67,6 +81,8 @@ export class PromptHeader {
   private decoration?: Decoration
   private painted?: { undo: string; room: number }
   private clipped?: AbortSignal
+  private pending?: string
+  inputRow = true
 
   constructor(private readonly display: Display) {}
 
@@ -90,6 +106,7 @@ export class PromptHeader {
       folder,
       marks,
       delta,
+      history: replacePrefix(text, delta, true),
       paint: replacePrefix(text, delta),
       undo: replacePrefix(original, -delta),
     }
@@ -98,6 +115,11 @@ export class PromptHeader {
 
   /** Commit a finished line to scrollback, including a last echo or ^C before CRLF. */
   prepare(bytes: Uint8Array) {
+    if (this.pending) {
+      if (finished(bytes, 0) && this.display.geometry().cursor.y > 0)
+        this.display.write(this.pending)
+      this.pending = undefined
+    }
     if (!this.painted) return bytes
     // Printable ASCII advances both cursors equally until either line reaches its margin.
     if (
@@ -107,19 +129,25 @@ export class PromptHeader {
       this.painted.room -= bytes.length
       return bytes
     }
-    const end = accepted(bytes)
-    if (end !== 0) this.restore()
-    if (end === undefined) return bytes
+    const line = boundary(bytes)
+    if (line?.end !== 0) this.restore()
+    if (!line) return bytes
+    const { end, pending } = line
     if (end) {
       this.display.write(bytes.subarray(0, end))
       this.paint()
     }
-    this.decoration = undefined
+    if (pending && this.painted) {
+      // Enter and bracketed-paste off can arrive in different PTY writes.
+      this.restore()
+      this.pending = this.decoration?.history
+    }
     this.painted = undefined
     return bytes.subarray(end)
   }
 
   restore() {
+    this.pending = undefined
     if (!this.painted) return
     this.display.write(this.painted.undo)
     this.painted = undefined
@@ -127,7 +155,7 @@ export class PromptHeader {
 
   paint() {
     const change = this.decoration
-    if (!change || this.painted || change.signal.aborted) return
+    if (!change || !this.inputRow || this.painted || change.signal.aborted) return
     const display = this.display
     const { cursor, columns, rows } = display.geometry()
     if (cursor.pendingWrap || cursor.x + change.delta >= columns) return this.clip(change)

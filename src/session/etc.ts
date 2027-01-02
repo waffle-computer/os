@@ -85,17 +85,21 @@ const DEFAULT_PROFILE = [
   '',
 ].join('\n')
 
+// An exported prompt can reach bash --norc without the startup file's variables.
+const FOLDER = '${__waffle_dir-"\\w"}'
+const MARK = '${__waffle_marks[!!$?]-' + INPUT_MARK + '}'
+const COLOR = '${__waffle_colors[!!$?]-' + PromptColor.Success + '}'
+
 /** A reload ends bash before it saves its history, so the history is saved at every prompt. */
 const DEFAULT_BASHRC = [
   'case "$-" in',
   '  *i*)',
   '    # OSC 133 marks where a prompt, its command and the output start, for jumping between prompts.',
   '    # Keep the editable line in Readline. Only the default prompt asks for Git details.',
+  `    __waffle_marks=('${INPUT_MARK}' '${ERROR_MARK}')`,
+  `    __waffle_colors=(${PromptColor.Success} ${PromptColor.Failure})`,
   '    if [[ ${PS1@a} != *x* ]]; then',
-  `      __waffle_marks=('${INPUT_MARK}' '${ERROR_MARK}')`,
-  String.raw`      __waffle_full='\w'`,
-  `      __waffle_colors=(${PromptColor.Success} ${PromptColor.Failure})`,
-  String.raw`      PS1='\[\e]133;P;k=i\a\e[${DIRECTORY_STYLE}\]${'${__waffle_dir-${__waffle_full@P}}'} \[\e[${BOLD_INDEX}${'${__waffle_colors[!!$?]}'}m\]${'${__waffle_marks[!!$?]}'}\[\e[0m\e]133;B\a\] '`,
+  String.raw`      PS1='\[\e]133;P;k=i\a\e[${DIRECTORY_STYLE}\]${FOLDER} \[\e[${BOLD_INDEX}${COLOR}m\]${MARK}\[\e[0m\e]133;B\a\] '`,
   '    fi',
   String.raw`    PS0='\e]133;C\a'`,
   '    shopt -s histappend',
@@ -103,7 +107,8 @@ const DEFAULT_BASHRC = [
   String.raw`    [ ! -t 2 ] || printf '\e]133;A;redraw=0\a\e]133;C\a' >&2`,
   '    __waffle_prompt() {',
   '      [[ $PS1 == *"__waffle_marks["* ]] || return 0',
-  '      local dir=${__waffle_full@P} parent',
+  String.raw`      local full='\w' parent`,
+  '      local dir=${full@P}',
   '      if [[ $dir == ?*/*/* ]]; then',
   '        parent=${dir%/*}',
   '        dir="…/${parent##*/}/${dir##*/}"',

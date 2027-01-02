@@ -56,10 +56,11 @@ test('late Git details keep the editable cells, error mark and mid-line caret to
 const PASTE_OFF = '\x1b[?2004l\r'
 const PASTE_ON = '\x1b[?2004h'
 test.each([
-  { chunks: ['\r\noutput'], suffix: '' },
-  { chunks: ['\r', '\noutput'], suffix: '' },
-  { chunks: ['!\r\noutput'], suffix: '!' },
-  { chunks: ['^C\r\noutput'], suffix: '^C' },
+  { chunks: ['\r\n', PASTE_OFF, 'output'], suffix: '' },
+  { chunks: ['\r\n\x1b]133;C\x07output'], suffix: '' },
+  { chunks: ['\r', '\n', PASTE_OFF, 'output'], suffix: '' },
+  { chunks: ['!\r\n' + PASTE_OFF + 'output'], suffix: '!' },
+  { chunks: ['^C\r\n', PASTE_OFF, 'output'], suffix: '^C' },
   { chunks: ['^C', PASTE_OFF, PASTE_ON, PASTE_OFF, '\r\noutput'], suffix: '^C' },
   { chunks: ['^C' + PASTE_OFF + PASTE_ON + PASTE_OFF + '\r\noutput'], suffix: '^C' },
 ])(
@@ -234,4 +235,32 @@ test('a cursor restored above the scroll region stays there during a Git update'
   requests[0]!.update('repo main ')
   expect(lines()[cursor.y]).toBe('repo main ❯ echo pear')
   expect(terminal.geometry().cursor.y).toBe(cursor.y)
+})
+
+test.each([
+  { chunks: ['echo "one\r\n\rtwo"'] },
+  { chunks: ['echo "one', '\r\n', '\rtwo"'] },
+  { chunks: ['echo "one\r', '\n', '\rtwo"'] },
+])('recalled lines keep Readline columns across %j', async ({ chunks }) => {
+  const { requests, write, lines } = await setup()
+  write(prompt('repo'))
+  requests[0]!.update('repo main ')
+  for (const chunk of chunks) write(chunk)
+  expect(lines().slice(1, 3)).toEqual(['~/repo ❯ echo "one', 'two"'])
+  write('\x1b[A\r\x1b[9C\x1b[@X')
+  expect(lines()[1]).toBe('~/repo ❯ Xecho "one')
+})
+
+test('a completion list and redraw reuse the live branch without another repository read', async () => {
+  const { requests, write, lines } = await setup()
+  write(prompt('repo'))
+  requests[0]!.update('repo main ')
+  write('cd src')
+  write('\x07')
+  write('\r\nsrc1/  src2/\r\n')
+  write('\x1b]133;P;k=i\x07~/repo ❯\x1b]133;B\x07 cd src')
+  expect(lines()[3]).toBe('repo main ❯ cd src')
+  expect(requests).toHaveLength(1)
+  requests[0]!.update('repo main ? ')
+  expect(lines()[3]).toBe('repo main ? ❯ cd src')
 })

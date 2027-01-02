@@ -2,6 +2,7 @@ import { DIRECTORY_STYLE, ERROR_MARK, INPUT_MARK, PROMPT_MARK, type RenderPrompt
 import { HOME } from '../storage'
 
 interface PromptDisplay {
+  inputRow: boolean
   geometry(): { columns: number; rows: number }
   replace(folder: string, marks: readonly string[], text: string, signal: AbortSignal): void
 }
@@ -29,14 +30,20 @@ function directory(quoted: string) {
   return path
 }
 
-function echo(text: string) {
+function echo(text: string, display: PromptDisplay) {
+  if (!CONTROL.test(text)) return true
+  const lf = text.lastIndexOf('\n')
+  const end = text.lastIndexOf(END)
+  if (lf >= 0 || end >= 0) display.inputRow = end > lf
   return !CONTROL.test(
     text
       .replaceAll(END, '')
       .replaceAll(INPUT, '')
       .replace(ECHO, '')
       .replaceAll('\b', '')
-      .replaceAll('\r', ''),
+      .replaceAll('\r', '')
+      .replaceAll('\n', '')
+      .replaceAll(BELL, ''),
   )
 }
 
@@ -67,20 +74,20 @@ class Marks {
   private partial?: Uint8Array
   private readonly decoder = new TextDecoder()
 
-  take(chunk: Uint8Array, editing: boolean) {
+  take(chunk: Uint8Array, editing: boolean, display: PromptDisplay) {
     if (!this.partial && !editing && !chunk.includes(ESC)) return
     const bytes = this.partial ? joined(this.partial, chunk) : chunk
     this.partial = undefined
     const start = lastMark(bytes)
     if (start < 0) {
-      if (editing && !echo(this.decoder.decode(bytes))) return { cwd: undefined }
+      if (editing && !echo(this.decoder.decode(bytes), display)) return { cwd: undefined }
       return
     }
     const candidate = bytes.subarray(start)
     const text = this.decoder.decode(candidate)
     const end = text.indexOf(END)
     if (end < 0 && candidate.length <= MAX_MARK) this.partial = candidate.slice()
-    if (end < 0 || end > MAX_MARK || !echo(text.slice(end + END.length))) return { cwd: undefined }
+    if (end < 0 || end > MAX_MARK || !echo(text.slice(end), display)) return { cwd: undefined }
     const close = text.indexOf(BELL)
     if (close < START.length || close >= end) return { cwd: undefined }
     return { cwd: directory(text.slice(START.length, close)) }
@@ -106,7 +113,7 @@ export class PromptReader {
 
   written(bytes: Uint8Array, display: PromptDisplay) {
     try {
-      const mark = this.marks.take(bytes, Boolean(this.active))
+      const mark = this.marks.take(bytes, Boolean(this.active), display)
       if (!mark) {
         // Input can also arrive from a following tab.
         if (bytes.length) this.editing()
