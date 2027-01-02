@@ -29,6 +29,8 @@ test('lazy payload demand retries, survives reload and retires when omitted from
     expect(installed).toMatchObject({ onDemand: 0, failed: 0, installed: 1 })
     await session.close()
     await session.open()
+    // Reclaim the previous boot's live hold without starting the optional downloads.
+    expect(await session.cleanImages(async () => false)).toBe(true)
     expect(await session.status()).toMatchObject({
       generation: installed.generation,
       installed: 1,
@@ -103,6 +105,11 @@ test('a large installed program survives a payload upgrade and an edit to its la
     expect(requests).toBe(1)
     const { generation } = await session.status()
     const path = imagePath(generation) + unit.file.path
+    await session.close()
+    // Reused files can have links in older images. Retire those images before editing the file.
+    await session.open()
+    expect(await session.cleanImages(async () => false)).toBe(true)
+    expect(await session.status()).toMatchObject({ generation, held: [] })
     await session.close()
     await rooted(await disk, (root) => editLastByte(root, path, bytes.length))
     platform.image = image

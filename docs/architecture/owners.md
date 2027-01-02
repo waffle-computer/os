@@ -145,7 +145,7 @@ Python runs from `/usr/bin/python`. Its two aliases are hard links. When its lib
 
 Before switching images, the publisher records a hold on the current image. A running program can still use its original path to find a sibling after the switch. Even `pkg clean` leaves images replaced during this boot in place.
 
-After the next boot's first shell prompt, the provisioner checks the holds it found at startup. It removes unchanged images and leaves edits for confirmation through `pkg clean`. Both paths use the same cleanup queue and recheck the inventory before removal.
+After the next boot's first shell prompt, the provisioner checks the holds it found at startup. It removes unchanged images and leaves edits for confirmation through `pkg clean`. Images can share a file through hard links. An edit to that file appears in every image that links to it. Both paths use the same cleanup queue and recheck the inventory before removal.
 
 The kernel owns `/usr/share/zoneinfo`. The session leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. Packages can also publish a subtree such as `/usr/share/blender`. The session verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
 
