@@ -26,6 +26,7 @@ const TARGET = 'assets/b.js'
 const EXTRA = 'assets/c.js'
 const DESKTOP = 'assets/d.js'
 const WORKER = 'assets/worker-only-name.js'
+const EXCHANGE = 'assets/exchange-hash.wasm'
 const GRAPHICS = 'assets/worker-indistinguishable.js'
 
 test('the backend preference used by early timing has no renderer dependency in development', () => {
@@ -99,6 +100,7 @@ function fixture() {
   workers.record({
     [WORKER]: script(WORKER, PROGRAM, { isEntry: true, dynamicImports: [GRAPHICS] }),
     [GRAPHICS]: script(GRAPHICS, GPU, { isDynamicEntry: true }),
+    [EXCHANGE]: asset(EXCHANGE, 'exchange.wasm'),
   })
   const sheet = { __modules: {}, importedCss: new Set([CSS]), importedAssets: new Set<string>() }
   const bundle: Rolldown.OutputBundle = {
@@ -108,6 +110,7 @@ function fixture() {
     [DESKTOP]: script(DESKTOP, DESKTOP_ENTRY, { imports: [EXTRA] }),
     [WORKER]: asset(WORKER),
     [GRAPHICS]: asset(GRAPHICS),
+    [EXCHANGE]: asset(EXCHANGE),
     [CSS]: asset(CSS),
   }
   for (const name of [
@@ -116,7 +119,6 @@ function fixture() {
     'wafflify',
     'kernel',
     'kernel-lanes',
-    'exchange',
     'canvas-compose',
   ]) {
     const file = 'assets/' + name + '-hash.wasm'
@@ -132,7 +134,7 @@ test('Worker chunks and Wasm have exact URL ownership even when names coincide',
   expect(graph.allowed).toContain('/' + EXTRA)
   expect(graph.allowed).toContain('/' + CSS)
   expect(graph.allowed).toContain('/assets/kernel-hash.wasm')
-  expect(graph.allowed).toContain('/assets/exchange-hash.wasm')
+  expect(graph.allowed).toContain('/' + EXCHANGE)
   expect(graph.forbidden).toEqual([
     '/assets/canvas-compose-hash.wasm',
     '/' + DESKTOP,

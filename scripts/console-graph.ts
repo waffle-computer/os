@@ -122,7 +122,10 @@ export class WorkerGraph {
 
   record(bundle: Rolldown.OutputBundle): void {
     for (const chunk of Object.values(bundle)) {
-      if (chunk.type !== 'chunk') continue
+      if (chunk.type === 'asset') {
+        if (chunk.names.includes('exchange.wasm')) this.files.set(chunk.fileName, true)
+        continue
+      }
       const source = chunk.facadeModuleId
       const shared = chunk.isEntry && SHARED_WORKERS.some((path) => source?.endsWith(path))
       if (shared && chunk.imports.length) throw new Error('Split Worker startup: ' + source)
@@ -157,11 +160,9 @@ const WINDOW_STYLES =
   /\.(?:waffle-desktop|wayland-|wos-(?:wm|win|launcher|top-|desktop-|system-log|popup-layer|ime-input|card-))/
 
 function sharedAsset(item: Rolldown.OutputAsset, workers: WorkerGraph): boolean {
-  if (item.fileName.endsWith('.js')) {
-    const shared = workers.files.get(item.fileName)
-    if (shared === undefined) throw new Error('No Worker metadata for ' + item.fileName)
-    return shared
-  }
+  const shared = workers.files.get(item.fileName)
+  if (shared !== undefined) return shared
+  if (item.fileName.endsWith('.js')) throw new Error('No Worker metadata for ' + item.fileName)
   return item.names.some((name) => name.startsWith('jetbrains-mono-') && name.endsWith('.woff2'))
 }
 
@@ -173,12 +174,7 @@ export function consoleGraph(
   workers: WorkerGraph,
 ): ConsoleGraph {
   const shared = consoleChunks(bundle, entry)
-  for (const name of EMULATOR.concat(
-    'wafflify.wasm',
-    'kernel.wasm',
-    'kernel-lanes.wasm',
-    'exchange.wasm',
-  ))
+  for (const name of EMULATOR.concat('wafflify.wasm', 'kernel.wasm', 'kernel-lanes.wasm'))
     shared.add(findAsset(bundle, name))
   const allowed: string[] = []
   const forbidden: string[] = []
