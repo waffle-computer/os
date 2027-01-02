@@ -168,6 +168,11 @@ export class GuestServices {
     return this.image?.list() ?? []
   }
 
+  /** An executable registered for this boot, including one that loads on first use. */
+  hasProgram(path: string): boolean {
+    return this.listPrograms().some((program) => program.path === path)
+  }
+
   async status(
     geometry: TerminalGeometry | undefined,
     backend: () => string,

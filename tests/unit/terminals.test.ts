@@ -537,6 +537,95 @@ test('Terminal 1 takes what was typed before it, ahead of the rest', async () =>
   expect(requests[0]!.io.sent).toEqual(['echo early\r'])
 })
 
+const launch = { title: 'Shell', command: '/bin/sh && exit' }
+
+test('a launch is the first edit and shares the terminal title and typing queue', async () => {
+  const { terminals, requests, titles } = boot()
+  const opening = terminals.open(MAIN_OUTPUT, launch)
+  await settled()
+  const { writeInput } = openTerminal.mock.calls.at(-1)![1]
+  const request = requests[0]!
+  await writeInput(encode('first'))
+  expect(request.callbacks.title).toBe(launch.title)
+  await request.open()
+  expect(titles.get((await opening)!)).toBe(launch.title)
+  await writeInput(encode('later'))
+  expect(request.io.sent).toEqual(['/bin/sh && exit\r', 'first', 'later'])
+  terminals.dispose()
+})
+
+test('Ctrl+C can take back the launch before the port opens', async () => {
+  const { terminals, requests } = boot()
+  const opening = terminals.open(MAIN_OUTPUT, launch)
+  await settled()
+  const { writeInput } = openTerminal.mock.calls.at(-1)![1]
+  await writeInput(encode('discard me'))
+  await writeInput(encode('\x03kept\r'))
+  await requests[0]!.open()
+  await opening
+  expect(requests[0]!.io.sent).toEqual(['\x03kept\r'])
+  terminals.dispose()
+})
+
+test('closing or losing a window before its port opens drops the launch and queued input', async () => {
+  const { terminals, requests, open } = boot()
+  for (const end of ['close', 'exit', 'shutdown']) {
+    const opening = terminals.open(MAIN_OUTPUT, launch)
+    await settled()
+    const { writeInput } = openTerminal.mock.calls.at(-1)![1]
+    const request = requests.at(-1)!
+    await writeInput(encode('lost'))
+    if (end === 'close') await terminals.close(open[0]!)
+    if (end === 'exit') request.callbacks.onExited()
+    if (end === 'shutdown') terminals.disposeWindows()
+    await request.open()
+    await opening
+    expect(request.io.sent).toEqual([])
+    expect(open).toEqual([])
+  }
+  terminals.dispose()
+})
+
+test('a guarded close waits for consent and is cancelled by an independent exit', async () => {
+  const { terminals, requests, open } = boot()
+  const answer = Promise.withResolvers<boolean>()
+  const confirmClose = mock((_signal: AbortSignal) => answer.promise)
+  const opening = terminals.open(MAIN_OUTPUT, { ...launch, confirmClose })
+  await settled()
+  const request = requests[0]!
+  await request.open()
+  const id = (await opening)!
+  const closing = terminals.close(id)
+  await terminals.close(id)
+  expect(confirmClose).toHaveBeenCalledTimes(1)
+  expect(request.closed).toBe(false)
+  expect(open).toEqual([id])
+  request.callbacks.onExited()
+  expect(confirmClose.mock.calls[0]![0].aborted).toBe(true)
+  answer.resolve(true)
+  await closing
+  expect(request.closed).toBe(false)
+  expect(open).toEqual([])
+  terminals.dispose()
+})
+
+test('cancelling a terminal close leaves the program running until the next confirmed close', async () => {
+  const { terminals, requests, open } = boot()
+  const confirmClose = mock(async () => true).mockResolvedValueOnce(false)
+  const opening = terminals.open(MAIN_OUTPUT, { ...launch, confirmClose })
+  await settled()
+  const request = requests[0]!
+  await request.open()
+  const id = (await opening)!
+  await terminals.close(id)
+  expect(open).toEqual([id])
+  expect(request.closed).toBe(false)
+  await terminals.close(id)
+  expect(request.closed).toBe(true)
+  expect(open).toEqual([])
+  terminals.dispose()
+})
+
 test('a promptless window reports refused typing without printing or starting the shell', async () => {
   const { terminals, requests, reports, open } = boot()
   terminals.first!.refused()

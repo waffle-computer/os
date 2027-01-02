@@ -24,3 +24,11 @@ export function consoleFailed({ error, errno: code, file }: ShellFailure): strin
   if (code === WasiErrno.EAGAIN) return `${BUSY} Try again.`
   return sentences(SHELL_FAILED, error)
 }
+
+export function refusal(title: string, reason?: string, code?: unknown): string {
+  if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
+  if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
+    return "There's no room for another terminal. Close a terminal, app or running program and try again."
+  }
+  return sentences(`${title} could not open.`, reason)
+}

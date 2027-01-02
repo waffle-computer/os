@@ -6,6 +6,7 @@ import type { CardPicker } from './card-picker'
 import type { FilesModel } from './files'
 import type { Settings, Preferences } from './preferences'
 import type { InstalledProgram } from './programs'
+import type { TerminalApp } from './terminal-apps'
 
 export const App = {
   Terminal: 'Terminal',
@@ -53,8 +54,9 @@ export interface DesktopHost {
   readonly prefs: Preferences
   files(): FilesModel | undefined
   programs?(): readonly InstalledProgram[]
+  terminalApps?(phone: boolean): readonly TerminalApp[]
   canOpenTerminal(): boolean
-  newTerminal(): void
+  newTerminal(app?: TerminalApp): void
   openEditor?(): void
   progress?(): string
   restoreFocus(): void

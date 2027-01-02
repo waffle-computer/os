@@ -93,6 +93,24 @@ export function menuItems(d: Desktop, target: string | null) {
     spaces.current().presentation === output.presentation
   const windows = wm.engine.frame.get().windows
   const selected = target === null ? undefined : spaces.capture(target)
+  const apps = [App.Files, App.Settings, App.Editor, App.Terminal].map<CommandItem>((app) => ({
+    title: app,
+    icon: CommandIcon[app],
+    image: appIcons[app],
+    available: createMemo(() => clients.available(app)),
+    run: () => clients.open(app),
+  }))
+  for (const app of d.services.terminalApps?.(phone) ?? []) {
+    apps.push({
+      title: app.title,
+      icon: CommandIcon.Terminal,
+      hint: 'New terminal',
+      available: () => d.services.canOpenTerminal(),
+      run: () => {
+        if (current()) d.services.newTerminal(app)
+      },
+    })
+  }
   const list = commandList({
     target,
     execute: (id, windowId) => {
@@ -100,13 +118,7 @@ export function menuItems(d: Desktop, target: string | null) {
       wm.views.executeCommand(d.doc, id, windowId)
     },
     lock: spaces.primary ? () => d.show(Panel.Lock) : undefined,
-    apps: [App.Files, App.Settings, App.Editor, App.Terminal].map((app) => ({
-      title: app,
-      icon: CommandIcon[app],
-      image: appIcons[app],
-      available: createMemo(() => clients.available(app)),
-      run: () => clients.open(app),
-    })),
+    apps,
     settings: (spaces.primary ? Object.values(SettingsPage) : []).map((page) => ({
       title: page,
       run: () => clients.openSettings(page),
