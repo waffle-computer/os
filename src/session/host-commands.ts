@@ -30,6 +30,7 @@ export interface StatusSnapshot {
   readonly total: number
   readonly installed: number
   readonly pending: number
+  readonly onDemand: number
   readonly failed: number
   readonly image: string
   readonly generation: string
@@ -101,11 +102,12 @@ export interface HostCommandWriter {
 export function formatStatusLines(snapshot: StatusSnapshot): string {
   const { backend, installed, total, pending, failed, image, held, cols, rows, storage } = snapshot
   const { usage, quota } = storage.estimate ?? {}
+  const idle = snapshot.onDemand ? `, ${snapshot.onDemand} on demand` : ''
   const lines = [
     `/home/user on ${backend.toUpperCase()}`,
     `Storage: ${usage ?? 'unknown'} bytes used, ${quota ?? 'unknown'} bytes quota`,
     `Persisted: ${storage.persisted ?? 'unknown'}`,
-    `Programs: ${installed}/${total} installed, ${pending} pending, ${failed} failed`,
+    `Programs: ${installed}/${total} installed, ${pending} pending, ${failed} failed${idle}`,
     `Image: ${image}`,
   ]
   for (const id of held) {

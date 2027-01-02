@@ -4,6 +4,8 @@ A page can request a Worker or a module long after it opens. Each preview keeps 
 
 Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"` with an empty destination outside the build tree. Run `bun server.ts` from the staged directory. Staging rejects builds mixed with standalone desktop output, tests or example programs. Rebuild the site to get a clean `dist` directory.
 
+For a private build, write the site to a fresh directory outside the checkout. Pass that directory as `sourceDir` to [`stagePreview`](../scripts/stage-preview.ts). Keep both directories private. Never use a private stage as `--previous` for a public preview. The server would still serve the retained files.
+
 ## When an open page loses a file
 
 If startup fails, the page checks the URL of a required script, stylesheet or terminal Wasm file. A 404 from a different build offers **Reload**. Reload keeps the page URL, shell choice and workspace. An offline request or a Worker error without an attributable URL keeps the usual diagnostic. If a speculative request for a [first file](architecture/owners.md#first-files) fails, the code that needs it tries again. Only that second failure can trigger a check.
@@ -33,8 +35,8 @@ Start a fresh stage when replacing a standalone desktop or a preview that suppli
    bun run preview:stage "$next" --previous "$previous"
    ```
 
-3. Check the whole stage, including the server, metadata and compressed files. Staging allows up to 10,000 files and 256 MiB expanded. Check the packed upload against the same byte limit. Discard incomplete stages.
-4. Keep the same command and port. For a Mesh update use `--max-size 256MiB` and `--expected-generation` with the generation recorded before download. On conflict, download the new workspace and stage again in an empty directory. Check readiness, the served build ID and a retained asset before removing scratch.
+3. Measure the complete stage, including the server, metadata, retained assets and compressed files. Staging allows up to 10,000 files. The index and inventory must each fit in 1 MiB. Discard incomplete stages.
+4. For Mesh, set `--max-size` to a finite value that covers both the expanded stage and the packed upload. Mesh checks both sizes on create and update. Keep the same command and port. Pass the generation recorded before download to `--expected-generation`. On conflict, download the new workspace and stage again in an empty directory. Check readiness, the served build ID and a retained asset before removing scratch.
 
 ## First update of an unstamped preview
 

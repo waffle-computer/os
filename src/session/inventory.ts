@@ -16,7 +16,7 @@ import {
   type Image,
   type Manifest,
 } from './catalog'
-import { conflict, decode, digest, Kind, names, owned, stat } from './disk'
+import { conflict, decode, digest, Kind, names, owned, readImageFile, stat } from './disk'
 
 export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
@@ -174,11 +174,12 @@ async function matches(
   base: string,
   file: FileRecord,
   entry: Entry | undefined,
+  signal?: AbortSignal,
 ) {
   if (!entry || !owned(entry, Kind.File, file.mode) || entry.size !== BigInt(file.bytes))
     return false
   if (entry.pending) return file.mode === Mode.Executable
-  const { bytes, version } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
+  const { bytes, version } = await readImageFile(root, base + file.path, file.bytes, signal)
   if (
     file.path === FASTFETCH_CONFIG_PATH &&
     (version.file !== entry.version.file || version.metadata !== entry.version.metadata)
@@ -235,7 +236,7 @@ export async function inspect(
     const approved =
       file.path !== FASTFETCH_CONFIG_PATH ||
       (!changes.has(file.path) && approvedProfile(image, file))
-    if (!approved || !(await matches(root, base, file, entry))) {
+    if (!approved || !(await matches(root, base, file, entry, signal))) {
       changes.add(file.path)
       continue
     }
@@ -254,7 +255,7 @@ export async function inspect(
     const file = record.files.find((file) => file.path === alias.target)
     if (!file) continue
     const source = { ...file, path: alias.path }
-    if (!(await matches(root, base, source, entry))) continue
+    if (!(await matches(root, base, source, entry, signal))) continue
     const files = entry?.pending ? pending : verified
     files.set(alias.target, source)
   }

@@ -69,11 +69,14 @@ export class Provisioner {
   private installed(unit: Unit) {
     return !this.pending.has(unit)
   }
+  private idle(unit: Unit, target: Target) {
+    return unit.onDemand && !target.existing && !this.jobs.get(unit)?.has(target)
+  }
   private state(unit: Unit) {
-    if (this.installed(unit)) return { kind: ProgramState.Installed }
-    const failure = this.pending.get(unit)?.failure
-    if (!failure) return { kind: ProgramState.Pending }
-    return { kind: ProgramState.Failed, reason: describe(failure.error) }
+    const target = this.pending.get(unit)
+    if (!target) return { kind: ProgramState.Installed }
+    if (target.failure) return { kind: ProgramState.Failed, reason: describe(target.failure.error) }
+    return { kind: this.idle(unit, target) ? ProgramState.OnDemand : ProgramState.Pending }
   }
   list() {
     return this.image.units.map((unit) => ({
@@ -88,12 +91,17 @@ export class Provisioner {
     const total = this.image.units.length
     const installed = total - this.pending.size
     let failed = 0
-    for (const target of this.pending.values()) if (target.failure) failed++
+    let onDemand = 0
+    for (const [unit, target] of this.pending) {
+      if (target.failure) failed++
+      else if (this.idle(unit, target)) onDemand++
+    }
     return {
       total,
       installed,
       failed,
-      pending: total - installed - failed,
+      onDemand,
+      pending: total - installed - failed - onDemand,
       image: this.image.id,
       generation: this.record.generation,
       held: this.held,
@@ -141,7 +149,9 @@ export class Provisioner {
   }
   private scheduleMissing() {
     if (!this.automatic) return
-    for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
+    for (const [unit, target] of this.pending) {
+      if (!target.failure && !this.idle(unit, target)) this.enqueue(unit, target)
+    }
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
     this.promoteDemanded()
@@ -379,7 +389,7 @@ export class Provisioner {
       materialized.push(item.key)
     }
     if (this.automatic) this.scheduleMissing()
-    else this.scheduleDemanded()
+    this.scheduleDemanded()
     if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal)
