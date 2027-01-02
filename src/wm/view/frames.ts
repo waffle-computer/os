@@ -24,7 +24,7 @@ import type { DragPoint, HeldWindow } from '../sensors/pointer'
 import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { ColumnScroll } from './column-scroll'
-import { isHiddenByCover, updateCoverage } from './coverage'
+import { type Box, isBoxCovered, isHiddenByCover, updateCoverage } from './coverage'
 import { FocusReveal, sameFocusPlacement } from './focus-reveal'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
@@ -41,7 +41,7 @@ import {
   writeFrame,
 } from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
-import { FrameShownObserver, isFrameShown } from './shown'
+import { COVERED, FrameShownObserver, isFrameShown } from './shown'
 import { WindowDrag, type HeldPose } from './window-drag'
 
 export interface MountLookup {
@@ -51,6 +51,7 @@ export interface MountLookup {
 export interface FrameViewActions {
   /** Runs commands and draws their frame before returning. */
   run(commands: readonly WmCommand[]): void
+  afterRun(action: () => void): void
   /** Whether the engine would run `command` now. */
   allows(command: ArrangeCommand): boolean
   /** A client can leave the desktop before the frame reaches the DOM. */
@@ -351,6 +352,16 @@ export class FrameView {
     return this.#phoneConfig !== null
   }
 
+  /** A focus effect can draw the new layout. Wait for it to finish before requesting a close. */
+  #bindClose(id: string, signal: AbortSignal): () => void {
+    const nodes = this.#frames.get(id)
+    return () =>
+      this.#actions.afterRun(() => {
+        if (signal.aborted || !nodes || nodes.retired || this.#frames.get(id) !== nodes) return
+        this.#actions.close(id)
+      })
+  }
+
   #ensurePhone(): PhoneView | null {
     if (this.#phone) return this.#phone
     const config = this.#phoneConfig
@@ -368,6 +379,7 @@ export class FrameView {
           if (!signal.aborted) actions.newTerminal()
         },
         frame: (id) => this.#frames.get(id)?.frame,
+        bindClose: (id) => this.#bindClose(id, signal),
         animated: () => this.#motion.enabled,
         layoutApplied: () => {
           if (!signal.aborted) actions.layoutApplied()
@@ -934,8 +946,10 @@ export class FrameView {
     const hit = this.hit(target)
     if (!hit) return
     const { windowId: id, part } = hit
-    if (part !== WmPart.Control && !isAction(part) && this.#actions.focusedId() !== id)
-      this.#actions.focus(id, this.#tookOver(event.relatedTarget, id))
+    if (this.#actions.focusedId() !== id) {
+      if (part === WmPart.Control || isAction(part)) this.#revealControl(hit, target)
+      else this.#actions.focus(id, this.#tookOver(event.relatedTarget, id))
+    }
 
     const nodes = this.#frames.get(id)
     const output = this.#output
@@ -955,6 +969,47 @@ export class FrameView {
       moving: () => this.#motion.moving(nodes.frame),
       place: (command) => this.#actions.run([command]),
     })
+  }
+
+  /** Leave visible controls alone. If raising the window focused its client, give Tab its target back. */
+  #revealControl(hit: PartHit, target: EventTarget | null): void {
+    const control = this.#doc.activeElement as HTMLElement | null
+    if (!control || control !== target || !this.#obscuredControl(hit.windowId, control)) return
+    this.#actions.focus(hit.windowId, false)
+    const nodes = this.#frames.get(hit.windowId)
+    if (nodes?.body.contains(this.#doc.activeElement) && this.hit(control) === hit)
+      control.focus({ preventScroll: true })
+  }
+
+  /** A pinned fill hides even columns outside its rectangle. The active column can sit above it. */
+  #obscuredControl(id: string, control: HTMLElement): boolean {
+    const nodes = this.#frames.get(id)
+    if (!nodes?.view) return false
+    if (nodes.frame.hasAttribute(COVERED)) return true
+    if (this.#output?.layout === LayoutMode.Floating)
+      return this.#behindFloatingWindows(nodes.frame, nodes.view, control)
+    if (!this.#output?.scrollPinned || this.#output.activeId === id) return false
+    return !nodes.view.maximized && !nodes.view.fullscreen
+  }
+
+  /** A hit on another live frame distinguishes overlap from clipping. Leave exposed edges alone. */
+  #behindFloatingWindows(frame: HTMLElement, view: WindowView, control: HTMLElement): boolean {
+    if (this.#stripPressed || this.#drag || this.#motion.moving(frame)) return false
+    const box = control.getBoundingClientRect()
+    if (!box.width || !box.height) return false
+    const hit = this.hit(this.#doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    if (!hit) return false
+    const front = this.#frames.get(hit.windowId)!.frame
+    if (front === frame || this.#motion.moving(front)) return false
+    return isBoxCovered(box, this.#stillFramesAbove(view))
+  }
+
+  #stillFramesAbove({ zIndex }: WindowView): Box[] {
+    return Array.from(this.#frames.values())
+      .filter(
+        ({ frame, view }) => view?.visible && view.zIndex > zIndex && !this.#motion.moving(frame),
+      )
+      .map(({ frame }) => frame.getBoundingClientRect())
   }
 
   /** The content of `id` is there and takes the focus from its stand-in. The user picked nothing. */

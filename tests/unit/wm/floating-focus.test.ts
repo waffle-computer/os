@@ -168,6 +168,36 @@ test('a Tab to a visible control in an in-bounds app needs no measurement', () =
   expect(pending).toHaveLength(0)
 })
 
+test('Tab raises a covered app and keeps its title button focused when the client takes focus', () => {
+  const { h, control, focus, pending } = floating()
+  h.engine.run([placeAt(APP, 120, 80)])
+  h.mount(addTerminal('cover', { requested: { maximized: true } }))
+  expect(h.views.isShown(APP)).toBe(false)
+  const flush = h.onEffect
+  h.onEffect = (name) => {
+    flush?.(name)
+    if (name === 'focusChanged') control.focus()
+  }
+  const close = h.part(APP, 'wos-win-close')
+  focus(close)
+  expect(h.engine.focusedId).toBe(APP)
+  expect(h.views.isShown(APP)).toBe(true)
+  expect(h.doc.activeElement).toBe(close)
+  expect(pending).toHaveLength(0)
+})
+
+test('Tab still reveals a clipped title button in the already focused app', () => {
+  const { h, focus, report, position } = floating()
+  const close = h.part(APP, 'wos-win-close')
+  Object.assign(close, { matches: () => true })
+  const dropped = position()
+  focus(close)
+  report()
+  expect(position()).toEqual({ ...dropped, x: viewport.width - dropped.width })
+  expect(h.doc.activeElement).toBe(close)
+  expect(h.log.focusRefreshed).toEqual([])
+})
+
 test('an offscreen control on the left reveals the window without changing its height or y', () => {
   const { h, focus, report, position } = floating()
   h.engine.run([placeAt(APP, -200, 400)])

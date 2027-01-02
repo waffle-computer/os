@@ -9,7 +9,7 @@ import {
 import type { OutputView, WmFrame } from '../engine/frame'
 import { LayoutConst, sameRect } from '../engine/geometry'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
-import { Presentation, ShellMode } from '../engine/model'
+import { Presentation } from '../engine/model'
 import { sameIds } from '../engine/order'
 import {
   GestureEndKind,
@@ -330,7 +330,7 @@ export class PhoneView {
   render(frame: WmFrame, output: OutputView): void {
     const app = output.appRect
     if (output.presentation !== Presentation.Single || !app) {
-      this.#deactivate(frame, frame.shell === ShellMode.Desktop ? output : undefined)
+      this.#deactivate(frame, output)
       return
     }
     const wasActive = this.#active

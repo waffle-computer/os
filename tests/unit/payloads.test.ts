@@ -772,7 +772,7 @@ test('pkg clean confirmed during a library switch retires only the reviewed imag
     await rooted(await disk, async (root) => {
       expect(await stat(root, imagePath(generation))).toBeUndefined()
       expect(decode((await root.readFile(other)).bytes)).toBe('keep')
-      expect((await root.readFile(imagePath(after.generation) + PYTHON_ARGV0)).bytes).toEqual(
+      expect((await root.readFile(imagePath(after.generation) + PYTHON_PATH)).bytes).toEqual(
         py.bytes,
       )
     })

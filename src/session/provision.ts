@@ -468,7 +468,7 @@ export class Provisioner {
   }
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
-      const review = await this.exclusive(() => {
+      const review = await this.exclusive(async () => {
         signal.throwIfAborted()
         if (!this.held.includes(id)) return
         return rooted(this.fs, (root) =>

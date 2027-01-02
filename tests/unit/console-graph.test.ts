@@ -110,7 +110,7 @@ function fixture() {
     [GRAPHICS]: asset(GRAPHICS),
     [CSS]: asset(CSS),
   }
-  for (const name of ['ghostty-vt', 'bridge', 'wafflify', 'canvas-compose']) {
+  for (const name of ['ghostty-vt', 'bridge', 'wafflify', 'kernel', 'kernel-lanes', 'exchange', 'canvas-compose']) {
     const file = 'assets/' + name + '-hash.wasm'
     bundle[file] = asset(file, name + '.wasm')
   }
@@ -123,6 +123,8 @@ test('Worker chunks and Wasm have exact URL ownership even when names coincide',
   expect(graph.allowed).toContain('/' + WORKER)
   expect(graph.allowed).toContain('/' + EXTRA)
   expect(graph.allowed).toContain('/' + CSS)
+  expect(graph.allowed).toContain('/assets/kernel-hash.wasm')
+  expect(graph.allowed).toContain('/assets/exchange-hash.wasm')
   expect(graph.forbidden).toEqual([
     '/assets/canvas-compose-hash.wasm',
     '/' + DESKTOP,

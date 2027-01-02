@@ -173,7 +173,7 @@ export function consoleGraph(
   workers: WorkerGraph,
 ): ConsoleGraph {
   const shared = consoleChunks(bundle, entry)
-  for (const name of EMULATOR.concat('wafflify.wasm')) shared.add(findAsset(bundle, name))
+  for (const name of EMULATOR.concat('wafflify.wasm', 'kernel.wasm', 'kernel-lanes.wasm', 'exchange.wasm')) shared.add(findAsset(bundle, name))
   const allowed: string[] = []
   const forbidden: string[] = []
   for (const item of Object.values(bundle)) {

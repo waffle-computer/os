@@ -248,7 +248,7 @@ export class Desktop {
   }
 
   adopt(id: string, edge: ResizeEdgeValue | null): boolean {
-    return this.#views.adopt(id, edge)
+    return this.views.adopt(id, edge)
   }
 
   placeOf(id: string): WindowPlace | null {

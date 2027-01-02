@@ -7,7 +7,6 @@ import {
   RELEASE_SCHEMA,
   RELEASE_TAG,
   sha256Hex,
-  WASM_MEDIA_TYPE,
   type CatalogRequirement,
   type ProgramReleaseCatalog,
 } from '../../scripts/release-pin'
@@ -27,7 +26,7 @@ import {
 } from '../../src/session/catalog'
 import { fetchPayload } from '../../src/session/download'
 import { buildRawTarEntry, buildTar } from './fixtures/python-archive'
-import { receipt } from './fixtures/receipt'
+import { catalogProgram } from './fixtures/catalog-program'
 
 const signal = new AbortController().signal
 const options = { family: FASTFETCH, name: 'config', mountPath: FASTFETCH_CONFIG_MOUNT }
@@ -38,22 +37,14 @@ const expected = {
 }
 
 function executable(id: string) {
-  const wasm = id + '.wasm'
-  const output = { bytes: id.length, sha256: sha256Hex(id) }
-  const program = {
-    id,
-    path: '/usr/bin/' + id,
-    target: 'wasm32-wasip1',
-    aliases: [] as string[],
-    copies: [],
-    wasm,
-    prepared: receipt(output),
-  }
-  return { program, artifact: { filename: wasm, mediaType: WASM_MEDIA_TYPE, ...output } }
+  const { program, artifacts } = catalogProgram(id, { bytes: id.length, sha256: sha256Hex(id) })
+  program.target = 'wasm32-wasip1'
+  program.aliases = []
+  return { program, artifacts }
 }
 
 function fixture() {
-  const { program, artifact: wasm } = executable(FASTFETCH)
+  const { program, artifacts } = executable(FASTFETCH)
   const text = 'x'.repeat(expected.bytes)
   const { compressed, descriptor: tar } = buildTar([[member, text]], options)
   const artifact = {
@@ -80,7 +71,7 @@ function fixture() {
   const family = {
     name: FASTFETCH,
     programs: [program],
-    artifacts: [wasm, artifact],
+    artifacts: artifacts.concat(artifact),
     payloads: [payload],
     requires: [] as CatalogRequirement[],
   }
@@ -88,7 +79,7 @@ function fixture() {
   const consumer = {
     name: other.program.id,
     programs: [other.program],
-    artifacts: [other.artifact],
+    artifacts: other.artifacts,
     payloads: [] as (typeof payload)[],
     requires: [] as CatalogRequirement[],
   }
@@ -105,6 +96,7 @@ function fixture() {
       waffleHostInterface: HOST_INTERFACE,
     },
     baseFamilies: [],
+    shellFamilies: [],
     families: [family, consumer],
   } satisfies ProgramReleaseCatalog
   return {
@@ -112,7 +104,6 @@ function fixture() {
     family,
     consumer,
     program,
-    wasm,
     other,
     artifact,
     payload,
@@ -156,8 +147,9 @@ const invalid: [string, (value: Fixture) => void][] = [
   ['wrong program path', ({ program }) => Object.assign(program, { path: '/bin/fastfetch' })],
   [
     'wrong binary',
-    ({ program, wasm }) => {
-      program.wasm = wasm.filename = 'different.wasm'
+    ({ program, family }) => {
+      program.wasm = 'different.wasm'
+      Object.assign(family.artifacts[0]!, { filename: program.wasm })
     },
   ],
   ['missing payload', ({ family }) => family.payloads.pop()],
