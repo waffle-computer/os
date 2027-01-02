@@ -120,7 +120,7 @@ test('early typing survives reattachment while the console opens, with one start
     held.release()
   }
   await ready(page)
-  await expect.poll(() => screen(page)).toContain('echo early\nearly\n~\n❯')
+  await expect.poll(() => screen(page)).toContain('echo early\nearly\n\n~ ❯')
   const session = await current(page)
   await page.getByRole('button', { name: 'Shut down' }).click()
   await expect(page.getByText('Host stopped')).toBeVisible({ timeout: 60000 })
@@ -173,7 +173,7 @@ test('a detached follower takes over once and resumes the shell it already start
   await expect
     .poll(() => session.evaluate((s) => s.state.phase), { timeout: 60_000 })
     .toBe(Phase.Ready)
-  await expect.poll(() => screen(other), { timeout: 60_000 }).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(other), { timeout: 60_000 }).toMatch(/~ ❯$/)
   const first = await session.evaluate((s) => s.state.bootId)
   expect(first).toBeDefined()
   await expect(other.getByRole('status')).toBeEmpty()
@@ -222,7 +222,7 @@ test('accepted input crosses a detached first boot without a second input path',
   }
   await expect
     .poll(() => screen(page), { timeout: 60_000 })
-    .toContain('echo accepted\naccepted\n~\n❯')
+    .toContain('echo accepted\naccepted\n\n~ ❯')
   await page.getByRole('button', { name: 'Custom shell' }).click()
   await ready(page)
   await expect(page.locator('strong[data-client]')).toHaveCount(1)

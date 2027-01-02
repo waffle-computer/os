@@ -118,7 +118,7 @@ test('a command typed as soon as a terminal exists runs once, after the prompt',
   const { before, readiness, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
   expect(readiness).toBe(ShellReadiness.Ready)
-  expect(await shownUntilPrinted(output)).toBe(`~\n❯ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toBe(`\n~ ❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -129,7 +129,7 @@ test('Ctrl+C before the prompt takes back what came first and nothing after it',
   const keys = [`${TAKEN_BACK}\r`, CTRL_C, `${COMMAND}\r`]
   const { before, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
-  expect(await shownUntilPrinted(output)).toBe(`~\n❯ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toBe(`\n~ ❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -139,7 +139,7 @@ test('a startup file gets the display’s answer while typing is held', async ({
   const { before, output } = await typeAhead(page, [`${COMMAND}\r`])
   expect(before).toBe(ShellReadiness.Starting)
   // The kernel may echo the answer first, as `read` turns echo off only after the query.
-  expect(await shownUntilPrinted(output)).toContain(`cursor 7;3\n~\n❯ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toContain(`cursor 7;3\n\n~ ❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -164,9 +164,9 @@ test('typing on the console as soon as the session runs lands after its prompt',
 }) => {
   await navigate(page, shellUrl('/', ShellMode.Console))
   await typeAtReady(page)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n42\n~\n❯$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n42\n\n~ ❯$/)
   const lines = (await screen(page)).split('\n')
-  expect(lines.slice(-5)).toEqual(['~', `❯ ${COMMAND}`, '42', '~', '❯'])
+  expect(lines.slice(-5)).toEqual(['', `~ ❯ ${COMMAND}`, '42', '', '~ ❯'])
   expect(lines.filter((line) => line.includes(COMMAND))).toHaveLength(1)
   expect(await ran(page)).toBe('run\n')
 })

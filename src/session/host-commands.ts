@@ -114,6 +114,14 @@ export function formatStatusLines(snapshot: StatusSnapshot): string {
     lines.push(`Saved edits in /.waffle/images/${id} (copy files, then run pkg clean)`)
   }
   if (cols !== undefined && rows !== undefined) lines.push(`Terminal: ${cols}x${rows}`)
+  lines.push(
+    '',
+    'Apps    pkg list, pkg install NAME',
+    '        pkg clean',
+    'Files   save, sync',
+    'System  status, reboot, poweroff',
+    'Home    reset (erase home files)',
+  )
   return lines.join('\n') + '\n'
 }
 

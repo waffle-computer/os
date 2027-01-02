@@ -1,10 +1,9 @@
 import { expect, type Page } from '@playwright/test'
-import { command, promptRows, rendered, screen, start, submit } from './console'
+import { command, promptLine, rendered, screen, start, submit } from './console'
 import { watchOutput } from './terminal-output'
 import { closeSession, current, test } from './workspace'
 
-const line = (page: Page, text: string) =>
-  expect.poll(() => promptRows(page)).toEqual(['~', `❯ ${text}`])
+const line = (page: Page, text: string) => expect.poll(() => promptLine(page)).toBe(`~ ❯ ${text}`)
 
 test('moving along a line sends cursor moves instead of redrawing it', async ({ page }) => {
   await start(page)
@@ -33,7 +32,7 @@ for (const keypad of ['off', 'on']) {
     await start(page)
     await using output = await watchOutput(page)
     await submit(page, `bind 'set enable-keypad ${keypad}'; echo kept`)
-    await expect.poll(() => screen(page)).toMatch(/\nkept\n~\n❯$/)
+    await expect.poll(() => screen(page)).toMatch(/\nkept\n\n~ ❯$/)
     expect((await output.take()).includes('\x1b[?1h')).toBe(keypad === 'on')
 
     await page.keyboard.type('abcd')
@@ -63,14 +62,14 @@ test('a long line fills the last column before it wraps, and stays editable', as
   const columns = await owner.evaluate((session) => session.geometry.cols)
   const digits = '0123456789'.repeat(Math.ceil((columns * 2) / 10))
   const rows = (text: string) =>
-    (`❯ ${text}`.match(new RegExp(`.{1,${columns}}`, 'g')) ?? []).join('\n')
+    (`~ ❯ ${text}`.match(new RegExp(`.{1,${columns}}`, 'g')) ?? []).join('\n')
   const shown = (text: string) =>
     expect
       .poll(async () => {
         const all = await screen(page)
-        return all.slice(all.lastIndexOf('~\n❯ '))
+        return all.slice(all.lastIndexOf('~ ❯ '))
       })
-      .toBe('~\n' + rows(text))
+      .toBe(rows(text))
 
   await page.keyboard.type(`echo ${digits}`)
   await shown(`echo ${digits}`)
@@ -84,7 +83,7 @@ test('a long line fills the last column before it wraps, and stays editable', as
   await page.keyboard.press('Enter')
   await expect
     .poll(async () => (await screen(page)).replaceAll('\n', ''))
-    .toContain(`echo A${digits.slice(1)}A${digits.slice(1)}~❯`)
+    .toContain(`echo A${digits.slice(1)}A${digits.slice(1)}~ ❯`)
 })
 
 async function resizeBothWays(page: Page) {
@@ -100,7 +99,7 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await page.keyboard.type('echo middle')
   await page.keyboard.press('ArrowLeft')
   await page.keyboard.press('Control+l')
-  await expect.poll(() => screen(page)).toBe('~\n❯ echo middle')
+  await expect.poll(() => screen(page)).toBe('~ ❯ echo middle')
 
   const { width, height } = page.viewportSize()!
   await page.setViewportSize({ width: Math.round(width / 2), height })
@@ -108,7 +107,7 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await page.keyboard.type('-')
   await line(page, 'echo middl-e')
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n\n~ ❯$/)
 })
 
 test('a resize at the prompt keeps what a background job printed', async ({ page }) => {
@@ -131,13 +130,13 @@ test('a resize keeps a typed command when a startup file replaces PROMPT_COMMAND
   await submit(page, "echo 'PROMPT_COMMAND=(true)' >~/.bashrc")
   // The terminal forgets what the first shell told it, so only the new shell's startup counts.
   await submit(page, String.raw`printf '\ec'; exec bash -l`)
-  await expect.poll(() => screen(page)).toBe('~\n❯')
+  await expect.poll(() => screen(page)).toBe('~ ❯')
   await submit(page, 'for i in 1; do')
   await expect.poll(() => screen(page)).toMatch(/\n> ?$/)
   await page.keyboard.type('echo second')
   await resizeBothWays(page)
   await page.keyboard.type('$i')
-  await expect.poll(() => screen(page)).toBe('~\n❯ for i in 1; do\n> echo second$i')
+  await expect.poll(() => screen(page)).toBe('~ ❯ for i in 1; do\n> echo second$i')
 })
 
 test('text before the prompt, such as a Python environment, stays on its line', async ({
@@ -146,7 +145,7 @@ test('text before the prompt, such as a Python environment, stays on its line', 
   await start(page)
   await submit(page, 'PS1="(env) $PS1"')
   const prompt = async () => (await screen(page)).split('\n').slice(1).join('\n')
-  await expect.poll(prompt).toMatch(/\n\(env\) ~\n❯$/)
+  await expect.poll(prompt).toMatch(/\n\(env\) ~ ❯$/)
   await page.keyboard.type('echo one')
   await resizeBothWays(page)
   await page.keyboard.press('Control+r')
@@ -154,7 +153,7 @@ test('text before the prompt, such as a Python environment, stays on its line', 
   await expect.poll(prompt).toContain("(reverse-i-search)`PS'")
   await page.keyboard.press('Control+g')
   await page.keyboard.type('!')
-  await expect.poll(prompt).toMatch(/PS1="\(env\) \$PS1"\n\(env\) ~\n❯ echo one!$/)
+  await expect.poll(prompt).toMatch(/PS1="\(env\) \$PS1"\n\n\(env\) ~ ❯ echo one!$/)
 })
 
 test('a resize keeps every line of the command being typed', async ({ page }) => {
@@ -164,7 +163,7 @@ test('a resize keeps every line of the command being typed', async ({ page }) =>
   await submit(page, 'echo first$i')
   await expect.poll(() => screen(page)).toMatch(/first\$i\n> ?$/)
   await page.keyboard.type('echo second')
-  const typed = '~\n❯ for i in 1; do\n> echo first$i\n> echo second'
+  const typed = '~ ❯ for i in 1; do\n> echo first$i\n> echo second'
   await expect.poll(() => screen(page)).toContain(typed)
   await resizeBothWays(page)
   await page.keyboard.type('$i')
@@ -218,7 +217,7 @@ async function modifiedEnter(page: Page, mode: string, apple: boolean) {
       await line(page, `echo ${reply}`)
       await page.keyboard.press('Enter')
     }
-    await expect.poll(() => screen(page)).toMatch(new RegExp(`echo ${reply}\\n${reply}\\n~\\n❯$`))
+    await expect.poll(() => screen(page)).toMatch(new RegExp(`echo ${reply}\\n${reply}\\n\\n~ ❯$`))
   }
   const replies = (await screen(page)).split('\n').filter((row) => row.startsWith('run3'))
   expect(replies).toEqual([apple ? 'run3kept' : 'run3'])
@@ -272,7 +271,7 @@ test('Command+Up and Command+Down jump between prompts on a Mac', async ({ page 
   await start(page)
   for (const name of ['first', 'second']) {
     await submit(page, `for i in {1..60}; do echo ${name}$i; done`)
-    await expect.poll(() => screen(page)).toMatch(new RegExp(`\\n${name}60\\n~\\n❯$`))
+    await expect.poll(() => screen(page)).toMatch(new RegExp(`\\n${name}60\\n\\n~ ❯$`))
   }
   await page.keyboard.type('kept')
   const top = async () => (await screen(page)).split('\n').slice(0, 2).join('\n')
@@ -295,9 +294,9 @@ test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
   await page.keyboard.type('echo word')
   await page.keyboard.press('Control+x')
   await page.keyboard.type('0x')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯ cho word$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯ cho word$/)
   await page.keyboard.press('Shift+Enter')
-  await expect.poll(() => screen(page)).toMatch(/cho: command not found\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/cho: command not found\n\n~ ✗$/)
 })
 
 for (const mode of ['emacs', 'vi']) {

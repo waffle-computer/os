@@ -24,7 +24,7 @@
     "@kobalte/core": "2.1.1",
     "@lucide/solid": "1.96.0",
     "@shaulavo/hotkeys": "0.1.1",
-    "@waffle-os/prompt": "https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz",
+    "@waffle-os/prompt": "0.0.2",
     "@waffle-os/runtime": "0.0.215",
     "fuzzysort": "4.1.0",
     "ghostty-webgpu": "0.3.61",

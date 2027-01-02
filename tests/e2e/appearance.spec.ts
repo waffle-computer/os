@@ -50,7 +50,7 @@ async function colors(terminal: Locator) {
 
 async function marker(page: Page) {
   await submit(page, String.raw`printf '\033[41m      \033[0mend\n'`)
-  await expect.poll(() => screen(page)).toMatch(/      end\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/      end\n\n~ ❯$/)
 }
 
 test('console applies the initial palette, changes the live grid and resets on the same canvas', async ({
@@ -70,7 +70,7 @@ test('console applies the initial palette, changes the live grid and resets on t
     return writes
   })
   await submit(page, String.raw`printf '\033]52;c;aGVsbG8=\007done\n'`)
-  await expect.poll(() => screen(page)).toMatch(/\ndone\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/\ndone\n\n~ ❯$/)
   await marker(page)
   expect(await clipboard.jsonValue()).toEqual([])
   await expect.poll(() => colors(terminal)).toEqual(expect.arrayContaining(['123456', 'ff8585']))

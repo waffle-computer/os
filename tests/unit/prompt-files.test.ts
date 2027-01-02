@@ -1,6 +1,5 @@
 import { rejects } from 'node:assert/strict'
 import { afterEach, expect, test } from 'bun:test'
-import { type Image, PYTHON } from '../../src/session/catalog'
 import { rooted } from '../../src/session/disk'
 import { ShellPrompt } from '../../src/session/terminals/prompt'
 import { promptFiles } from '../../src/session/terminals/prompt-files'
@@ -55,7 +54,6 @@ test('new edits defer a lookup and a retired command never borrows the filesyste
         return fs.root(...args)
       },
     },
-    { units: [] },
     lifetime.signal,
   )
   const retired = new AbortController()
@@ -94,11 +92,13 @@ test('new edits defer a lookup and a retired command never borrows the filesyste
 test('a command can retire a large listing while another terminal finishes its own prompt', async () => {
   const { fs, lifetime } = await setup()
   const cwd = '/home/user/project'
-  await fs.mkdirp(cwd)
-  await fs.mkdirp('/home/user/other')
-  await fs.writeFile('/home/user/other/pyproject.toml', '')
+  for (const path of [cwd, '/home/user/other']) {
+    await fs.mkdirp(path + '/.git/refs/heads')
+    await fs.writeFile(path + '/.git/config', '[core]\nrepositoryformatversion = 0\n')
+    await fs.writeFile(path + '/.git/HEAD', 'ref: refs/heads/fruit\n')
+  }
   for (let i = 0; i < 100; i++) await fs.writeFile(cwd + '/file-' + i, '')
-  const boot = new ShellPrompt(fs, { units: [{ name: PYTHON }] } as Image, lifetime.signal)
+  const boot = new ShellPrompt(fs, lifetime.signal)
   const command = new AbortController()
   const scanning = Promise.withResolvers<void>()
   let editing = false
@@ -126,14 +126,14 @@ test('a command can retire a large listing while another terminal finishes its o
     signal: lifetime.signal,
     lastEdit: () => 0,
     update(text) {
-      if (text.includes('Python')) other.resolve()
+      if (text.includes('fruit')) other.resolve()
     },
   })
   await other.promise
   command.abort()
 }, 30_000)
 
-test('one live request combines an unborn branch, operation, untracked files and Python', async () => {
+test('only the folder, literal branch and worktree status appear in the prompt', async () => {
   const { fs, lifetime } = await setup()
   const cwd = '/home/user/$(touch BAD)'
   await fs.mkdirp(cwd + '/.git/refs/heads')
@@ -141,7 +141,7 @@ test('one live request combines an unborn branch, operation, untracked files and
   await fs.writeFile(cwd + '/.git/HEAD', 'ref: refs/heads/$(id)-`date`\n')
   await fs.writeFile(cwd + '/.git/MERGE_HEAD', 'merge')
   await fs.writeFile(cwd + '/pyproject.toml', '[project]\n')
-  const boot = new ShellPrompt(fs, { units: [{ name: PYTHON }] } as Image, lifetime.signal)
+  const boot = new ShellPrompt(fs, lifetime.signal)
   const done = Promise.withResolvers<string>()
   const results: string[] = []
   boot.render({
@@ -153,11 +153,13 @@ test('one live request combines an unborn branch, operation, untracked files and
     update(text) {
       const line = text.replace(new RegExp(ESCAPE + '\\[[0-9;]+m', 'g'), '')
       results.push(line)
-      if (line.includes('[?]') && line.includes('Python v3.15')) done.resolve(line)
+      if (line.includes('? ')) done.resolve(text)
     },
   })
   const line = await done.promise
-  expect(line).toContain('$(touch BAD) on ⎇ $(id)-`date` (MERGING) [?] via Python v3.15')
+  expect(line).toBe(
+    '\x1b[1;38;5;4m$(touch BAD)\x1b[0m \x1b[3;38;5;5m$(id)-`date`\x1b[0m \x1b[38;5;3m? \x1b[0m',
+  )
   expect(results.every((value) => !value.includes('\n'))).toBe(true)
 }, 30_000)
 

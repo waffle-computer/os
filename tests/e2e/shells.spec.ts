@@ -47,9 +47,9 @@ const Shell = {
 } as const
 
 const Prompt = {
-  Login: /~\n❯$/,
+  Login: /~ [❯✗]$/,
   Dash: /(?:^|\n)\$$/,
-  Bash: /~\n❯$/,
+  Bash: /~ [❯✗]$/,
 } as const
 
 const Color = {
@@ -218,7 +218,7 @@ test.describe('lazy materialization', () => {
       await expect.poll(download.waiting).toBe(1)
 
       grepHold.release()
-      await waitForOutput(page, 'hi\n~\n❯')
+      await waitForOutput(page, 'hi\n\n~ ❯')
       await expect
         .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
         .toMatchObject({ installed: TOTAL_PROGRAMS, total: TOTAL_PROGRAMS, pending: 0, failed: 0 })
@@ -303,7 +303,7 @@ test.describe('lazy materialization', () => {
       await expect.poll(stdlibRequests).toBe(1)
 
       stdlibHold.release()
-      await waitForOutput(page, '42\n~\n❯')
+      await waitForOutput(page, '42\n\n~ ❯')
       expect(await owner.evaluate((s) => s.status())).toMatchObject({
         installed: TOTAL_PROGRAMS,
         total: TOTAL_PROGRAMS,

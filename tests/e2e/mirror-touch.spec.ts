@@ -33,7 +33,7 @@ async function selected(page: Page, name: string, marker: string) {
   await mirrorReady(page)
   await expect(page.locator('#console textarea:visible')).toBeFocused()
   await softCommand(page, `echo ${marker}-$term`)
-  await expect.poll(() => screen(page)).toContain(`\n${marker}-${name}\n~\n❯`)
+  await expect.poll(() => screen(page)).toContain(`\n${marker}-${name}\n\n~ ❯`)
 }
 
 test('Next terminal cycles by touch and keeps typing on a surviving shell after removal', async ({
@@ -53,7 +53,7 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
   await expectGrants(other, 3)
   await mirrorReady(other)
   const names = ['one', 'two', 'three']
-  await expect.poll(() => screen(other)).toMatch(/\n(one|two|three)\n~\n❯$/)
+  await expect.poll(() => screen(other)).toMatch(/\n(one|two|three)\n\n~ ❯$/)
   const text = await screen(other)
   const first = names.find((name) => text.includes(`\n${name}\n`))!
   const from = names.indexOf(first)
@@ -66,7 +66,7 @@ test('Next terminal cycles by touch and keeps typing on a surviving shell after 
 
   await softCommand(other, 'exit')
   await expectGrants(other, 2)
-  await expect.poll(() => screen(other)).toMatch(/\ncycle-(one|two|three)\n~\n❯$/)
+  await expect.poll(() => screen(other)).toMatch(/\ncycle-(one|two|three)\n\n~ ❯$/)
   const left = await screen(other)
   const active = names.find((name) => left.includes(`cycle-${name}`))!
   const survivor = names.find((name) => name !== active && name !== first)!
@@ -125,7 +125,7 @@ test('removing a background terminal preserves the selected one’s armed Ctrl k
   await openTerminalWindow(page, desktop)
   await expect(next(other)).toBeVisible()
   await expectGrants(other, 2)
-  await expect.poll(() => screen(other)).toContain('\nfirst-grant\n~\n❯')
+  await expect.poll(() => screen(other)).toContain('\nfirst-grant\n\n~ ❯')
   await mirrorReady(other)
   // Start the guest from the follower so the first Ctrl+D does not also transfer the PTY size.
   await raw(page, other)
@@ -162,7 +162,7 @@ for (const pick of [false, true]) {
     await mirrorReady(other)
     const { focusedId, windowIds } = await snapshot(other)
     const target = pick ? windowIds.find((id) => id !== focusedId)! : focusedId!
-    await expect.poll(() => screen(other)).toMatch(/\n(one|two)\n~\n❯$/)
+    await expect.poll(() => screen(other)).toMatch(/\n(one|two)\n\n~ ❯$/)
     const first = (await screen(other)).includes('\none\n')
     const expected = first !== pick ? 'one' : 'two'
     await appPill(other).tap()

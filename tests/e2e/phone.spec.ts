@@ -90,9 +90,9 @@ test('a phone shows one app between the status bar, handle, touch keys and taskb
   // The keys type into the app in front.
   await command(page, 'echo PHONE_KEYS_OK', 'PHONE_KEYS_OK')
   await keys(page).getByRole('button', { name: '↑', exact: true }).tap()
-  await expect.poll(() => screen(page)).toMatch(/~\n❯ echo PHONE_KEYS_OK$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯ echo PHONE_KEYS_OK$/)
   await keys(page).getByRole('button', { name: 'Ctrl-C', exact: true }).tap()
-  await expect.poll(() => screen(page)).toMatch(/PHONE_KEYS_OK\^C\n~\n❯$/)
+  await expect.poll(() => screen(page)).toMatch(/PHONE_KEYS_OK\^C\n\n~ ✗$/)
 })
 
 test('the handle switches apps and opens the overview; cards pick, close and open apps', async ({
@@ -155,7 +155,7 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   await page.touchscreen.tap(plus.x, plus.y)
   await expect.poll(async () => (await snapshot(page)).windowIds.length).toBe(2)
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ ❯$/)
   await expectActiveTerminal(page, 'terminal-2', 'Terminal 2')
   await expect(task(page, 'Terminal')).toHaveAccessibleDescription('2 windows')
   await command(page, 'echo PHONE_NEW_TERM_OK', 'PHONE_NEW_TERM_OK')
@@ -208,7 +208,7 @@ test('Alt+Shift+O and Escape open and close the overview from a keyboard', async
   await expect.poll(async () => (await snapshot(page)).windowIds.length).toBe(2)
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
   await expect(glass(page)).toBeHidden()
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ ❯$/)
   await expectActiveTerminal(page, 'terminal-2', 'Terminal 2')
   await expect(task(page, 'Terminal')).toHaveAccessibleDescription('2 windows')
 })

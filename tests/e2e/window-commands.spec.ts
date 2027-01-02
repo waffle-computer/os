@@ -155,7 +155,7 @@ test('on a Mac, Option types ] { } | and the US layout has its shortcuts', async
   await pressOption(page, 'BracketRight', '}')
   await pressOption(page, 'KeyL', '|')
   await page.keyboard.type('y')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯ echo x\]\{\}\|y$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯ echo x\]\{\}\|y$/)
   await expect(announcement(page)).toHaveText('')
 
   const start = await rectOf(page, FIRST_TERMINAL)
@@ -163,7 +163,7 @@ test('on a Mac, Option types ] { } | and the US layout has its shortcuts', async
   await expect(announcement(page)).toHaveText(/% wide$/)
   await expectRect(page, FIRST_TERMINAL, { ...start, width: start.width - 64 })
   await page.keyboard.type('z')
-  await expect.poll(() => screen(page)).toMatch(/~\n❯ echo x\]\{\}\|yz$/)
+  await expect.poll(() => screen(page)).toMatch(/~ ❯ echo x\]\{\}\|yz$/)
 })
 
 test.describe('on a phone', () => {
