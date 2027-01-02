@@ -18,6 +18,7 @@ on:
       - scripts/preview-server.ts
       - scripts/request-log.ts
       - src/clipboard.ts
+      - src/commands/**
       - src/desktop/**
       - src/option-key.ts
       - src/session/**
