@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { screenshotCanvas } from '../e2e/screenshot'
 
 async function hold(page: Page, pattern: string) {
   const gate = Promise.withResolvers<void>()
@@ -107,9 +108,40 @@ test('the menu, command bar and lock follow the desktop color scheme', async ({ 
   await expect(terminal(page)).toBeFocused()
 })
 
+async function markInk(mark: Locator) {
+  await using shot = await screenshotCanvas(mark)
+  return shot.evaluate((ctx) => {
+    const { width, height } = ctx.canvas
+    return Array.from(ctx.getImageData(width / 2, height / 2, 1, 1).data.slice(0, 3))
+  })
+}
+
 test.describe('phone', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
   test('phone paints before scripts and styles', checkFirstPaint)
+
+  test('the menu mark stays visible when the embedded SVG uses the opposite scheme', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(terminal(page)).toBeVisible()
+    const menu = page.getByRole('button', { name: 'Waffle OS menu' })
+    const mark = menu.locator('.waffle-mark')
+    // Mobile Safari can paint an embedded image with the browser's scheme instead of the app's.
+    await mark.evaluate((image) => {
+      image.style.colorScheme = 'light'
+    })
+    await expect(menu).toHaveCSS('color-scheme', 'dark')
+    expect(await markInk(mark)).toEqual([WHITE, WHITE, WHITE])
+    await page.getByRole('button', { name: 'Command bar', exact: true }).tap()
+    await page.getByRole('combobox', { name: 'Search commands' }).fill('Catppuccin Latte')
+    await page.getByRole('option', { name: 'Catppuccin Latte' }).tap()
+    await expect(menu).toHaveCSS('color-scheme', 'light')
+    await mark.evaluate((image) => {
+      image.style.colorScheme = 'dark'
+    })
+    expect(await markInk(mark)).toEqual([BLACK, BLACK, BLACK])
+  })
 })
 
 for (const asset of ['js', 'css']) {
