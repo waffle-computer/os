@@ -1,11 +1,10 @@
-;; Preview 1 guest using the same runtime_proc calls as Waffle's tty-guests.ts.
-;; Never restore termios, even on normal exit. The next command needs a new PTY.
+;; Preview 1 guest using the same runtime_proc calls as Waffle's tests/page/terminals/programs.ts.
 (module
   (import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
   (import "runtime_proc" "tty_ioctl" (func $ioctl (param i32 i32 i32) (result i32)))
   (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
-  (import "runtime_proc" "interrupted" (func $interrupted (result i32)))
+  (import "runtime_proc" "claim_signal" (func $claim (param i32) (result i32)))
   (import "runtime_proc" "process_id" (func $pid (result i32)))
   (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
   (memory (export "memory") 2)
@@ -27,7 +26,10 @@
   (global $QUERY i32 (i32.const 118)) ;; v
   (global $REPORT_END i32 (i32.const 82)) ;; R
 
-  ;; One iovec at 0, count at 8, winsize at 16, termios at 32.
+  ;; One iovec at 0, count at 8, winsize at 16, termios at 32, 24 bytes of signal info at 96.
+  (func $claimResize (result i32)
+    (i32.eq (call $claim (i32.const 96)) (global.get $SIGWINCH)))
+
   ;; Finish the record before reporting SIGWINCH. A size report shares both
   ;; the iovec and, when interrupted itself, the formatted size bytes.
   (func $writeAll (param $ptr i32) (param $len i32) (result i32)
@@ -36,7 +38,7 @@
       (i32.store (i32.const 0) (local.get $ptr))
       (i32.store (i32.const 4) (local.get $len))
       (local.set $err (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
-      (if (i32.eq (call $interrupted) (global.get $SIGWINCH)) (then (local.set $resized (i32.const 1))))
+      (if (call $claimResize) (then (local.set $resized (i32.const 1))))
       (br_if $retry (i32.eq (local.get $err) (global.get $EINTR)))
       (if (local.get $err) (then unreachable))
       (local.set $written (i32.load (i32.const 8)))
@@ -69,7 +71,7 @@
       (local.set $err (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
       ;; A resize report writes its own byte count to the same slot.
       (local.set $count (i32.load (i32.const 8)))
-      (if (i32.eq (call $interrupted) (global.get $SIGWINCH)) (then (call $size)))
+      (if (call $claimResize) (then (call $size)))
       (br_if $retry (i32.eq (local.get $err) (global.get $EINTR))))
     (if (local.get $err) (then unreachable))
     (local.get $count))
