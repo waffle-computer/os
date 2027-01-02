@@ -1,5 +1,5 @@
 import { render } from '@solidjs/web'
-import { TopBar, Taskbar } from './bars'
+import { Controls } from './controls'
 import { Panel, type DesktopHost, type Windows } from './contracts'
 import { Panels } from './panels'
 import { openContext } from './context-menu'
@@ -30,19 +30,6 @@ export function mountBoot(main: HTMLElement, motion: boolean, signal: AbortSigna
   onRelease(signal, dispose)
   onRelease(signal, () => root.remove())
   main.append(root)
-}
-
-function Controls(props: { desktop: Desktop }) {
-  const notice = () => props.desktop.message() || props.desktop.services.progress?.()
-  return (
-    <>
-      <TopBar desktop={props.desktop} />
-      <Taskbar desktop={props.desktop} />
-      <div class='desktop-notice' aria-live='polite' hidden={!notice()}>
-        {notice()}
-      </div>
-    </>
-  )
 }
 
 function mark(node: HTMLElement, name: string, signal: AbortSignal) {

@@ -16,6 +16,7 @@ import { commandIcon } from './icons'
 import { CommandGroup, commandHint, commandSearch, suggestion, type Command } from './list'
 import { bindNavigation, retainChoice, type Choice } from './navigation'
 import { optionIds, resultWindow, revealChoice } from './results'
+import { programVerb } from './utils'
 import './panel.css'
 
 export interface CommandPanelProps {
@@ -31,11 +32,6 @@ export interface CommandPanelProps {
 
 const OUTSIDE_TAB_ORDER = -1
 type Highlight = Record<number, boolean> & { verb: string }
-
-function programVerb(item: Command | undefined) {
-  if (item?.group !== CommandGroup.Programs) return
-  return item.selectPath ? 'Show' : 'Copy'
-}
 
 /** Mount once per opening inside the shell's launcher layer. */
 export function CommandPanel(props: CommandPanelProps) {
