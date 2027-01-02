@@ -82,6 +82,20 @@ const trackedRouteTargets = new WeakSet<object>()
 const documentInterceptions = new WeakMap<object, number>()
 const interceptedTokens = new Set<string>()
 const wrappedHandlers = new WeakMap<object, WeakMap<object, RouteHandler>>()
+const singleRequestOrigins = new Set<string>()
+
+/** Stateful test servers count each document GET, so a navigation must never be replayed. */
+export function registerSingleRequestOrigin(origin: string) {
+  singleRequestOrigins.add(origin)
+  return () => singleRequestOrigins.delete(origin)
+}
+
+function initialDocumentRoute(target: string): RegExp | undefined {
+  const url = URL.parse(target)
+  if (!url || !singleRequestOrigins.has(url.origin)) return
+  url.hash = ''
+  return new RegExp(`^${RegExp.escape(url.href)}$`)
+}
 
 function handlersFor(target: object): WeakMap<object, RouteHandler> {
   let map = wrappedHandlers.get(target)
@@ -561,11 +575,23 @@ export async function navigateWith(
   const attemptOptions: AttemptOptions = { trace, reportAfterMs, now, readPreview, log }
 
   const [target, gotoOptions] = args
+  const initialWebKit = isLinuxWebKit(page, platform, envBrowser) && page.url() === ABOUT_BLANK
+  const documentRoute = initialWebKit && initialDocumentRoute(target)
+  if (documentRoute) {
+    // WebKit 325840: let the old process report load start before the COOP response can
+    // trigger a process swap. Keep existing routes in control and remove only ours after goto.
+    const admission = await page.route(documentRoute, (route) => route.fallback())
+    try {
+      return await runAttempt(page, args, attemptOptions)
+    } finally {
+      await admission.dispose()
+    }
+  }
+
   const targetPath = resolvePreviewTarget(target, previewOrigin)
   const callerTimeout = gotoOptions?.timeout ?? defaultTimeoutMs
   const canRecover =
-    isLinuxWebKit(page, platform, envBrowser) &&
-    page.url() === ABOUT_BLANK &&
+    initialWebKit &&
     gotoOptions?.referer === undefined &&
     targetPath !== undefined &&
     previewOrigin !== undefined &&
