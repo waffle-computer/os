@@ -111,6 +111,13 @@
   gap: var(--theme-row) 3ch;
 }
 
+#bootloader .boot-diag-groups a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--theme-touch-target);
+  color: var(--theme-text);
+}
+
 #bootloader .boot-diag-table {
   table-layout: fixed;
 }

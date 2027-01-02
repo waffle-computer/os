@@ -159,6 +159,15 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   expectFirmwareOnly(requestedAssets)
 })
 
+test('Diagnostics links to the installed program licenses without booting', async ({ page }) => {
+  await navigate(page, '/?boot=menu')
+  await diagnosticsButton(page).click()
+  await page.getByRole('link', { name: 'Program licenses' }).click()
+  await expect(page.getByRole('heading', { name: 'Program licenses' })).toBeVisible()
+  await page.getByRole('link', { name: 'sed-NOTICES.txt', exact: true }).click()
+  await expect(page.locator('body')).toContainText('GNU sed')
+})
+
 test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({
   page,
 }) => {
@@ -432,10 +441,13 @@ async function interruptRetry(page: Page, touch: boolean) {
   const boot = page.locator('#bootloader')
   const panic = page.locator('#panic')
   try {
-    // Vite preloads the page script and waits for its CSS before importing it.
-    await page.route('**' + bootStyle(PageLoad.Page), (route) => route.fulfill({ status: 503 }), {
-      times: 1,
-    })
+    // Fail the stylesheet once. While the document is loading, WebKit can reuse a 503
+    // on Retry without making another request, even after the route has expired.
+    await page.route(
+      '**' + bootStyle(PageLoad.Page),
+      (route) => route.fulfill({ status: 503, headers: { 'Cache-Control': 'no-store' } }),
+      { times: 1 },
+    )
     await navigate(page, '/', { waitUntil: 'commit' })
     await Promise.all([firmware.requested, host.requested])
     await expect(panic).toContainText('Could not load the selected interface')
