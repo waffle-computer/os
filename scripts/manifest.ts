@@ -25,9 +25,21 @@ import {
   sha256Hex,
   wasmArtifact,
   type CatalogFamily,
+  type CatalogProgram,
+  validateSelectedRequirements,
   type ProgramReleaseCatalog,
   type ReleaseFetch,
 } from './release-pin.ts'
+
+export interface PrivateFamily extends Pick<CatalogFamily, 'name' | 'payloads' | 'requires'> {
+  readonly onDemand: true
+  readonly programs: readonly ImageProgram[]
+}
+
+type Family = CatalogFamily | PrivateFamily
+export interface ImageProgram extends Pick<CatalogProgram, 'id' | 'path' | 'aliases' | 'prepared'> {
+  readonly url: string
+}
 
 const STDLIB = 'stdlib'
 const WASI_PREVIEW_1 = 'wasm32-wasip1'
@@ -37,7 +49,7 @@ const FASTFETCH_MEMBER = {
   sha256: 'fa5c0c70bbe0b4a1ccafc08e7ca993757efc2c8968e79c4968808578b8ad2e4b',
 } as const
 
-function checkFastfetch(family: CatalogFamily) {
+function checkFastfetch(family: Family) {
   if (family.name !== FASTFETCH) {
     const claimsProgram = family.programs.some(
       (program) =>
@@ -48,6 +60,7 @@ function checkFastfetch(family: CatalogFamily) {
     assert(!claimsProgram, `${family.name}: cannot supply ${FASTFETCH}`)
     return
   }
+  assert(!('onDemand' in family))
   const [program] = family.programs
   assert(program && family.programs.length === 1, 'Expected exactly one fastfetch program')
   assert.equal(program.id, FASTFETCH)
@@ -62,7 +75,7 @@ function checkFastfetch(family: CatalogFamily) {
 
 function registerFamilyPayloads(
   catalog: ProgramReleaseCatalog,
-  family: CatalogFamily,
+  family: Family,
   payloads: Record<string, PayloadDescriptor>,
 ) {
   checkFastfetch(family)
@@ -74,7 +87,8 @@ function registerFamilyPayloads(
       )
       continue
     }
-    checkPayloadArtifact(family, payload)
+    const local = 'onDemand' in family
+    if (!local) checkPayloadArtifact(family, payload)
     const key = payloadKey(family.name, payload.name)
     const { descriptor } = payload
     const entry: PayloadDescriptor = {
@@ -82,7 +96,7 @@ function registerFamilyPayloads(
       family: family.name,
       name: payload.name,
       mountPath: payload.mountPath,
-      url: catalog.assetBase + payload.filename,
+      url: local ? payload.filename : catalog.assetBase + payload.filename,
       sha256: descriptor.compressedSha256,
       compressedBytes: descriptor.compressedBytes,
       tarBytes: descriptor.tarBytes,
@@ -91,13 +105,14 @@ function registerFamilyPayloads(
       ...(family.name === FASTFETCH && { approvedMember: FASTFETCH_MEMBER }),
     }
     assert(validPayloadPlacement(entry), `${key}: invalid image payload at ${payload.mountPath}`)
+    assert(!Object.hasOwn(payloads, key), `Duplicate payload ${key}`)
     payloads[key] = entry
   }
 }
 
 function collectImagePayloads(
   catalog: ProgramReleaseCatalog,
-  families: readonly CatalogFamily[],
+  families: readonly Family[],
 ): Record<string, PayloadDescriptor> {
   const payloads: Record<string, PayloadDescriptor> = {}
   for (const family of families) {
@@ -107,7 +122,7 @@ function collectImagePayloads(
 }
 
 function resolveFamilyPayloads(
-  family: CatalogFamily,
+  family: Family,
   payloads: Readonly<Record<string, PayloadDescriptor>>,
 ): readonly string[] {
   const own = family.payloads
@@ -125,9 +140,24 @@ function resolveFamilyPayloads(
   return Array.from(new Set(own.concat(required)))
 }
 
+function imagePrograms(catalog: ProgramReleaseCatalog, family: Family): readonly ImageProgram[] {
+  if ('onDemand' in family) return family.programs
+  return family.programs.map((program) => {
+    const wasm = wasmArtifact(family, program, `${program.id}.wasm`)
+    assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
+    assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
+    const copies = forkFiles(family, program).map((file) => catalog.assetBase + file.filename)
+    return {
+      ...program,
+      url: catalog.assetBase + program.wasm,
+      prepared: { ...program.prepared, copies },
+    }
+  })
+}
+
 function appendFamilyUnits(
   catalog: ProgramReleaseCatalog,
-  family: CatalogFamily,
+  family: Family,
   unitPayloads: readonly string[],
   baseSet: ReadonlySet<string>,
   units: Unit[],
@@ -139,10 +169,7 @@ function appendFamilyUnits(
     assert(stdlib, 'python: missing required stdlib payload')
     assert.equal(stdlib.mountPath, ROOT_MOUNT, 'stdlib mount path')
   }
-  for (const program of family.programs) {
-    const wasm = wasmArtifact(family, program, `${program.id}.wasm`)
-    assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
-    assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
+  for (const program of imagePrograms(catalog, family)) {
     const links = program.aliases.map((alias) => ({
       path: alias,
       target: program.path,
@@ -151,15 +178,13 @@ function appendFamilyUnits(
       name: program.id,
       family: family.name,
       base: baseSet.has(family.name),
+      ...('onDemand' in family && { onDemand: true as const }),
       file: { path: program.path, mode: Mode.Executable, ...program.prepared.output },
       links,
       payloads: unitPayloads,
-      receipt: {
-        ...program.prepared,
-        copies: forkFiles(family, program).map((file) => catalog.assetBase + file.filename),
-      },
+      receipt: program.prepared,
     })
-    urls[program.id] = catalog.assetBase + program.wasm
+    urls[program.id] = program.url
   }
 }
 
@@ -185,9 +210,18 @@ export async function buildImage(
   catalog: ProgramReleaseCatalog,
   selection?: readonly string[],
   fetchImpl?: ReleaseFetch,
+  additions: readonly PrivateFamily[] = [],
 ): Promise<Image> {
-  const families = selectFamilies(catalog, selection)
-  const btop = families.find((family) => family.name === BTOP)
+  const selected = selectFamilies(catalog, selection)
+  const btop = selected.find((family) => family.name === BTOP)
+  const names = new Set(catalog.families.map((family) => family.name))
+  for (const family of additions) {
+    assert(!names.has(family.name), 'Duplicate family ' + family.name)
+    names.add(family.name)
+  }
+  const release: readonly Family[] = selected
+  const families = release.concat(additions)
+  if (additions.length) validateSelectedRequirements(families)
   const payloads = collectImagePayloads(catalog, families)
   const units: Unit[] = []
   const urls: Record<string, string> = {}
