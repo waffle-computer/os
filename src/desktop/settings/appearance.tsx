@@ -108,15 +108,17 @@ export function Appearance(props: SettingsView) {
             <ArrowLeft size={16} aria-hidden='true' /> Back
           </Button>
         </Show>
-        <h3 class={{ 'sr-only': Boolean(pending() ?? failure()) }}>
-          {expanded() ? 'All themes' : 'Theme'}
-        </h3>
-        <div role='status' aria-atomic='true'>
-          {pending() && `Loading ${pending()?.name}…`}
+        <div class='choice-messages'>
+          <h3 class={{ 'sr-only': Boolean(pending() ?? failure()) }}>
+            {expanded() ? 'All themes' : 'Theme'}
+          </h3>
+          <div role='status' aria-atomic='true'>
+            {pending() && `Loading ${pending()?.name}…`}
+          </div>
+          <Show when={failure()}>
+            <div role='alert'>{failure()?.message}</div>
+          </Show>
         </div>
-        <Show when={failure()}>
-          <div role='alert'>{failure()?.message}</div>
-        </Show>
       </header>
       <div
         class='settings-themes'

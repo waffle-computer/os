@@ -95,3 +95,50 @@ test('a failed saved image is still checked but only the decoded fallback is mar
   expect(reopened.current().failure).toBeUndefined()
   settings.dispose()
 })
+
+for (const startup of [false, true]) {
+  const scenario = startup ? 'a shared startup decode' : 'a pending wallpaper'
+  test(`rejecting an unsupported upload preserves ${scenario}`, async () => {
+    const gate = Promise.withResolvers<void>()
+    const signals: AbortSignal[] = []
+    let saved = JSON.stringify({ wall: startup ? road!.key : defaultWall.key })
+    const settings = new Settings({
+      storage: {
+        getItem: () => saved,
+        setItem: (_, value) => {
+          saved = value
+        },
+      },
+      async load(url, signal) {
+        if (url !== road!.url) return
+        signals.push(signal)
+        await gate.promise
+      },
+    })
+    const view = observe(settings)
+    if (!startup) await settings.ready
+    const choice = settings.chooseWallpaper(road!)
+    const invalid = new File(['photo'], 'photo.heic', { type: 'image/heic' })
+    try {
+      await expect(settings.addWallpaper(invalid)).rejects.toThrow('Choose a PNG')
+      expect(signals).toHaveLength(1)
+      expect(signals[0]!.aborted).toBe(false)
+      expect(view.current().pending).toBe(road!)
+      expect(view.current().failure?.message).toContain('Choose a PNG')
+    } finally {
+      gate.resolve()
+      await Promise.all([choice, settings.ready])
+    }
+    expect(settings.snapshot().wall).toBe(road!)
+    expect(view.current().loaded(road!)).toBe(true)
+    expect(view.current().pending).toBeUndefined()
+    expect(JSON.parse(saved).wall).toBe(road!.key)
+    expect(JSON.parse(saved).choice).toBeDefined()
+    const next = settings.chooseTheme(forest!)
+    expect(view.current().failure).toBeUndefined()
+    expect(view.current().pending).toBe(forest!)
+    await next
+    expect(settings.snapshot().theme).toBe(forest!)
+    settings.dispose()
+  })
+}

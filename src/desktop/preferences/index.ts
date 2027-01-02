@@ -157,8 +157,7 @@ export class Settings {
     try {
       wall = customImage(file)
     } catch (error) {
-      this.#cancelChoice()
-      this.#picker.fail(error, upload)
+      this.#picker.rejectUpload(error)
       throw error
     }
     try {

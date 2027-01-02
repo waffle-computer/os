@@ -236,8 +236,14 @@
   margin: 0 calc(-1 * var(--gutter)) 6px;
   padding: 0 var(--gutter);
 
-  & > :empty {
-    position: absolute;
+  & .choice-messages {
+    min-width: 0;
+  }
+
+  & [role='status']:has(+ [role='alert']) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   & [role='alert'] {
@@ -266,8 +272,9 @@
 
   &.gallery-heading h3:not(.sr-only) {
     position: absolute;
+    top: 50%;
     left: 50%;
-    transform: translateX(-50%);
+    transform: translate(-50%, -50%);
   }
 }
 

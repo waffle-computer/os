@@ -220,3 +220,37 @@ test('a corrupt upload asks for a different file and leaves the selection alone'
   await expect(panel(page).getByText('Retry')).toHaveCount(0)
   await expect(button(page, 'Liftoff')).toHaveAttribute('aria-pressed', 'true')
 })
+
+test('an unsupported upload leaves the loading tile and its request in place', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 })
+  const gate = Promise.withResolvers<void>()
+  const tile = button(page, 'Swirl buck')
+  await page.route(remote, async (route) => {
+    await gate.promise
+    await route.fulfill(still)
+  })
+  try {
+    await tile.click()
+    await expectBusy(tile, 'Swirl buck')
+    const chooser = page.waitForEvent('filechooser')
+    await button(page, 'Add wallpaper').click()
+    const file = await chooser
+    await file.setFiles({
+      name: 'photo.heic',
+      mimeType: 'image/heic',
+      buffer: Buffer.from('photo'),
+    })
+    await expect(alert(page)).toContainText('Choose a PNG')
+    await expect(alert(page)).toBeInViewport({ ratio: 1 })
+    await expectBusy(tile, 'Swirl buck')
+    await expect(desktop(page)).toHaveCSS('background-image', /liftoff/)
+  } finally {
+    gate.resolve()
+  }
+  await expect(tile).toHaveAttribute('aria-pressed', 'true')
+  await expect(desktop(page)).toHaveCSS('background-image', /swirl-buck/)
+  await expect(alert(page)).toContainText('Choose a PNG')
+  await button(page, 'Liftoff').click()
+  await expect(alert(page)).toHaveCount(0)
+  await expect(desktop(page)).toHaveCSS('background-image', /liftoff/)
+})

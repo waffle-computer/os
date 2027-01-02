@@ -59,10 +59,19 @@ export class Picker {
   }
 
   finish() {
-    this.#publish({})
+    this.#publish({ failure: this.#state.failure })
   }
 
-  fail(reason: unknown, target = this.#state.pending) {
+  // A file rejected before selection has no request to retire.
+  rejectUpload(reason: unknown) {
+    this.#publish({
+      pending: this.#state.pending,
+      failure: { target: upload, message: failureMessage(upload, reason) },
+    })
+  }
+
+  fail(reason: unknown) {
+    const target = this.#state.pending
     if (!target) return
     this.#publish({ failure: { target, message: failureMessage(target, reason) } })
   }
