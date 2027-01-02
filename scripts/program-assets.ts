@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import type { ServerResponse } from 'node:http'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Plugin, Rolldown } from 'vite'
+import type { Connect, Plugin, Rolldown } from 'vite'
+import { PROGRAM_LICENSES } from './program-contract.ts'
 import { BOOT_CRITICAL_FAMILIES } from '../src/session/catalog.ts'
 import type { EarlyProgram } from '../src/early/contract.ts'
 import { buildImage } from './manifest.ts'
@@ -15,7 +17,7 @@ import {
 } from './release-pin.ts'
 
 const MODULE = 'virtual:waffle-image'
-const NOTICE_PATTERN = /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/
+const NOTICE_PATTERN = /^[a-z0-9-]+-(?:NOTICES|license-[A-Za-z0-9._+-]+)\.txt$/
 
 // Keep the existing notice URLs. CSS and fonts need explicit entries even in a JS-free chunk.
 const PACKAGE_FILES: readonly (readonly [name: string, source: string, target?: string])[] = [
@@ -75,32 +77,51 @@ export function pageNotices(modules: Iterable<string>): Map<string, Uint8Array> 
 
 async function fetchVerifiedNotice(
   assetBase: string,
-  familyName: string,
   artifact: CatalogArtifact,
-): Promise<readonly [string, Uint8Array]> {
+): Promise<Uint8Array> {
   const url = assetBase + artifact.filename
   const bytes = await fetchVerifiedBytes(url, artifact.sha256, artifact.bytes)
   assert.equal(bytes.byteLength, artifact.bytes, `Byte length mismatch for ${url}`)
-  return [`notices/${familyName}/${artifact.filename}`, bytes]
+  return bytes
 }
 
-async function programAssets(catalog: ProgramReleaseCatalog, modules: Iterable<string>) {
-  const assets = pageNotices(modules)
-  const jobs: Promise<readonly [string, Uint8Array]>[] = []
-  for (const family of selectFamilies(catalog)) {
+/** Use the same verified files for the static build and the development server. */
+function programNotices(catalog: ProgramReleaseCatalog) {
+  const files = new Map<string, () => Promise<Uint8Array>>()
+  const sections = []
+  for (const family of selectFamilies(catalog).toSorted((a, b) => a.name.localeCompare(b.name))) {
+    const links = []
     for (const artifact of family.artifacts) {
+      // Catalog names and these filenames contain only URL and HTML safe characters.
       if (!NOTICE_PATTERN.test(artifact.filename)) continue
-      jobs.push(fetchVerifiedNotice(catalog.assetBase, family.name, artifact))
+      const path = `/notices/${family.name}/${artifact.filename}`
+      files.set(path, () => fetchVerifiedNotice(catalog.assetBase, artifact))
+      links.push(`<li><a href="${path}">${artifact.filename}</a></li>`)
     }
+    sections.push(`<h2>${family.name}</h2><ul>${links.join('')}</ul>`)
   }
-  for (const [name, bytes] of await Promise.all(jobs)) assets.set(name, bytes)
-  return assets
+  const html = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Program licenses · Waffle OS</title>
+<style>:root{color-scheme:light dark}body{max-width:64ch;margin:2rem auto;padding:0 1rem;font:1rem/1.6 system-ui;overflow-wrap:anywhere}ul{padding-left:1.25rem}</style>
+<h1>Program licenses</h1>
+${sections.join('\n')}</html>`
+  files.set(PROGRAM_LICENSES, async () => new TextEncoder().encode(html))
+  return files
 }
 
 let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
 const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
 let cachedImage: ReturnType<typeof buildImage> | undefined
 const getImage = () => (cachedImage ??= getCatalog().then((catalog) => buildImage(catalog)))
+
+async function serveNotice(path: string, response: ServerResponse, next: Connect.NextFunction) {
+  const load = programNotices(await getCatalog()).get(path)
+  if (!load) return next()
+  const type = path === PROGRAM_LICENSES ? 'text/html' : 'text/plain'
+  response.setHeader('Content-Type', type + '; charset=utf-8')
+  response.end(await load())
+}
 
 /** How many program families a home has. */
 export const familyCount = async () => homeFamilies(await getCatalog()).length
@@ -124,8 +145,21 @@ export function programImage(): Plugin {
       const image = await getImage()
       return `export default ${JSON.stringify(image)}`
     },
+    configureServer({ middlewares }) {
+      middlewares.use((request, response, next) => {
+        const path = request.url?.split('?')[0]
+        if (!path?.startsWith('/notices/')) return next()
+        void serveNotice(path, response, next).catch(next)
+      })
+    },
     async generateBundle(_, bundle) {
-      const assets = await programAssets(await getCatalog(), shippedModules(bundle))
+      const assets = pageNotices(shippedModules(bundle))
+      const notices = programNotices(await getCatalog())
+      await Promise.all(
+        Array.from(notices, async ([path, load]) => {
+          assets.set(path.slice(1), await load())
+        }),
+      )
       for (const [fileName, source] of assets) {
         this.emitFile({ type: 'asset', fileName, source })
       }

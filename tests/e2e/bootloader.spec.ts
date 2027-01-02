@@ -159,6 +159,15 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   expectFirmwareOnly(requestedAssets)
 })
 
+test('Diagnostics links to the installed program licenses without booting', async ({ page }) => {
+  await navigate(page, '/?boot=menu')
+  await diagnosticsButton(page).click()
+  await page.getByRole('link', { name: 'Program licenses' }).click()
+  await expect(page.getByRole('heading', { name: 'Program licenses' })).toBeVisible()
+  await page.getByRole('link', { name: 'sed-NOTICES.txt', exact: true }).click()
+  await expect(page.locator('body')).toContainText('GNU sed')
+})
+
 test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({
   page,
 }) => {

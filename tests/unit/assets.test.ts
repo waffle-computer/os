@@ -34,17 +34,24 @@ test('guest payloads stay on the release origin instead of bundling into dist/as
 
 test('the licenses and notices of every program in a home ship as the release has them', async () => {
   const catalog = await fetchVerifiedCatalog()
+  const index = readFileSync('dist/notices/programs.html', 'utf8')
+  const links = Array.from(index.matchAll(/href="([^"]+)"/g), (match) => match[1])
+  const expected: string[] = []
   for (const { name, artifacts } of selectFamilies(catalog)) {
     const notices = artifacts.filter((artifact) => artifact.mediaType.startsWith('text/plain'))
     const names = notices.map((notice) => notice.filename)
     expect(names).toContain(`${name}-NOTICES.txt`)
     expect(names.some((file) => file.startsWith(`${name}-license-`))).toBe(true)
     for (const notice of notices) {
+      expected.push(`/notices/${name}/${notice.filename}`)
       const bytes = readFileSync(join('dist/notices', name, notice.filename))
       expect(bytes.byteLength).toBe(notice.bytes)
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(notice.sha256)
     }
   }
+  links.sort()
+  expected.sort()
+  expect(links).toEqual(expected)
 })
 
 const STATIC_NOTICES = [

@@ -5,6 +5,7 @@ import {
   BootView,
   formatFirmwareMeta,
   DiagnosticsAction,
+  ProbeGroup,
   ProbeStatus,
   type ClipboardLike,
   type DiagnosticProbe,
@@ -15,6 +16,7 @@ import {
   type ProbeStatusValue,
 } from './contract'
 import { formatDiagnosticsReport } from './diagnostics'
+import { PROGRAM_LICENSES } from '../../scripts/program-contract'
 import { resolveClipboard } from '../clipboard'
 import { createBootFrame } from './frame'
 import {
@@ -92,7 +94,14 @@ function buildSection(doc: Document, section: DiagnosticSection): HTMLElement {
   ])
   const table = createTable(doc, rows)
   table.classList.add('boot-diag-table')
-  return createSection(doc, section.title, table)
+  const group = createSection(doc, section.title, table)
+  if (section.title === ProbeGroup.Build) {
+    const licenses = doc.createElement('a')
+    licenses.href = PROGRAM_LICENSES
+    licenses.textContent = 'Program licenses'
+    group.append(licenses)
+  }
+  return group
 }
 
 export interface DiagnosticsViewOptions {
