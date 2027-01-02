@@ -6,7 +6,7 @@ import { HOME } from './storage'
 export const ETC_DIR = 'etc'
 const ETC_DRAFT = `${ETC_DIR}/.draft`
 export const DEFAULT_SHELL = '/bin/bash'
-export const DEFAULT_PATH = '/usr/bin:/bin:/sbin'
+export const DEFAULT_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 export const DEFAULT_TERM = 'xterm-256color'
 export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
 export const WAYLAND_SOCKET_NAME = 'wayland-0'
@@ -142,7 +142,7 @@ const DEFAULT_PASSWD = [
 
 const DEFAULT_GROUP = ['root:x:0:', 'user:x:1000:', ''].join('\n')
 
-const DEFAULT_HOSTNAME = 'waffle\n'
+const DEFAULT_HOSTNAME = 'localhost\n'
 
 function buildOsRelease(release: string): string {
   const safeRelease = release.replace(/["\\\n\r]/g, '')

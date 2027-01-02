@@ -9,16 +9,16 @@
         "@kobalte/core": "2.1.1",
         "@lucide/solid": "1.96.0",
         "@shaulavo/hotkeys": "0.1.1",
-        "@waffle-os/runtime": "0.0.211",
+        "@waffle-os/runtime": "0.0.215",
         "fuzzysort": "4.1.0",
-        "ghostty-webgpu": "0.3.49",
+        "ghostty-webgpu": "0.3.58",
         "smol-toml": "1.9.1",
       },
       "devDependencies": {
         "@fontsource-variable/geist": "6.0.1",
         "@ghostty-webgpu/line-editor": "0.0.5",
         "@playwright/test": "1.66.1",
-        "@shaulavo/standards": "0.2.20",
+        "@shaulavo/standards": "0.2.22",
         "@solidjs/diagnostics": "2.0.5",
         "@solidjs/vite-plugin": "3.0.1",
         "@solidjs/web": "2.0.5",
@@ -292,7 +292,7 @@
 
     "@shaulavo/hotkeys": ["@shaulavo/hotkeys@0.1.1", "", { "peerDependencies": { "react": ">=19.2.0", "react-dom": ">=19.2.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-dB1LjeGbWwo4HrQXVA8Z9RWxuzlF0GlVef30Xi6DB0/1/JzclvJCuF0/VUfhVlKRM9m3821olX6Bs0up6S7aUw=="],
 
-    "@shaulavo/standards": ["@shaulavo/standards@0.2.20", "", { "dependencies": { "@tsconfig/bun": "1.0.12", "@tsconfig/node24": "24.0.6", "fast-check": "4.11.0", "jscpd": "5.4.3", "knip": "6.48.0", "oxc-parser": "0.161.0", "oxc-plugin-react-compiler": "0.2.0", "oxfmt": "0.81.0", "oxlint": "1.96.0", "oxlint-plugin-eslint": "1.96.0", "oxlint-tsgolint": "7.0.2008", "publint": "0.3.25" }, "bin": { "standards": "dist/cli.js" } }, "sha512-BdGFXBNKB8tbjQNVJlrvT//zhfxN1ru5MVBs+x+maK7v6T7AJtuYgY3PqmTPyfb72E+hcTeZqWz6M1oKUfyHgQ=="],
+    "@shaulavo/standards": ["@shaulavo/standards@0.2.22", "", { "dependencies": { "@tsconfig/bun": "1.0.12", "@tsconfig/node24": "24.0.6", "fast-check": "4.11.0", "jscpd": "5.4.3", "knip": "6.48.0", "oxc-parser": "0.161.0", "oxc-plugin-react-compiler": "0.2.0", "oxfmt": "0.81.0", "oxlint": "1.96.0", "oxlint-plugin-eslint": "1.96.0", "oxlint-tsgolint": "7.0.2008", "publint": "0.3.25" }, "bin": { "standards": "dist/cli.js" } }, "sha512-WutTt1BKDn9M5+ZfvHOhqT99hfas9Sprs3yau99bQKNvoNYH8uO8Ic/Ah0BhFZ/KGqcRDU2ulHSDAecDkzuYfQ=="],
 
     "@solid-primitives/a11y": ["@solid-primitives/a11y@1.0.1", "", { "dependencies": { "@solid-primitives/utils": "^7.1.0" }, "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-yYeUuqB8TFfxdApCakzuyXQXD4SFAia97k3NpCAgqTTqrVjxwzbdN8G08oSJayRGJPG1L1MPaCsxVOAQOFnPpA=="],
 
@@ -444,7 +444,7 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.211", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-995SxQsXVB32Gg69RzvDq48ggtdBlNTj2XoPAuaePzB5Cgf3uLm0ZuIwlIaQRIs+89YKBBx2CQOp8pscj/QR2w=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.215", "", { "peerDependencies": { "playwright": "^1.66.1" }, "optionalPeers": ["playwright"] }, "sha512-avIduzKFWwvFS5ghQTcl+sDw52UNngs5Hgec2C5nI1BjCKJGnKm681M5ktyGsGqwElODz/LmHghhX95xu6jbSw=="],
 
     "@webgpu/types": ["@webgpu/types@0.1.74", "", {}, "sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA=="],
 
@@ -480,7 +480,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.49", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-AtW87bhINncbk+g8TUlJ4K2j92eRDyFvIjc544v2bZcznIrDfUx3rMYnSAVdHcuk5nqBTnIqztTbA65FW9AOWQ=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.58", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-fDqOh1gp45AL3bBvac4b3FwZoSRbN/HsScvmSMl0lvavw3kmWjjH9S59fg1eMiA9RVKgebeF5NMsXHBwgr8D7w=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
 

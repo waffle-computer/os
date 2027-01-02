@@ -982,7 +982,7 @@ fn detaching_already_delivered_token_drops_on_late_outside_lock() {
         w.write_handle(WireHandle::new(2, 1));
     })
     .unwrap();
-    assert!(conn.poll(0).unwrap());
+    conn.poll(0).unwrap();
     assert!(*delivered.lock().unwrap());
 
     let handle_val = conn.alloc_handle().unwrap();

@@ -11,7 +11,7 @@ use raw_window_handle::{
 };
 use waffle_gpu_sys::{
     RuntimeGpuTransport, TransportError, WireHandle, WireReader, WireWriter, encode_completion,
-    enums, errno, op, reply,
+    enums, errno, op, payload_arena, reply,
 };
 use waffle_wgpu::{
     WaylandBindingInfo, WaylandBridgeError, WaylandBridgeFactory, WaylandRevokeReason,
@@ -20,6 +20,9 @@ use waffle_wgpu::{
 
 /// Payload slots the runtime publishes per connection.
 pub const PAYLOAD_SLOTS: usize = 64;
+
+const HANDLE_BYTES: usize = 8;
+const RELEASED_HANDLE_OFFSET: usize = 4;
 
 #[derive(Debug, Default)]
 pub struct MockGpuState {
@@ -30,6 +33,14 @@ pub struct MockGpuState {
     pub released: Vec<(u32, WireHandle)>,
     pub pending_completions: VecDeque<Vec<u8>>,
     pub payloads: HashMap<[u8; 8], Vec<u8>>,
+    /// What single buffers contain. Maps of all others return `0xAB` bytes.
+    pub contents: HashMap<[u8; HANDLE_BYTES], Vec<u8>>,
+    /// The next map that starts at this offset fails.
+    pub fail_map_at: Option<usize>,
+    /// Runtimes up to 0.0.212 give an empty result a handle and a slot, newer ones neither.
+    pub empty_results_take_slots: bool,
+    /// Buffers the browser has mapped. It refuses to map them again before an unmap.
+    pub mapped: HashSet<[u8; HANDLE_BYTES]>,
     pub next_payload_id: u32,
     pub next_ticket: u32,
     pub fail_first_acquire_with_timeout: bool,
@@ -211,9 +222,17 @@ impl MockRuntimeGpu {
     }
 
     fn enqueue_payload(state: &mut MockGpuState, data: Vec<u8>) -> (WireHandle, u32) {
+        if data.is_empty() && !state.empty_results_take_slots {
+            return (WireHandle::NULL, 0);
+        }
         assert!(
             state.payloads.len() < PAYLOAD_SLOTS,
             "every payload slot is occupied"
+        );
+        let waiting: usize = state.payloads.values().map(Vec::len).sum();
+        assert!(
+            waiting + data.len() <= payload_arena::DATABYTES,
+            "the payload arena is full"
         );
         let id = state.next_payload_id;
         state.next_payload_id += 1;
@@ -223,8 +242,32 @@ impl MockRuntimeGpu {
         (handle, len)
     }
 
+    fn enqueue_map_result(
+        state: &mut MockGpuState,
+        token: u32,
+        status: u32,
+        (payload, length): (WireHandle, u32),
+    ) {
+        state
+            .pending_completions
+            .push_back(encode_completion(reply::MAP_RESULT, token, 0, |w| {
+                w.write_u32(status);
+                w.write_string("");
+                w.write_handle(payload);
+                w.write_u32(length);
+            }));
+    }
+
     fn process_command(state: &mut MockGpuState, opcode: u16, body: &[u8]) {
         let mut r = WireReader::new(body);
+        let unmapped = match opcode {
+            op::BUFFER_UNMAP | op::BUFFER_UNMAP_WRITES | op::BUFFER_DESTROY => Some(0),
+            op::RELEASE => Some(RELEASED_HANDLE_OFFSET),
+            _ => None,
+        };
+        if let Some(at) = unmapped {
+            state.mapped.remove(&body[at..at + HANDLE_BYTES]);
+        }
         match opcode {
             op::INSTANCE_REQUEST_ADAPTER => {
                 let adapter = r.read_handle(false).unwrap();
@@ -318,22 +361,29 @@ impl MockRuntimeGpu {
             op::BUFFER_MAP_ASYNC => {
                 let token = r.read_u32().unwrap();
                 let _zero = r.read_u32().unwrap();
-                let _buffer = r.read_handle(false).unwrap();
+                let buffer = r.read_handle(false).unwrap();
                 let _mode = r.read_u64().unwrap();
-                let _offset = r.read_u64().unwrap();
-                let size = r.read_u64().unwrap();
-                let (payload, length) = Self::enqueue_payload(state, vec![0xAB; size as usize]);
-                state.pending_completions.push_back(encode_completion(
-                    reply::MAP_RESULT,
-                    token,
-                    0,
-                    |w| {
-                        w.write_u32(enums::MAP_ASYNC_STATUS_SUCCESS);
-                        w.write_string("");
-                        w.write_handle(payload);
-                        w.write_u32(length);
-                    },
-                ));
+                let offset = r.read_u64().unwrap() as usize;
+                let size = r.read_u64().unwrap() as usize;
+                if state.fail_map_at.take_if(|at| *at == offset).is_some() {
+                    Self::enqueue_map_result(
+                        state,
+                        token,
+                        enums::MAP_ASYNC_STATUS_ERROR,
+                        (WireHandle::NULL, 0),
+                    );
+                    return;
+                }
+                let buffer = buffer.to_le_bytes();
+                assert!(state.mapped.insert(buffer), "the buffer is already mapped");
+                let contents = state.contents.get(&buffer);
+                let data = match contents.and_then(|bytes| bytes.get(offset..offset + size)) {
+                    Some(bytes) => bytes.to_vec(),
+                    None => vec![0xAB; size],
+                };
+                let payload = Self::enqueue_payload(state, data);
+                let status = enums::MAP_ASYNC_STATUS_SUCCESS;
+                Self::enqueue_map_result(state, token, status, payload);
             }
             op::BUFFER_UNMAP_WRITES => {
                 let _buffer = r.read_handle(false).unwrap();

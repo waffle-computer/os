@@ -36,6 +36,16 @@ type Output = ByteOutput | LocalDisplay | TerminalDisplay
 type Local = SharedTerminal['local']
 type Endpoint = Local | RemoteTerminal
 
+function joined(parts: readonly Uint8Array[]): Uint8Array {
+  const all = new Uint8Array(parts.reduce((size, part) => size + part.length, 0))
+  let at = 0
+  for (const part of parts) {
+    all.set(part, at)
+    at += part.length
+  }
+  return all
+}
+
 interface HeldChunk {
   readonly bytes: Uint8Array
   readonly sent: PromiseWithResolvers<void>
@@ -95,17 +105,19 @@ class BoundedInput {
   }
 
   /**
-   * Write what was held, then everything sent after it as it comes. With `interruptSpent`, an
-   * interrupt that leads the held input has done its work and is left out.
+   * Write what was held, then everything sent after it as it comes. It goes in one piece: what
+   * arrives after the first command has begun is echoed twice. With `interruptSpent`, an interrupt
+   * that leads the held input has done its work and is left out.
    */
   release(interruptSpent: boolean): void {
     const held = this.held ?? []
     this.held = undefined
-    for (const { bytes, sent } of held) {
-      this.typed.free(bytes.length)
-      const spent = interruptSpent && bytes[0] === INTERRUPT
-      sent.resolve(this.write(spent ? bytes.subarray(1) : bytes, this.typed))
-    }
+    if (!held.length) return
+    const bytes = joined(held.map((chunk) => chunk.bytes))
+    this.typed.free(bytes.length)
+    const spent = interruptSpent && bytes[0] === INTERRUPT
+    const written = this.write(spent ? bytes.subarray(1) : bytes, this.typed)
+    for (const { sent } of held) sent.resolve(written)
   }
 
   /**

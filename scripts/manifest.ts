@@ -20,9 +20,10 @@ import {
   checkPayloadArtifact,
   fetchVerifiedCatalog,
   forkFiles,
-  requireArtifact,
+  groupedFamilies,
   selectFamilies,
   sha256Hex,
+  wasmArtifact,
   type CatalogFamily,
   type ProgramReleaseCatalog,
   type ReleaseFetch,
@@ -139,7 +140,7 @@ function appendFamilyUnits(
     assert.equal(stdlib.mountPath, ROOT_MOUNT, 'stdlib mount path')
   }
   for (const program of family.programs) {
-    const wasm = requireArtifact(family, program.wasm)
+    const wasm = wasmArtifact(family, program, `${program.id}.wasm`)
     assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
     assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
     const links = program.aliases.map((alias) => ({
@@ -190,7 +191,7 @@ export async function buildImage(
   const payloads = collectImagePayloads(catalog, families)
   const units: Unit[] = []
   const urls: Record<string, string> = {}
-  const baseSet = new Set(catalog.baseFamilies)
+  const baseSet = groupedFamilies(catalog)
   for (const family of families) {
     const unitPayloads = resolveFamilyPayloads(family, payloads)
     appendFamilyUnits(catalog, family, unitPayloads, baseSet, units, urls)

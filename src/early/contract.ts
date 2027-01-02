@@ -23,6 +23,8 @@ export interface EarlyFiles {
   readonly supportWorker: string
   /** What the system needs. */
   readonly system: readonly string[]
+  /** The kernel's code, which the runtime downloads by itself. */
+  readonly kernel: string
   readonly programs: readonly EarlyProgram[]
 }
 

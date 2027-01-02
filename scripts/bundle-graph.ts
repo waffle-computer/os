@@ -34,7 +34,6 @@ export const SOURCES: Record<Owner, readonly string[]> = {
   [SystemLoad.Boot]: [
     '/@waffle-os/runtime/kernel/page/api/boot/system.ts',
     '/@waffle-os/runtime/kernel/page/own/terminals.ts',
-    '/@waffle-os/runtime/kernel/page/own/first.ts',
   ],
 }
 

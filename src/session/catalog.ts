@@ -36,11 +36,14 @@ export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permission
 export const USR = 'usr'
 export const SHARED = USR + '/share'
 export const ZONES = SHARED + '/zoneinfo'
+/** Every home links these folders, even while they are empty. */
 export const TREES: readonly string[] = ['bin', SBIN, USR + '/bin', USR + '/local']
+/** A home links these only while its image has files in them. */
+export const OPTIONAL_TREES: readonly string[] = [USR + '/sbin', USR + '/libexec']
 export const DIRECTORIES: readonly string[] = [USR].concat(TREES)
 const SHARED_PREFIX = '/' + SHARED + '/'
 const ZONE_ROOT = '/' + ZONES
-const ROOTS = TREES.map((path) => '/' + path)
+const ROOTS = TREES.concat(OPTIONAL_TREES).map((path) => '/' + path)
 export const CONTROL = '.waffle'
 export const IMAGES = CONTROL + '/images'
 export const CURRENT = CONTROL + '/current'

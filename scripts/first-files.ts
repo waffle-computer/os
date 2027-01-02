@@ -58,5 +58,6 @@ export function firstFiles(
     downloads: EMULATOR.map((name) => url(findAsset(bundle, name))),
     supportWorker: url(supportWorker),
     system,
+    kernel: url(findAsset(bundle, 'kernel.wasm')),
   }
 }

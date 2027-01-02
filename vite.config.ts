@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cacheControl } from './scripts/preview-server.ts'
-import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/release-pin.ts'
+import { HOST_INTERFACE, RELEASE_TAG } from './scripts/release-pin.ts'
 import { GHOSTTY_PACKAGE, terminalFormat } from './scripts/terminal-format.ts'
 import { updateRecovery } from './scripts/update.ts'
-import { programImage } from './scripts/program-assets.ts'
+import { familyCount, programImage } from './scripts/program-assets.ts'
 import { checkSources, WorkerGraph } from './scripts/console-graph.ts'
 import { workerBundles, devEntries } from './scripts/worker-bundles.ts'
 import solid from '@solidjs/vite-plugin'
@@ -67,14 +67,14 @@ function firmwareInfo(): Plugin {
     resolveId(id) {
       if (id === FIRMWARE_MODULE) return '\0' + FIRMWARE_MODULE
     },
-    load(id) {
+    async load(id) {
       if (id !== '\0' + FIRMWARE_MODULE) return
       const payload = {
         runtimeVersion: installedVersion(RUNTIME_PACKAGE),
         ghosttyVersion: installedVersion(GHOSTTY_PACKAGE),
         releaseTag: RELEASE_TAG,
         hostInterface: HOST_INTERFACE,
-        familyCount: SELECTED_FAMILIES.length,
+        familyCount: await familyCount(),
       }
       return `export default Object.freeze(${JSON.stringify(payload)})`
     },

@@ -22,7 +22,7 @@ import {
   stat,
   sync,
 } from './disk'
-import { fixedLinks, retireSharedLinks, sharedLinks } from './image-links'
+import { fixedLinks, retireImageLinks, imageLinks } from './image-links'
 import {
   directoriesChanged,
   generationPattern,
@@ -77,7 +77,7 @@ export async function validateOfflineWorkspace(
 
 export async function selectedManifest(root: RootedFilesystem, id: string) {
   const record = await readManifest(root, id)
-  await sharedLinks(root, record)
+  await imageLinks(root, record)
   return record
 }
 
@@ -189,7 +189,7 @@ export async function recover(
     }
   }
   signal.throwIfAborted()
-  await retireSharedLinks(fs, root, active, pending.profileChanged)
+  await retireImageLinks(fs, root, active, pending.profileChanged)
   await root.unlink(PENDING)
   try {
     await sync(root)

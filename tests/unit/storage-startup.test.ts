@@ -4,6 +4,7 @@ import {
   OwnerLossReason,
   type OwnerLoss,
   RuntimeStartupStage,
+  UnsupportedFormatError,
   VfsErrnoError,
   VfsError,
   VfsErrorCode,
@@ -29,6 +30,10 @@ import {
 import { fixture, busy, RELOAD } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
+/** As the runtime says it for a workspace that version 0.0.212 or an earlier one has saved. */
+const SAVED_BY_OLDER =
+  `The workspace "${WORKSPACE}" was saved by an older version of Waffle, and this version can't read it. It is untouched. ` +
+  'Open it with @waffle-os/runtime 0.0.212 to copy its files out, or use another name.'
 const CLEARED = "The browser's data for this site was cleared."
 const CONTENDED = {
   name: 'NoModificationAllowedError',
@@ -424,13 +429,13 @@ test('storage lost during startup shows the loss once, and only a new page start
   await session.close()
 })
 
-test('an unsupported disk tells the user to update without suggesting erasure', async () => {
-  const { session } = await openThrough([
-    () => new VfsError(VfsErrorCode.UnsupportedFormat, OPFS_VFS, 'Unsupported disk feature'),
-  ])
-  expect(session.state.code).toBe(VfsErrorCode.UnsupportedFormat)
-  expect(session.state.message).toContain('latest version of Waffle OS')
-  expect(session.state.remedy).toBeUndefined()
+test('a workspace of an older version keeps its code and the way to its files, without a remedy', async () => {
+  const { session } = await openThrough([() => new UnsupportedFormatError(SAVED_BY_OLDER)])
+  expect(session.state).toEqual({
+    phase: Phase.Failed,
+    code: VfsErrorCode.UnsupportedFormat,
+    message: `This version of Waffle OS cannot open the workspace. ${SAVED_BY_OLDER}`,
+  })
 })
 
 test('describe, sentences, and checkContext stay identical between session/state and session/storage', () => {

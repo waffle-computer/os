@@ -137,32 +137,42 @@ function releaseHandle(helper: Page) {
   )
 }
 
-/** Damage the two root records on this test's closed volume. Leave their format markers intact. */
-async function damageVolume(page: Page) {
+const RootState = { Torn: 'torn', Foreign: 'foreign' } as const
+type RootState = (typeof RootState)[keyof typeof RootState]
+
+/**
+ * Spoils both root records of this test's closed volume. Torn ones keep their format marker, foreign
+ * ones lose it.
+ */
+async function spoilRoots(page: Page, state: RootState) {
   const file = await volumePath(page)
   const session = await current(page)
   await session.evaluate((s) => s.close())
   await navigate(page, MISSING)
-  await page.evaluate(async (name) => {
-    const blockBytes = 4096
-    const markerBytes = 8
-    const directory = await navigator.storage.getDirectory()
-    const handle = await directory.getFileHandle(name)
-    const before = await handle.getFile()
-    const roots = new Uint8Array(await before.slice(0, 2 * blockBytes).arrayBuffer())
-    const writer = await handle.createWritable({ keepExistingData: true })
-    try {
-      for (const offset of [0, blockBytes]) {
-        const at = offset + markerBytes
-        await writer.seek(at)
-        await writer.write(Uint8Array.of(roots[at]! + 1))
+  await page.evaluate(
+    async ({ name, isForeign }) => {
+      const blockBytes = 4096
+      const markerBytes = 8
+      const directory = await navigator.storage.getDirectory()
+      const handle = await directory.getFileHandle(name)
+      const before = await handle.getFile()
+      const roots = new Uint8Array(await before.slice(0, 2 * blockBytes).arrayBuffer())
+      const writer = await handle.createWritable({ keepExistingData: true })
+      try {
+        for (const offset of [0, blockBytes]) {
+          const at = isForeign ? offset : offset + markerBytes
+          await writer.seek(at)
+          await writer.write(isForeign ? 'foreign!' : Uint8Array.of(roots[at]! + 1))
+        }
+        await writer.close()
+      } catch (error) {
+        await writer.abort().catch(() => {})
+        throw error
       }
-      await writer.close()
-    } catch (error) {
-      await writer.abort().catch(() => {})
-      throw error
-    }
-  }, file)
+    },
+    { name: file, isForeign: state === RootState.Foreign },
+  )
+  return file
 }
 
 function untilHandoffWait(page: Page) {
@@ -285,7 +295,7 @@ test('a workspace with two damaged root records offers erase, which boots a fres
   expect(
     await session.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase')),
   ).toBeDefined()
-  await damageVolume(page)
+  await spoilRoots(page, RootState.Torn)
 
   const app = await context.newPage()
   await navigate(app, '/')
@@ -305,4 +315,33 @@ test('a workspace with two damaged root records offers erase, which boots a fres
   const fresh = await current(app)
   const survivor = await fresh.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase'))
   expect(survivor).toBeUndefined()
+})
+
+test('a workspace in a format that the runtime does not know stays as it is, and only Retry is offered', async ({
+  context,
+  page,
+}) => {
+  await open(page)
+  const file = await spoilRoots(page, RootState.Foreign)
+  const content = () =>
+    page.evaluate(async (name) => {
+      const root = await navigator.storage.getDirectory()
+      const bytes = await (await (await root.getFileHandle(name)).getFile()).arrayBuffer()
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+    }, file)
+  const before = await content()
+
+  const app = await context.newPage()
+  await navigate(app, '/')
+  await phase(app).toBe(Phase.Failed)
+  const failed = await settled(app)
+  expect(failed.code).toBe(VfsErrorCode.UnsupportedFormat)
+  expect(failed.remedy).toBeUndefined()
+  expect(failed.message).toMatch(
+    /^This version of Waffle OS cannot open the workspace\. .*this file is not a volume\.$/,
+  )
+  await expect(confirmBar(app, 'error').getByRole('button')).toHaveText(['Retry'])
+  await expectNoHostPrompt(app)
+  await app.close()
+  expect(await content()).toEqual(before)
 })

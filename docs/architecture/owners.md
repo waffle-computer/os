@@ -35,6 +35,7 @@ The build makes the list and writes it into the page as JSON. `scripts/first-fil
 Each file has one owner:
 
 - Scripts are links, and the browser gives them to the import that needs them. A link that failed leaves the page. The import then asks for the file again, and the usual check for an update sees that failure.
+- The kernel's code is a link too, for a `fetch`. The runtime downloads the file by itself, and the browser gives that request the link's download.
 - The terminal's Wasm files and the programs are `fetch` calls. The code that needs one takes it with `earlyFetch`, and its signal, stall check and retries apply from there on. An early download that failed or brought an error counts for nothing: the file is asked for again.
 - The support check runs in a Worker, which can only take its file out of the browser's cache. The runtime gives it five seconds, and on a slow line it would lose them behind the system's files. When the check starts, the page ends its own download if that still runs, because a browser can let the Worker wait for it. The page names no other Worker.
 
@@ -124,7 +125,7 @@ The guest owns the published copy. Edits and deletions survive upgrades and pack
 
 The leading session opens `waffle-os-home` in OPFS. The previous kernel's workspace stays untouched. Only the kernel owns the volume file, writer lock and disk format. A checkpoint calls `filesystem.sync()` and requires a durable receipt for the saved volume. In-memory mounts also return volatile barriers.
 
-The build verifies a schema 6 catalog for host interface 11. It checks executable identities and ordered fork artifacts, then gives Waffle the absolute fork URLs in each prepared receipt. Waffle checks those files against the packed executable when a fork needs them. A change of download origin leaves the installed generation intact.
+The build verifies a schema 7 catalog for host interface 11. It checks executable identities and ordered fork artifacts, then gives Waffle the absolute fork URLs in each prepared receipt. Waffle checks those files against the packed executable when a fork needs them. A change of download origin leaves the installed generation intact.
 
 Before starting PID 1, the session publishes a generation with every program and alias. The boot programs (`init`, `hostctl`, `dash`, `bash`) have their bytes. Other files can be pending. The manifest's `installed` list names all the programs. On every boot the session checks each executable's pending flag to find out which downloads remain.
 

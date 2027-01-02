@@ -21,6 +21,8 @@ async function closeWindow(page: Page, id: string) {
   await expect(windowFrame(page, id)).toHaveCount(0)
 }
 
+const WINDOWS = 4
+
 /** The memories left once a finished command's last Worker is gone. */
 async function steadyFreeMemories(page: Page): Promise<number> {
   let last = -1
@@ -34,26 +36,34 @@ async function steadyFreeMemories(page: Page): Promise<number> {
   return last
 }
 
-test('a terminal window costs one WebAssembly memory and gives it back', async ({
+async function openAndClose(page: Page, desktop: Awaited<ReturnType<typeof openDesktop>>) {
+  const opened: string[] = []
+  for (let count = 0; count < WINDOWS; count++) opened.push(await openTerminalWindow(page, desktop))
+  for (const id of opened.toReversed()) await closeWindow(page, id)
+}
+
+test('terminal windows that were closed keep no WebAssembly memory', async ({
   page,
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium allows few enough memories to count.')
-  test.setTimeout(120_000)
+  test.setTimeout(180_000)
   const desktop = await openDesktop(page)
   const session = await current(page)
   await session.evaluate((s) => s.firstShell!.ready)
-  // Chromium's limit is one higher on some starts, even for an empty page. With another window open,
-  // each further memory lowers the count by exactly one.
-  await openTerminalWindow(page, desktop)
+  // The kernel keeps some memories of ended programs for the next ones, and the first round fills
+  // that reserve. From then on the same reserve serves every round.
+  await openAndClose(page, desktop)
   const before = await steadyFreeMemories(page)
 
-  const opened: string[] = []
-  for (let count = 0; count < 4; count++) opened.push(await openTerminalWindow(page, desktop))
-  await expect.poll(() => freeMemories(page)).toBe(before - opened.length)
-
-  for (const id of opened.toReversed()) await closeWindow(page, id)
-  await expect.poll(() => freeMemories(page)).toBe(before)
+  for (let round = 0; round < 3; round++) await openAndClose(page, desktop)
+  // A Worker collects its garbage only now and then, so a round can seem to cost memories that a
+  // later one gives back. Lost ones never come back, and each further round would lose more.
+  const afterAnotherRound = async () => {
+    await openAndClose(page, desktop)
+    return freeMemories(page)
+  }
+  await expect.poll(afterAnotherRound, { timeout: 90_000 }).toBeGreaterThanOrEqual(before)
 })
 
 test('the first terminal requests its renderer before the emulator has loaded', async ({

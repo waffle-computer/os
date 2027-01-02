@@ -49,13 +49,12 @@ export function rememberPrograms(): void {
 }
 
 /**
- * Settles once the script is there or has failed. A failed link leaves the page: an import adds no
+ * Settles once the file is there or has failed. A failed link leaves the page: an import adds no
  * link of its own beside it, and has to ask for the file again and report the failure itself.
  */
-function script(path: string): Promise<void> {
+function preload(path: string, how: Pick<HTMLLinkElement, 'rel'> & { as?: string }): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
-  const link = document.createElement('link')
-  link.rel = 'modulepreload'
+  const link = Object.assign(document.createElement('link'), how)
   link.crossOrigin = ''
   link.href = path
   link.onload = () => resolve()
@@ -66,6 +65,10 @@ function script(path: string): Promise<void> {
   document.head.append(link)
   return promise
 }
+
+const script = (path: string) => preload(path, { rel: 'modulepreload' })
+/** For a file that a library downloads with its own plain `fetch`, which then takes this download. */
+const fetched = (path: string) => preload(path, { rel: 'preload', as: 'fetch' })
 
 function download({ downloads }: EarlyPage, file: string): Promise<Response> | undefined {
   const url = new URL(file, location.href).href
@@ -116,6 +119,7 @@ async function ask(page: EarlyPage, files: EarlyFiles, paint: Promise<void>): Pr
   await terminal
   await desktop
   if (page.ended) return
+  void fetched(files.kernel)
   for (const path of files.system) void script(path)
   if (installed(page.programs)) return
   for (const { url } of files.programs) void download(page, url)

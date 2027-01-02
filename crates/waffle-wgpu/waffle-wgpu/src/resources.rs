@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use waffle_gpu_sys::{CompletionBody, WireHandle, WireReader, bitflags, enums, object_kind, op};
+use waffle_gpu_sys::{CompletionBody, WireHandle, WireReader, enums, object_kind, op};
 use wgpu::custom::{
     BindGroupInterface, BindGroupLayoutInterface, BlasInterface, BufferInterface,
     BufferMappedRangeInterface, CommandBufferInterface, ComputePipelineInterface,
@@ -21,8 +21,10 @@ use wgpu::{
     TextureViewDimension, WriteOnly,
 };
 
-use crate::connection::{GpuConnection, OwnedGpuHandle};
+use crate::connection::{GpuConnection, MAX_WRITE_MAP_BYTES, OwnedGpuHandle};
 use crate::convert;
+use crate::map_request::{MapRequest, PendingMap, read_map_reply};
+use crate::timeline::{LastUse, Timeline};
 
 // wgpu 31 gives custom backends no public `MapRangeError` constructor. wgpu validates mapped ranges
 // before dispatching here, so these failures are broken invariants.
@@ -58,8 +60,37 @@ simple_resource!(WaffleBindGroup, BindGroupInterface);
 simple_resource!(WaffleTextureView, TextureViewInterface);
 simple_resource!(WaffleSampler, SamplerInterface);
 simple_resource!(WafflePipelineLayout, PipelineLayoutInterface);
-simple_resource!(WaffleCommandBuffer, CommandBufferInterface);
 simple_resource!(WaffleRenderBundle, RenderBundleInterface);
+
+#[derive(Debug)]
+pub struct WaffleCommandBuffer {
+    inner: OwnedGpuHandle,
+    /// The mappable buffers its commands use.
+    mappable: Vec<LastUse>,
+}
+
+impl WaffleCommandBuffer {
+    pub(crate) fn new(
+        conn: Arc<GpuConnection>,
+        handle: WireHandle,
+        mappable: Vec<LastUse>,
+    ) -> Self {
+        Self {
+            inner: OwnedGpuHandle::new(conn, object_kind::COMMAND_BUFFER, handle),
+            mappable,
+        }
+    }
+
+    pub(crate) fn handle(&self) -> WireHandle {
+        self.inner.handle
+    }
+
+    pub(crate) fn mappable(&self) -> &[LastUse] {
+        &self.mappable
+    }
+}
+
+impl CommandBufferInterface for WaffleCommandBuffer {}
 
 #[derive(Debug)]
 pub struct WaffleShaderModule {
@@ -264,19 +295,19 @@ impl QuerySetInterface for WaffleQuerySet {
 /// The CPU image of a mapped buffer range. Views copy from it and write back into it, so every
 /// view sees the latest bytes, and unmap sends each written byte once, in order.
 #[derive(Debug, Default)]
-struct BufferMappingState {
+pub(crate) struct BufferMappingState {
     mapped: bool,
     writable: bool,
     range_offset: u64,
     data: Vec<u8>,
     /// Written ranges relative to `range_offset`. They may overlap until unmap merges them.
     dirty: Vec<Range<usize>>,
-    /// Token of a `map_async` still waiting for its reply.
-    pending_map: Option<u32>,
+    /// A `map_async` whose callback has not run yet.
+    pub(crate) pending_map: Option<PendingMap>,
 }
 
 impl BufferMappingState {
-    fn mapped(writable: bool, range_offset: u64, data: Vec<u8>) -> Self {
+    pub(crate) fn mapped(writable: bool, range_offset: u64, data: Vec<u8>) -> Self {
         Self {
             mapped: true,
             writable,
@@ -286,22 +317,8 @@ impl BufferMappingState {
         }
     }
 
-    fn finish_pending_map(
-        &mut self,
-        token: u32,
-        writable: bool,
-        start: u64,
-        bytes: Option<Vec<u8>>,
-    ) -> bool {
-        if self.pending_map != Some(token) {
-            return false;
-        }
-        self.pending_map = None;
-        let Some(bytes) = bytes else {
-            return false;
-        };
-        *self = Self::mapped(writable, start, bytes);
-        true
+    pub(crate) fn pending_map(&mut self, id: u64) -> Option<&mut PendingMap> {
+        self.pending_map.as_mut().filter(|pending| pending.id == id)
     }
 
     /// Copies `sub_range` out of the mapped image without holding the mutex across error paths.
@@ -353,6 +370,8 @@ impl BufferMappingState {
 #[derive(Debug)]
 pub struct WaffleBuffer {
     pub(crate) inner: OwnedGpuHandle,
+    timeline: Arc<Timeline>,
+    last_use: LastUse,
     size: BufferAddress,
     usage: BufferUsages,
     mapping: Arc<Mutex<BufferMappingState>>,
@@ -361,6 +380,7 @@ pub struct WaffleBuffer {
 impl WaffleBuffer {
     pub(crate) fn new(
         conn: Arc<GpuConnection>,
+        timeline: Arc<Timeline>,
         handle: WireHandle,
         size: BufferAddress,
         usage: BufferUsages,
@@ -373,6 +393,8 @@ impl WaffleBuffer {
         };
         Self {
             inner: OwnedGpuHandle::new(conn, object_kind::BUFFER, handle),
+            timeline,
+            last_use: LastUse::default(),
             size,
             usage,
             mapping: Arc::new(Mutex::new(mapping)),
@@ -383,28 +405,51 @@ impl WaffleBuffer {
         self.inner.handle
     }
 
+    /// Where to note the submissions that use this buffer, if it can be mapped after them.
+    pub(crate) fn mappable(&self) -> Option<&LastUse> {
+        let mappable = BufferUsages::MAP_READ | BufferUsages::MAP_WRITE;
+        self.usage.intersects(mappable).then_some(&self.last_use)
+    }
+
     pub fn is_mapped(&self) -> bool {
         self.mapping.lock().unwrap().mapped
     }
 
-    /// Detaches a pending or queued map callback for `token` and consumes any copy-once payload
-    /// without invoking user code yet.
-    fn detach_pending_map(&self, token: u32) -> Option<crate::connection::TokenCallback> {
+    /// Stops waiting for the current part of a map that was taken out of `mapping`. Its bytes are
+    /// still copied when they arrive, which frees their room, but no user code runs for them.
+    fn discard_reply(&self, pending: &PendingMap) {
+        let Some(token) = pending.token else {
+            return;
+        };
         let conn = Arc::downgrade(&self.inner.conn);
-        self.inner.conn.detach_token_callback(
+        let detached = self.inner.conn.detach_token_callback(
             token,
             Box::new(move |record| {
-                if let (Some(record), Some(conn)) = (record, conn.upgrade()) {
+                let Some(conn) = conn.upgrade() else {
+                    return;
+                };
+                if let Some(record) = record {
                     let _ = read_map_reply(&conn, record);
                 }
+                conn.map_reply_done(None);
             }),
-        )
+        );
+        drop(detached);
+    }
+
+    /// Runs the callback of a map that was taken out of `mapping`.
+    fn fail_canceled_map(&self, pending: PendingMap) {
+        let conn = &self.inner.conn;
+        conn.resume_work_done(self.timeline.finish_map(pending.id));
+        (pending.callback)(Err(BufferAsyncError));
+        conn.run_ready_callbacks();
     }
 
     fn cancel_pending_map(&self) {
         let pending = self.mapping.lock().unwrap().pending_map.take();
-        if let Some(callback) = pending.and_then(|token| self.detach_pending_map(token)) {
-            callback(None);
+        if let Some(pending) = pending {
+            self.discard_reply(&pending);
+            self.fail_canceled_map(pending);
         }
     }
 
@@ -435,28 +480,6 @@ impl Drop for WaffleBuffer {
     }
 }
 
-/// Reads the bytes a map reply publishes. The runtime publishes a copy-once payload for read
-/// and write maps alike, so reading it also frees its slot.
-fn read_map_reply(
-    conn: &GpuConnection,
-    record: waffle_gpu_sys::CompletionRecord,
-) -> Option<Vec<u8>> {
-    let (payload, length) = match record.body {
-        CompletionBody::MapResult {
-            status,
-            payload,
-            length,
-            ..
-        } => {
-            let bytes = conn.read_payload(payload, length).ok();
-            return bytes.filter(|_| status == enums::MAP_ASYNC_STATUS_SUCCESS);
-        }
-        CompletionBody::Mapped { payload, length } => (payload, length),
-        _ => return None,
-    };
-    conn.read_payload(payload, length).ok()
-}
-
 impl BufferInterface for WaffleBuffer {
     fn map_async(
         &self,
@@ -464,61 +487,24 @@ impl BufferInterface for WaffleBuffer {
         range: Range<BufferAddress>,
         callback: wgpu::custom::BufferMapCallback,
     ) {
-        let Ok(token) = self.inner.conn.alloc_token() else {
-            self.inner
-                .conn
-                .enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
-            return;
-        };
-        let mode_bits = match mode {
-            MapMode::Read => bitflags::MAP_MODE_READ,
-            MapMode::Write => bitflags::MAP_MODE_WRITE,
-        };
         self.cancel_pending_map();
-        let size = range.end.saturating_sub(range.start);
-        let sent = self.inner.conn.write_command(op::BUFFER_MAP_ASYNC, |w| {
-            w.write_token(token);
-            w.write_handle(self.inner.handle);
-            w.write_u64(mode_bits);
-            w.write_u64(range.start);
-            w.write_u64(size);
-        });
-        if sent.is_err() {
-            self.inner
-                .conn
-                .enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
+        let conn = &self.inner.conn;
+        let too_large = range.end.saturating_sub(range.start) > MAX_WRITE_MAP_BYTES;
+        if conn.is_closed() || (mode == MapMode::Write && too_large) {
+            conn.enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
             return;
         }
-        self.mapping.lock().unwrap().pending_map = Some(token);
-        self.inner.conn.map_started();
-        // The callback lives in the connection's table, so it holds the connection weakly.
-        let conn = Arc::downgrade(&self.inner.conn);
-        let mapping = self.mapping.clone();
-        let start = range.start;
-        let writable = mode == MapMode::Write;
-        self.inner.conn.register_token_callback(
-            token,
-            Box::new(move |record| {
-                // Consume the copy-once payload before locking `mapping` so a terminal payload
-                // error can settle other callbacks cleanly without holding this buffer's lock.
-                let conn = conn.upgrade();
-                let bytes = record.zip(conn.as_ref()).and_then(|(record, conn)| {
-                    read_map_reply(conn, record).filter(|bytes| bytes.len() as u64 == size)
-                });
-                if let Some(conn) = &conn {
-                    conn.map_settled();
-                }
-                let mapped_ok = mapping
-                    .lock()
-                    .unwrap()
-                    .finish_pending_map(token, writable, start, bytes);
-                if mapped_ok {
-                    callback(Ok(()));
-                } else {
-                    callback(Err(BufferAsyncError));
-                }
-            }),
+        let id = self.timeline.start_map(&self.last_use);
+        let pending = PendingMap::new(id, mode, range, callback);
+        let request = MapRequest::new(
+            &pending,
+            conn,
+            &self.timeline,
+            self.inner.handle,
+            &self.mapping,
         );
+        self.mapping.lock().unwrap().pending_map = Some(pending);
+        conn.request_map(request);
     }
 
     fn get_mapped_range(
@@ -540,40 +526,33 @@ impl BufferInterface for WaffleBuffer {
     }
 
     fn unmap(&self) {
-        // Take state and pending token out of the mutex first so neither `write_command`
-        // auto-flush failures nor cancelled callbacks can deadlock re-entering this buffer.
-        let (pending_token, mut prev) = {
-            let mut state = self.mapping.lock().unwrap();
-            (state.pending_map.take(), core::mem::take(&mut *state))
-        };
-        let detached = pending_token.and_then(|token| self.detach_pending_map(token));
-        // Emit UNMAP / UNMAP_WRITES before invoking the cancelled user callback so any retry
-        // `map_async` from that callback lands on the wire strictly after UNMAP.
-        if prev.mapped {
-            self.write_unmap_records(&mut prev);
-        } else if detached.is_some() {
-            let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
-                w.write_handle(self.inner.handle);
-            });
+        // Take the state out of the mutex first so neither `write_command` auto-flush failures nor
+        // canceled callbacks can deadlock re-entering this buffer.
+        let mut prev = core::mem::take(&mut *self.mapping.lock().unwrap());
+        let pending = prev.pending_map.take();
+        if let Some(pending) = &pending {
+            self.discard_reply(pending);
         }
-        if let Some(callback) = detached {
-            callback(None);
+        // Emit UNMAP / UNMAP_WRITES before invoking the canceled user callback so any retry
+        // `map_async` from that callback lands on the wire strictly after UNMAP.
+        if prev.mapped || pending.is_some() {
+            self.write_unmap_records(&mut prev);
+        }
+        if let Some(pending) = pending {
+            self.fail_canceled_map(pending);
         }
     }
 
     fn destroy(&self) {
-        let pending_token = {
-            let mut state = self.mapping.lock().unwrap();
-            let token = state.pending_map.take();
-            *state = BufferMappingState::default();
-            token
-        };
-        let detached = pending_token.and_then(|token| self.detach_pending_map(token));
+        let pending = core::mem::take(&mut *self.mapping.lock().unwrap()).pending_map;
+        if let Some(pending) = &pending {
+            self.discard_reply(pending);
+        }
         let _ = self.inner.conn.write_command(op::BUFFER_DESTROY, |w| {
             w.write_handle(self.inner.handle);
         });
-        if let Some(callback) = detached {
-            callback(None);
+        if let Some(pending) = pending {
+            self.fail_canceled_map(pending);
         }
     }
 

@@ -18,6 +18,7 @@ import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import { typeLikeAMac } from '../mac-keyboard'
 import { watchResources } from './console-resources'
 import { navigate, shellUrl, trackDocumentRoutes } from './navigation'
+import { trustVisibility } from './trusted-visibility'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,
@@ -32,7 +33,7 @@ export { shellUrl, WorkspaceProfile, type WorkspaceProfileValue }
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
 /** The programs the image installs, Python with its library counted as one. */
-export const TOTAL_PROGRAMS = 48
+export const TOTAL_PROGRAMS = 72
 export const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
 /** Read only the shared entry named by this document, and only after the browser loaded it. */
@@ -354,6 +355,7 @@ async function runPersistentContext(
   try {
     trackDocumentRoutes(context)
     await typeLikeAMac(context)
+    await trustVisibility(context)
     await use(context)
   } finally {
     await context.close()
