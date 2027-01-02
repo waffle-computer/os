@@ -28,7 +28,7 @@ On Desktop, a hidden terminal can release its graphics memory. `WmViews.isShown`
 
 ### First files
 
-After first paint, [early downloads](../../src/early/downloads.ts) start with the shared terminal files, Canvas renderer and support Worker. The shared list also covers the session, runtime and boot programs. The page delays system requests until the terminal files arrive and skips program downloads when it remembers an installation. Waiting for paint keeps the first frame visible on WebKit. A background tab with no frame makes no speculative requests. Only a committed Desktop choice enables the extra renderer, pixel and display files. Selection and paint can happen in either order. A direct `?boot=menu` visit schedules nothing until the user chooses a target.
+After first paint, [early downloads](../../src/early/downloads.ts) start with the shared terminal files, Canvas renderer and support Worker. The shared list also covers the session, runtime, Rust kernel and boot programs. The page delays system requests until the terminal files arrive and skips program downloads when it remembers an installation. Waiting for paint keeps the first frame visible on WebKit. A background tab with no frame makes no speculative requests. Only a committed Desktop choice enables the extra renderer, pixel and display files. Selection and paint can happen in either order. A direct `?boot=menu` visit schedules nothing until the user chooses a target.
 
 The build makes the list and writes it into the page as JSON. `scripts/first-files.ts` names the modules that a start imports, and the bundle supplies their files and everything those import. The build fails if one of them is gone. A browser test compares the list with what a start asks for by itself, so a file that is missing from the list or no longer needed fails too.
 
@@ -111,7 +111,7 @@ The preview trusts a fixed build tree and serves regular files inside its canoni
 
 ### Prior art and verification
 
-Use Bun's file responses and HTTP server for the [staged build](../preview.md). Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/6e3bce3a6b5ba618e651fb43f22bf5d6c4fbcf8b/packages/waffle/tests/fixtures/tty-guests.ts) and assemble a test guest with WABT. Verify signal delivery, terminal dimensions, raw-mode recovery after `SIGKILL`, and touch controls on the production build.
+Use Bun's file responses and HTTP server for the [staged build](../preview.md). Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/441297f048daf161cfedee778050b9cf4f7c242d/packages/waffle/tests/page/terminals/programs.ts) and assemble a test guest with WABT. Verify signal delivery, terminal dimensions, raw-mode recovery after `SIGKILL`, and touch controls on the production build.
 
 ## First home
 
