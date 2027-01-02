@@ -3,6 +3,7 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, type State } from '../../src/session/state'
 import { externalClear } from './external-clear'
 import { navigate } from './navigation'
+import { DENIED, failOpens, INVALID_STATE } from './opfs-failures'
 import { park, parkWhenHidden, setVisibility, Visibility } from './visibility'
 import {
   closeSession,
@@ -25,8 +26,6 @@ const CANNOT_OPEN =
 const START_FRESH = 'Start fresh'
 const RETRY = 'Retry'
 const FORMER_ROUTE = '/clear-site-data'
-const INVALID_STATE = { name: 'InvalidStateError', message: 'temporary' } as const
-const DENIED = { name: 'NotAllowedError', message: 'OPFS blocked' } as const
 const ENABLE_STORAGE = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
 const MARKER = 'test:before-failed-open'
 const ERROR_BANNER = 'error'
@@ -446,41 +445,6 @@ test('a late Start fresh follows the new writer without replaying the old worksp
   expect(await volumePath(newer)).not.toEqual(previous)
   await expectOldFileGone(newer)
 })
-
-// Fail the OPFS worker's first opens without changing the browser's storage.
-async function failOpens(
-  context: BrowserContext,
-  failures: number,
-  error: typeof INVALID_STATE | typeof DENIED = INVALID_STATE,
-) {
-  let opens = 0
-  await context.route('**/disk-worker-*.js', async (route) => {
-    if (++opens > failures) return route.continue()
-    const response = await route.fetch()
-    const raise = `throw new DOMException("${error.message}", "${error.name}")`
-    // Permission denial fails acquisition. Restart advice requires a failed listing of a
-    // current root, so fail the listing of every root this Worker gets and leave getDirectory
-    // and the native isSameEntry check intact. The runtime also asks for a root it never lists
-    // when the Worker starts, so a fault in the first root alone would go unnoticed.
-    const fail =
-      error === DENIED
-        ? `navigator.storage.getDirectory = async () => { ${raise} }`
-        : `{
-            const open = navigator.storage.getDirectory.bind(navigator.storage)
-            navigator.storage.getDirectory = async () => {
-              const root = await open()
-              root.keys = async function* () { ${raise} }
-              return root
-            }
-          }`
-    await route.fulfill({
-      response,
-      headers: { ...response.headers(), 'cache-control': 'no-store' },
-      body: fail + ';\n' + (await response.text()),
-    })
-  })
-  return () => opens
-}
 
 async function openWithoutClearing(page: Page) {
   const context = page.context()
