@@ -7,6 +7,7 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from '
 import {
   negotiateEncodings,
   preview,
+  previewOptions,
   PREVIEW_IDLE_TIMEOUT_SECONDS,
 } from '../../scripts/preview-server'
 
@@ -52,6 +53,27 @@ beforeAll(async () => {
 afterAll(async () => {
   await server?.stop(true)
   await rm(dir, { recursive: true })
+})
+
+test('a composed preview serves its own route and keeps isolated files on the same port', async () => {
+  const files = previewOptions(root, 0)
+  const site = Bun.serve({
+    ...files,
+    fetch(request) {
+      if (new URL(request.url).pathname === '/health') return new Response('ready')
+      return files.fetch(request)
+    },
+  })
+  try {
+    const health = await fetch(new URL('/health', site.url))
+    expect(await health.text()).toBe('ready')
+    const asset = await fetch(new URL('/assets/worker.js', site.url))
+    expect(asset.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp')
+    expect(await asset.text()).toBe('assets/worker.js')
+    expect((await fetch(new URL('/escape', site.url))).status).toBe(404)
+  } finally {
+    await site.stop(true)
+  }
 })
 
 interface RawFetchInit extends RequestInit {
