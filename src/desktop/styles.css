@@ -67,7 +67,8 @@
     user-select: text;
     -webkit-user-select: text;
   }
-  & :focus-visible {
+  /* The window frame shows focus for Wayland. An inset ring would cover client pixels. */
+  & :focus-visible:not(:where(.wayland-surface-host)) {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
@@ -103,6 +104,9 @@
       0 9px 24px #09071735,
       0 1px 3px #0002;
     outline: 1px solid var(--border);
+  }
+  /* Wayland frames keep the window manager's outside stroke and title-only curves. */
+  & .wos-win:not(:where(.wayland-window)) {
     outline-offset: -1px;
     border-radius: var(--radius);
   }
