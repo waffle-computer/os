@@ -11,19 +11,16 @@ const MIB = 1024 * 1024
 const FOLDER = 'Projects/docs'
 const FILE = FOLDER + '/.data'
 const discard: WriteChunk = async () => {}
-const cleanup: Array<() => Promise<void>> = []
+let cleanup: AsyncDisposableStack
 
-afterEach(async () => {
-  cleanup.reverse()
-  for (const release of cleanup) await release()
-  cleanup.length = 0
-})
+afterEach(() => cleanup.disposeAsync())
 
 async function fixture(bytes = encode('original')) {
+  cleanup = new AsyncDisposableStack()
   const disk = await createTestFilesystem()
-  cleanup.push(disk.dispose)
+  cleanup.defer(disk.dispose)
   const root = await disk.root('/', ROOT_OPTIONS)
-  cleanup.push(() => root.close())
+  cleanup.defer(() => root.close())
   await root.mkdir(FOLDER, { recursive: true })
   const replace = (path: string, data: Uint8Array) =>
     root.replaceFile(path, data, { durability: 'visible', operation: crypto.randomUUID() })
