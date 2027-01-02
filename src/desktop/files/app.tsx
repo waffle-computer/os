@@ -1,9 +1,13 @@
 import Ellipsis from '@lucide/solid/icons/ellipsis'
-import Trash2 from '@lucide/solid/icons/trash'
 import X from '@lucide/solid/icons/x'
 import { createEffect, createMemo, createSignal, createStore, For, onSettled, Show } from 'solid-js'
 import type { FileEntry } from '../../session/home/files'
 import { Actions } from './actions'
+import type { SaveFile } from './download'
+import { DownloadBar } from './download-bar'
+import { FileOptions } from './file-options'
+import { saveFile } from './save'
+import { useDownload } from './use-download'
 import { EditForm } from './edit-form'
 import { Glyph } from './glyph'
 import { fileType } from './list'
@@ -12,7 +16,7 @@ import { Places } from './places'
 import { Preview } from './preview'
 import type { BindFileItem } from './shortcuts'
 import { Toolbar } from './toolbar'
-import { Action, type Begin, type Edit } from './utils/edit'
+import { Action, type Begin, type Selection } from './utils/edit'
 import './files.css'
 
 const ESCAPE = 'Escape'
@@ -20,18 +24,19 @@ const ESCAPE = 'Escape'
 interface FilesProps {
   model: FilesModel
   bindItem: BindFileItem
+  saveFile?: SaveFile
 }
 
 function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
   let button!: HTMLButtonElement
   const canRemove = () => props.model.canRemove(props.entry)
-  const canEdit = () => props.model.canRename || canRemove()
+  const canEdit = () => props.model.download !== undefined || props.model.canRename || canRemove()
   function edit(action: typeof Action.Rename | typeof Action.Delete) {
     if (action === Action.Rename ? !props.model.canRename : !canRemove()) return false
     props.begin({ action, entry: props.entry })
     return true
   }
-  const menu = () => edit(props.model.canRename ? Action.Rename : Action.Delete)
+  const menu = () => props.begin({ action: Action.Options, entry: props.entry })
   onSettled(() =>
     props.bindItem(button, {
       rename: () => edit(Action.Rename),
@@ -63,13 +68,11 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
       <Show when={canEdit()}>
         <button
           class='wf-more'
-          aria-label={(props.model.canRename ? 'Actions for ' : 'Delete ') + props.entry.name}
-          title={props.model.canRename ? 'File actions' : Action.Delete}
+          aria-label={'Actions for ' + props.entry.name}
+          title={Action.Options}
           onClick={menu}
         >
-          <Show when={props.model.canRename} fallback={<Trash2 size={16} />}>
-            <Ellipsis size={16} />
-          </Show>
+          <Ellipsis size={16} />
         </button>
       </Show>
     </li>
@@ -80,7 +83,8 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
   const model = createMemo(() => props.model)
   // Track state fields separately and leave captured entries as immutable snapshots.
   const [state, setState] = createStore<FilesState>(() => model().state, null, { shallow: true })
-  const [edit, setEdit] = createSignal<Edit>()
+  const download = useDownload(model, () => props.saveFile ?? saveFile)
+  const [edit, setEdit] = createSignal<Selection>()
   const [searching, setSearching] = createSignal(false)
   let previousFocus: HTMLElement | null = null
   let searchButton: HTMLButtonElement | undefined
@@ -106,7 +110,7 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
     setSearching((value) => !value)
   }
 
-  function begin(next: Edit) {
+  function begin(next: Selection) {
     if (!edit() && document.activeElement instanceof HTMLElement)
       previousFocus = document.activeElement
     model().clearError()
@@ -158,6 +162,7 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
               searchButton = button
             }}
           />
+          <DownloadBar download={download} />
           <Show when={state.watchWarning}>
             <div class='wf-error' role='status'>
               {state.watchWarning}
@@ -206,21 +211,40 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
                 {count()} {count() === 1 ? 'item' : 'items'}
               </span>
             </Show>
-            <Actions model={model()} entry={state.preview?.entry} begin={begin} />
+            <Actions
+              model={model()}
+              entry={state.preview?.entry}
+              begin={begin}
+              download={download}
+            />
           </div>
         </div>
       </div>
       <Show when={edit()} keyed>
-        {(current) => (
-          <EditForm
-            edit={current}
-            model={model()}
-            saving={state.saving}
-            error={state.error}
-            begin={begin}
-            close={close}
-          />
-        )}
+        {(current) =>
+          current.action === Action.Options ? (
+            <FileOptions
+              model={model()}
+              entry={current.entry}
+              begin={begin}
+              close={close}
+              busy={Boolean(download.state())}
+              download={() => {
+                close()
+                void download.start(current.entry)
+              }}
+            />
+          ) : (
+            <EditForm
+              edit={current}
+              model={model()}
+              saving={state.saving}
+              error={state.error}
+              begin={begin}
+              close={close}
+            />
+          )
+        }
       </Show>
     </div>
   )

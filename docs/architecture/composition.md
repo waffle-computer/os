@@ -385,3 +385,13 @@ Colors use opaque `#RRGGBB` values. The palette also accepts `cursorText`, `sele
 ## Attach with Solid 2
 
 The [Solid example](../../tests/consumers/solid.ts) passes committed refs to `host.attach` inside `onSettled`. It supplies a reactive title and a button bound to `newTerminal` alongside the default parts. The callback returns cleanup that disposes just the view. Calling the disposer from `render` retires the controls, and mounting again reads the current window title on the same host. The production Desktop loads its [Solid presentation](../../src/desktop/host.ts) after target selection.
+
+## Mount Files
+
+[The standalone Files page](../../desktop-preview/files-consumer.tsx) connects a model to a Home directory and attaches the keyboard shortcuts to its own focus root. On the desktop, pass the port from `session.openDesktopFiles(signal)` to `FilesModel.create`. Dispose the model when its owner closes. A page can replace the model while Files stays mounted.
+
+An optional `download` on the port makes Download available in the item actions and file preview. Files reads the selected revision in chunks. A folder becomes a tar archive with its own name at the top. If the folder contains a symbolic link or an unsupported item, the export stops and reports it.
+
+By default, Files opens a system save picker where available. Other browsers prepare a local copy and show a Save link. Wait for the browser to finish before dismissing the link or closing Files. The temporary copy uses space on the same site as Home.
+
+To choose a different destination, pass a [SaveFile](../../src/desktop/files/download.ts) function as the `saveFile` prop. It receives the suggested name, a producer and an abort signal. Call the producer with an asynchronous write function and the signal. Each write must finish before the next chunk arrives. Commit on success and discard partial output on error. Return `undefined` for a completed save, or a URL and a disposer for a download that needs another click. The mount releases that URL on dismissal, model change or unmount.
