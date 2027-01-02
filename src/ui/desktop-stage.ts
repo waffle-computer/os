@@ -166,9 +166,9 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       restoreFocus: () => {
         if (!signal.aborted && page.enabled()) this.restoreFocus()
       },
-      newTerminal: (output) =>
+      newTerminal: (output, launch) =>
         !signal.aborted && this.#localSession()?.canRequestTerminal
-          ? terminals.open(output)
+          ? terminals.open(output, launch)
           : Promise.resolve(null),
       confirmClipboard: () => {
         if (!signal.aborted) void this.#compositor?.confirmPendingClipboardExport()

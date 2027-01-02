@@ -11,10 +11,9 @@ import type {
   ShellFailure,
 } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
-import { describe, Phase, sentences } from '../session/state'
+import { describe, Phase } from '../session/state'
 import { INITIAL_GRID, type TerminalGeometry } from '../session/terminal-display'
 import { PromptReader } from '../session/terminals/prompt-reader'
-import { WasiErrno } from '../session/terminal-io'
 import { TerminalStyles } from '../terminal/appearance'
 import { TerminalPicture } from '../terminal/picture'
 import {
@@ -34,7 +33,8 @@ import {
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
-import { downloadAdvice } from './terminal-failure'
+import { downloadAdvice, refusal } from './terminal-failure'
+import { launchInput, type TerminalLaunch } from './terminal-launch'
 import { bindMirror } from './terminal-mirror'
 import { focusReplayed } from './replay-focus'
 import type { ShellWm } from './shell/wm'
@@ -44,20 +44,14 @@ const TERMINAL_TITLE_PREFIX = 'Terminal '
 /** The window of the shell that init starts. */
 export const FIRST_TERMINAL_TITLE = `${TERMINAL_TITLE_PREFIX}1`
 
-function refusal(number: number, reason?: string, code?: unknown): string {
-  if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
-  if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
-    return "There's no room for another terminal. Close a terminal, app or running program and try again."
-  }
-  return sentences(`${TERMINAL_TITLE_PREFIX}${number} could not open.`, reason)
-}
-
 /**
  * Only local windows have an early queue. A mirror takes input once its own replay completes.
  */
 interface TerminalWindow extends TerminalClient {
   readonly title: string
   readonly number?: number
+  readonly confirmClose?: TerminalLaunch['confirmClose']
+  closing?: AbortController
   readonly early?: EarlyInput
   readonly offer?: MirroredTerminalOffer
   /** The boot's first shell, which init starts for this window. */
@@ -439,14 +433,15 @@ export class Terminals {
    * Opens a terminal window on the live boot and focuses it; `null` when it closed before its
    * terminal opened. The window is there at once and takes typing while its terminal opens.
    */
-  open(output = MAIN_OUTPUT): Promise<string | null> {
-    return this.#open(new EarlyInput(), undefined, output)
+  open(output = MAIN_OUTPUT, launch?: TerminalLaunch): Promise<string | null> {
+    return this.#open(launchInput(launch), undefined, output, launch)
   }
 
   async #open(
     early: EarlyInput,
     first?: FirstShellPort,
     output = MAIN_OUTPUT,
+    launch?: TerminalLaunch,
   ): Promise<string | null> {
     const session = this.#options.session()
     if (!session?.canRequestTerminal || !isLive(session, this.#bootId)) {
@@ -457,8 +452,9 @@ export class Terminals {
     const doc = this.#document(output)
     if (!doc) return null
     const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
-    const title = `${TERMINAL_TITLE_PREFIX}${number}`
-    const term = this.#add({ early, number, title, first }, output, doc, true)
+    const title = launch?.title ?? `${TERMINAL_TITLE_PREFIX}${number}`
+    const confirmClose = launch?.confirmClose
+    const term = this.#add({ early, number, title, first, confirmClose }, output, doc, true)
     if (first) this.#handStage(term)
     try {
       await this.#start(session, term)
@@ -481,7 +477,7 @@ export class Terminals {
     this.#returnedNumbers.push(term.number)
     this.#returnedNumbers.sort((a, b) => b - a)
     if (file) this.#options.downloadFailed(downloadAdvice(file))
-    else this.#options.refused(refusal(term.number, reason, code))
+    else this.#options.refused(refusal(term.title, reason, code))
   }
 
   /** The window is on the page: it takes what the stage holds, and the keyboard if that had it. */
@@ -508,7 +504,7 @@ export class Terminals {
   }
 
   #add(
-    source: Pick<TerminalWindow, 'title' | 'early' | 'number' | 'offer' | 'first'>,
+    source: Pick<TerminalWindow, 'title' | 'early' | 'number' | 'offer' | 'first' | 'confirmClose'>,
     output: string,
     doc: Document,
     focus: boolean,
@@ -718,7 +714,14 @@ export class Terminals {
   /** The user closed the window: hang up its terminal, then remove it. */
   async close(id: string): Promise<void> {
     const term = this.#windows.get(id)
-    if (!term || !this.#retire(term)) return
+    if (!term || term.closing) return
+    if (term.confirmClose) {
+      term.closing = new AbortController()
+      const accepted = await term.confirmClose(term.closing.signal).catch(() => false)
+      term.closing = undefined
+      if (!accepted) return
+    }
+    if (!this.#retire(term)) return
     try {
       if (!term.port) term.offer?.close()
       await term.port?.close()
@@ -758,6 +761,7 @@ export class Terminals {
     term.view?.keys.reset()
     if (this.#windows.get(term.id) !== term) return false
     this.#windows.delete(term.id)
+    term.closing?.abort()
     this.transfers.cancelRelease(term)
     term.move?.owner.abort()
     term.field?.remove()

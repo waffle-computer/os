@@ -16,6 +16,7 @@ import { resolveClipboard } from '../clipboard'
 import {
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
+  Presentation,
   WindowKind,
   WM_CATALOGUE,
   type LayerEntry,
@@ -29,6 +30,7 @@ import { onRelease } from './lifetime'
 import { preferenceView } from './preference-view'
 import { Settings } from './preferences'
 import { programSearch } from './programs'
+import { terminalApps, terminalLaunch, type TerminalApp } from './terminal-apps'
 import type { Desktop } from './shell'
 import type { mountBoot, mountControls } from './mount'
 
@@ -208,9 +210,10 @@ export class LiveDesktop implements ShellUi {
       prefs: host.prefs,
       cards: host.cards,
       files: () => undefined,
+      terminalApps: host.terminalApps,
       canOpenTerminal: () => !lifetime.aborted && host.canOpenTerminal(),
-      newTerminal: () => {
-        if (!lifetime.aborted && host.canOpenTerminal()) this.newTerminal(desktops.id)
+      newTerminal: (app) => {
+        if (!lifetime.aborted && host.canOpenTerminal()) this.newTerminal(desktops.id, app)
       },
       restoreFocus: () => {
         if (!lifetime.aborted) host.restoreFocus()
@@ -283,6 +286,7 @@ export class LiveDesktop implements ShellUi {
       prefs: preferenceView(this.#settings, signal),
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
       files: () => (local() ? files() : undefined),
+      terminalApps: session && ((phone) => (local() ? terminalApps(session, phone) : [])),
       programs:
         session &&
         programSearch(
@@ -296,8 +300,8 @@ export class LiveDesktop implements ShellUi {
             ),
         ),
       canOpenTerminal,
-      newTerminal: () => {
-        if (canOpenTerminal()) this.newTerminal()
+      newTerminal: (app) => {
+        if (canOpenTerminal()) this.newTerminal(MAIN_OUTPUT, app)
       },
       restoreFocus: () => {
         if (!signal.aborted) ctx.restoreFocus()
@@ -318,13 +322,22 @@ export class LiveDesktop implements ShellUi {
     return { services, local }
   }
 
-  newTerminal(output = MAIN_OUTPUT) {
+  newTerminal(output = MAIN_OUTPUT, app?: TerminalApp) {
     const { ctx } = this
     const d = this.#controls.get(output)
-    if (!d || this.#state.following || d.activePanel() === Panel.Lock || !ctx.active()) return
-    if (!ctx.wm.views.newTerminalAvailable || !ctx.session()?.canRequestTerminal) return
+    if (!d || this.#state.following || !ctx.active()) return
+    if (this.#controls.get(MAIN_OUTPUT)?.activePanel() === Panel.Lock) return
+    const session = ctx.session()
+    if (!ctx.wm.views.newTerminalAvailable || !session?.canRequestTerminal) return
+    if (app) {
+      const screen = ctx.wm.engine.frame.get().outputs.get(output)
+      if (!screen) return
+      const phone = screen.presentation === Presentation.Single
+      if (!terminalApps(session, phone).includes(app)) return
+    }
     this.#dismissPanels()
-    if (this.#controls.get(output) === d && ctx.active()) d.perform(ctx.newTerminal(output))
+    if (this.#controls.get(output) !== d || !ctx.active()) return
+    d.perform(ctx.newTerminal(output, app && terminalLaunch(app, ctx.bar)))
   }
 
   closeRequested(id: string) {

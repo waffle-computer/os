@@ -1358,6 +1358,8 @@ export class Session {
     return this.services.listPrograms()
   }
 
+  readonly hasProgram = (path: string) => this.services.hasProgram(path)
+
   status(geometry = this.terminals?.statusGeometry): Promise<StatusSnapshot> {
     return this.services.status(
       geometry,

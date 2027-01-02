@@ -6,6 +6,7 @@ import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
 import type { DesktopParts, ShellParts, TerminalAppearance } from '../host'
 import type { PowerModeValue } from '../stage'
+import type { TerminalLaunch } from '../terminal-launch'
 import type { Terminals } from '../terminals'
 import type { WaylandTransfers } from '../wayland-transfer'
 import type { ShellWm } from './wm'
@@ -42,8 +43,11 @@ export interface ShellUiContext {
   session(): Session | undefined
   setTerminalAppearance(appearance?: TerminalAppearance): void
   restoreFocus(): void
-  /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
-  newTerminal(output?: string): Promise<string | null>
+  /**
+   * Opens a terminal on the live boot and returns its id, or `null` if it closed.
+   * A launch queues a fixed command ahead of typing. Never pass guest or search text.
+   */
+  newTerminal(output?: string, launch?: TerminalLaunch): Promise<string | null>
   confirmClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void
