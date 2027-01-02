@@ -1,25 +1,25 @@
 import { modeEditor } from './controls'
-import type { ModeParts, ShellAvailability } from './parts'
+import type { DesktopModeParts, ShellAvailability } from './parts'
 import type { MirrorSet, Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
 import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
+import type { DesktopParts, ShellParts, TerminalAppearance } from '../host'
+import type { PowerModeValue } from '../stage'
 import type { Terminals } from '../terminals'
+import type { WaylandTransfers } from '../wayland-transfer'
 import type { ShellWm } from './wm'
 
-type SessionPowerMode = Parameters<Session['requestPowerAction']>[0]
+/** Desktop decorates the existing output and lends it to these controls. */
+export interface DesktopPresentation {
+  readonly titleBarHeightPx: number
+  parts(wm: ShellWm, main: HTMLElement): Partial<Omit<DesktopParts, keyof ShellParts>>
+  mount(ctx: ShellUiContext): ShellUi
+}
 
-/** Power requests the shell sends to the guest's PID 1. */
-export const PowerMode = {
-  PowerOff: 'poweroff',
-  Reboot: 'reboot',
-} as const satisfies Record<string, SessionPowerMode>
-
-export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
-
-/** What a shell mode gets from the shared wiring in `page-host.ts`. */
+/** Services scoped to one Desktop attachment. */
 export interface ShellUiContext {
-  readonly parts: ModeParts
+  readonly parts: DesktopModeParts
   readonly readiness?: ShellReadiness
   readonly following?: { readonly mirrors: MirrorSet | undefined }
   readonly status?: string
@@ -35,8 +35,13 @@ export interface ShellUiContext {
   readonly touchKeys: HTMLElement
   readonly wm: ShellWm
   readonly terminals: Terminals
+  readonly waylandTransfers: Pick<WaylandTransfers, 'choice'>
   readonly bar: ConfirmBar
   readonly signal: AbortSignal
+  /** The current local boot only. Detached presenters and followers have no workspace. */
+  session(): Session | undefined
+  setTerminalAppearance(appearance?: TerminalAppearance): void
+  restoreFocus(): void
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
   newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
@@ -44,28 +49,29 @@ export interface ShellUiContext {
   power(mode: PowerModeValue, confirm: boolean): void
 }
 
-/** The parts of the shell that differ between Console mode and Desktop mode. */
+/** Desktop controls implemented by the stock and Solid presentations. */
 export interface ShellUi {
+  /** Route app windows through their presenter. The host owns terminal and Wayland clients. */
+  closeRequested?(id: string): void
+  focusChanged?(id: string | null, takeFocus: boolean): void
   /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(admit: () => void): void
   /** Reconcile presentation without requesting a boot or a local terminal. */
   following(mirrors: MirrorSet | undefined): void
-  /** Whether the terminal in view takes typing changed. */
+  /** The shell in view changed its startup state. Local typing is accepted while it starts. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void
-  /** The session status changed. */
-  status(text: string): void
+  /** Current host status, replayed on attachment. Only local startup progress sets booting. */
+  status(text: string, booting?: boolean): void
+  /** While the presentation obscures the log, the host also shows notices in the bar. */
+  readonly coversSystemLog?: boolean
   /** The window manager asked for a new terminal (its chord or the phone overview). */
   newTerminal(output?: string): void
   /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */
   toggleOverview(): boolean
   /** A layer this mode owns closed; `false` when it is not one of its own. */
   layerDismissed(layer: LayerEntry): boolean
-  /** No window has focus any more. */
-  focusCleared(takeFocus: boolean): void
-  /** Whether what the system writes is what the user is looking at. */
-  consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
 }
 

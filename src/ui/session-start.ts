@@ -102,7 +102,7 @@ export class SessionStart {
       await this.#handleFailure(cause, signal, settleExpired)
       return
     }
-    // The console's gate can wait for this answer, so it comes first.
+    // A failed stage may be waiting for this answer before it releases the gate.
     settleExpired(false)
     if (signal.aborted) return
     const gate = this.beforeDeliver?.()
@@ -139,7 +139,7 @@ export class SessionStart {
     if ((await late) && !signal.aborted) this.#offer(signal, describe(error))
   }
 
-  /** The console's own files prove the update, so the session is not needed from here. */
+  /** The terminal's files prove the update, so the session is no longer needed. */
   offerReload(error: unknown): void {
     this.#offer(this.#replace(), describe(error))
   }
@@ -185,8 +185,8 @@ type PageHooks = Required<
   >
 >
 
-/** How the page shows a session. `firstWindowTitle` is only for Desktop mode. */
-type PageConnection = PageHooks & Pick<Session, 'firstWindowTitle'>
+/** Only Desktop supplies window services and a prepared first display. */
+type PageConnection = PageHooks & Pick<Session, 'desktop' | 'prepareFirstShell'>
 
 /** Connect once per page. Keep the output sink and stopping callback through the final drain. */
 export function connectSession(
@@ -199,6 +199,8 @@ export function connectSession(
   signal.throwIfAborted()
   const owned = {
     ...hooks,
+    desktop: hooks.desktop,
+    prepareFirstShell: hooks.prepareFirstShell,
     output,
     observeLoad: requiredLoad,
     request: earlyFetch,

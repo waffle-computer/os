@@ -1,6 +1,6 @@
 import type { ShellHost, ShellSlots, ShellParts, TouchKeysBuilder } from '../../src/ui'
 
-const build: TouchKeysBuilder = ({ slot, bind }) => {
+export const customTouchKeys: TouchKeysBuilder = ({ slot, bind }) => {
   const doc = slot.ownerDocument
   slot.style.display = 'flex'
   slot.style.height = '52px'
@@ -29,10 +29,10 @@ const build: TouchKeysBuilder = ({ slot, bind }) => {
   }
 }
 
-export function present(
-  host: ShellHost,
+export function present<P extends ShellParts>(
+  host: ShellHost<P>,
   slots: ShellSlots,
-  parts: ShellParts,
+  parts: P,
   signal: AbortSignal,
 ) {
   const doc = slots.touchKeys.ownerDocument
@@ -44,7 +44,7 @@ export function present(
   const root = doc.createElement('div')
   root.setAttribute('role', 'group')
   root.setAttribute('aria-label', 'Shortcuts')
-  const custom = { ...parts, touchKeys: build }
+  const custom = { ...parts, touchKeys: customTouchKeys }
   const local = { ...slots, touchKeys: root }
   let current: ShellSlots = local
   slots.touchKeys.replaceWith(root)

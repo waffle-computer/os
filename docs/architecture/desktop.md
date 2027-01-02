@@ -1,0 +1,142 @@
+# Booting the Waffle OS desktop
+
+**Approved · 27 December 2026**
+
+A fresh visit to `/` must boot Desktop in Floating layout with one interactive Bash terminal. Write a file in Bash, find it in Files, run `save`, reload and read the same bytes in Bash.
+
+Show only progress from real boot operations, live sessions, installed programs and the user's disk contents. Only the guest supplies terminal output and prompts. Leave a silent terminal blank. Report waits and failures in host controls. Never supply demo content or a fallback prompt.
+
+## Prior art
+
+[Limine](https://github.com/Limine-Bootloader/Limine/blob/6fc3a9586270de622bf92391b031f7767ee9cd84/CONFIG.md) separates automatic startup from the interruptible menu. Use the browser's actual load interval for the interrupt. [OS.js](https://github.com/os-js/osjs-client/blob/12717e22f2a6c8ea2021afc302a91dd2c66f25cb/src/application.js) ties windows to an application lifetime. Keep that boundary here. Adopting its filesystem or [WinBox](https://github.com/nextapps-de/winbox) would duplicate Waffle's storage or window management.
+
+Borrow workspace moves in the [niri overview](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/docs/wiki/Overview.md) and grouped actions with shortcut hints from [Ninja Keys](https://github.com/ssleptsov/ninja-keys/tree/8a47b207371139dc265f781c0df308eb46c8ec94). Use `fuzzysort` for ranking, the existing `@shaulavo/hotkeys` dispatcher for input, Kobalte for accessible controls and `smol-toml` for the [pinned Omarchy palettes](../../src/desktop/themes/LICENSE.txt).
+
+The [GitHub command palette](https://docs.github.com/en/get-started/accessibility/github-command-palette) names clipboard actions explicitly. Use the same convention for executable paths. [Fuzzysort's multiple keys](https://github.com/farzher/fuzzysort/blob/50d15eb02644ed3d044db92d2e624b261175515e/README.md#L98-L103) let one result match all the aliases of a program.
+
+## Production prerequisites
+
+The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog names runtime 0.0.214. [Release verification](../../scripts/verify-programs.ts) checks the 0.0.215 archive against its own digest and the lockfile.
+
+Desktop opens the [Wayland display](../../src/session/wayland.ts) before starting PID 1. [Console](console.md) skips that step. Both modes use [the same runtime and Ghostty packages](../../package.json).
+
+### Fastfetch's system default
+
+#### Prior art
+
+[Fastfetch](https://github.com/fastfetch-cli/fastfetch/blob/ec3902f5083caeb3caf8484c7759f76d9cf256ad/src/common/impl/FFPlatform_unix.c#L243-L264) checks the user's [XDG config](https://specifications.freedesktop.org/basedir/latest/) first. A [home seed](owners.md#first-home) would hide later updates. [Boot defaults](../../src/session/etc.ts) miss live installs. Borrow [Stowaway's file links](https://github.com/jamesbehr/stowaway#usage) and [GNU Stow's conflict checks](https://www.gnu.org/s/stow/manual/stow.pdf#page=19). The [image publisher](../../src/session/publisher.ts) already journals each durable switch.
+
+#### Image contract
+
+[Image construction](../../scripts/manifest.ts) rejects the [draft recipe's mount](https://github.com/waffle-computer/build-recipes/blob/a558f6c0acd2106b51c6e01afba187cd6793eb86/tools/release-schema.ts#L222-L245). Define one exception in [the catalog](../../src/session/catalog.ts). Require a single `fastfetch` program in the `fastfetch` family at `/usr/bin/fastfetch`, without aliases or cross-family requirements. Require exactly one payload, `fastfetch/config` from `fastfetch-config.tgz`. Reject that key on any other unit.
+
+In the build and [archive reader](../../src/session/archive.ts), reserve `/etc/xdg/fastfetch` for that key and reject it at any other mount. Accept only one regular member, `config.jsonc`. Keep all other image paths out of `/etc`, including entries from root-mounted archives.
+
+The release catalog authenticates the archive. Include the approved member's size and SHA-256 in the trusted image identity. The draft supplies 6,112 bytes with SHA-256 `fa5c0c70bbe0b4a1ccafc08e7ca993757efc2c8968e79c4968808578b8ad2e4b`. Check actual bytes against that approval on extraction, warm boot and reuse, even if the disk and its manifest agree.
+
+Require the archive digest and the exact `0644` data record together in [saved manifests](../../src/session/inventory.ts). Both may be absent while Fastfetch is pending. Read historical manifests by structure so upgrades and cleanup can inspect earlier profiles. Reject an unapproved download. If the selected file fails ownership or content checks on warm boot, inspect and upgrade the image. Exclude that file from reuse.
+
+Keep [lazy lookup](../../src/session/lazy-paths.ts) under the mount and its `/.waffle/current` counterpart. [Provision](../../src/session/provision.ts) on demand or after shell readiness. Publish the immutable data before filling the pending executable. A config-only update reuses verified program bytes. A failed fill keeps the saved config for retry. Report installation only after the fill succeeds.
+
+#### Threat model & non-goals
+
+Trust the pinned build and Waffle's lease and receipts. Treat downloads and disk entries as untrusted. Before switching to a generation containing the file, [link](../../src/session/image-links.ts) only `/etc/xdg/fastfetch/config.jsonc` to `/.waffle/current/etc/xdg/fastfetch/config.jsonc`. Leave a [user-owned replacement for `/etc`](../../tests/e2e/upgrade.spec.ts) alone. It masks the default.
+
+Open an entry-bound handle to `/etc` that rejects symlink traversal. Check ownership through that handle, including `/etc` itself. Require root-owned `0755` parents. Create missing directories at publication and refuse conflicts. Verify the root-owned link on selection and reset. Compare raw target bytes throughout. Decoding can strip a leading byte order mark.
+
+On rollback or removal, [reconcile the switch](../../src/session/ownership.ts) first. If the selected generation lacks the profile, skip missing or foreign entries and ancestors. Unlink only the exact root-owned pointer, conditional on its observed version. Preserve replacements and siblings. When the selected generation has no claim, a conflict must still let recovery durably clear the pending journal. Hold edited generations for confirmed, rechecked cleanup. Leave login scripts and desktop output unchanged.
+
+#### Delivery and checks
+
+1. Review image support with the family unselected. Test invalid descriptors, a forged member and matching manifest, wrong ownership, traversal, parent replacement and a link with a leading byte order mark. After a collision, check the entry survives rollback, the journal clears and an unrelated publication and remount succeed. Exercise config-only upgrades, interrupted switches, failed fills, retry and cleanup.
+2. Pin and select only with matching published host 11 programs and runtime. Check the member against the recipe, both lazy paths and zero extra boot requests. Run the guest command with and without a user override. Repeat on remount with program and archive requests blocked. Compare first prompt, install time and transfer sizes against main.
+
+## Implementation plan and ownership
+
+### 1. Boot one login shell
+
+Follow the [firmware handoff](boot.md#handoff). The interrupt ends before target-specific downloads begin. Keep diagnostics read-only and require confirmation for a home reset.
+
+[Session](../../src/session/session.ts) owns the OPFS lease, verified image, host control socket and `/sbin/init`. Desktop also supplies a Wayland opener and the title of Terminal 1. [DesktopStage](../../src/ui/desktop-stage.ts) prepares that terminal before the session opens. When a local boot becomes ready, it starts the compositor on the existing Wayland port and admits init's login shell once, through `ShellUi.booted(admit)` when attached or directly when detached. Preserve early typing. Save notifications, unlock and view changes must leave the same shell running.
+
+Show Ready only when the terminal in view reports [`ShellReadiness.Ready`](owners.md#shell-readiness). The guest must start its line editor or leave a plain prompt on screen. The system can reach `Phase.Ready` and init can report `tty-started` while Bash is still starting. After 30 seconds of unparked time the terminal releases typing so a promptless program can read it. Keep showing "Starting shell…" until the guest supplies a signal or exits. Only the guest can print a prompt.
+
+#### Desktop loading screen
+
+Borrow the centered logo and short line from [Omarchy's Plymouth theme](https://github.com/omacom/omarchy/blob/fb83d6d62adebc14644e5ad01fe30354934b9c88/default/plymouth/omarchy.script). The host knows when startup begins and ends but cannot estimate a percentage. Move a fixed-width segment back and forth with CSS. A fast boot may barely show it.
+
+[Firmware](../../src/main.ts) owns the screen through target selection and loading. On the bundled Desktop, [`DesktopStage.present`](../../src/ui/desktop-stage.ts) mounts [`LiveDesktop`](../../src/desktop/live.ts) before the host opens the terminal or connects a session. The splash covers the main output below host prompts. Its code and styles arrive with the [presentation import](../../src/desktop/host.ts). Console, firmware and the stock Desktop keep their existing displays.
+
+[`Recovery.booting`](../../src/ui/recovery.ts) marks progress from "Opening terminal…" through local startup. [`ShellUi.status`](../../src/ui/shell/ui.ts) receives the text and booting flag on attachment and on each change. Before admission the flag alone controls the splash. A live attachment can keep it up while its assets load.
+
+Center the white [Waffle mark](../../src/desktop/mark.tsx) over a thin line on a solid dark background. Keep the splash decorative and silent. The [host status](../../src/ui/shared-defaults.ts) carries the [single polite announcement](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22). Visually clip the bundled status only while the splash is present. Custom prompt builders keep control of their slots.
+
+One [Settings](../../src/desktop/preferences/index.ts) instance per attachment supplies the motion preference and starts decoding the selected wallpaper behind the splash. Keep the segment still when Desktop motion is off or the browser requests reduced motion. Leave the date, clock and unlock controls on the [lock screen](../../src/desktop/panels.tsx).
+
+On local `booted`, call `admit` synchronously and hide the console only after the first terminal takes early typing. A silent terminal needs no prompt to proceed. Keep window shortcuts and pointer controls unavailable while covered. Mount the bars, menus and desktop shortcuts once the host has a local boot or live mirrors and the selected wallpaper and Latin Geist face are ready. Settings tries the theme fallback if the selected image fails and keeps the theme color if both fail. A failed Geist request or a stall beyond the desktop setup limit leaves the system font in use.
+
+Show waits, notices, failures and recovery actions immediately. A stop, loss of mirrors or detachment removes the splash. Asset completion checks the current attachment and live state before revealing anything. Retry shows progress only when the host starts another attempt.
+
+##### Threat model & non-goals
+
+Guest output cannot drive progress. While the splash covers the log, `DesktopStage.notice` lets the host show notices in the bar. Keep prompts, waits and panic controls visible and operable. The splash takes no focus, keys, pointer events or WM layer. It adds no authentication, minimum display time or readiness state.
+
+##### Delivery and verification
+
+1. Test status replay, waits, cancellation, failed presentation, retry and one admission in the [presentation](../../tests/unit/desktop-presentation.test.ts) and [live boot](../../tests/unit/desktop/live-boot.test.ts) tests. Check [wallpaper selection and disposal](../../tests/unit/desktop/preferences-wallpaper.test.ts) across admission.
+2. Hold the emulator in the [built boot test](../../tests/e2e/desktop-loading.spec.ts). Check the mark, line, accessible status and both motion preferences on desktop and phone. Trace F2, Console and Desktop requests. Only Desktop may request the selected wallpaper. Fetch a fallback only on failure. Leave gallery thumbnails to the picker. Verify [early typing](../../tests/e2e/early-typing.spec.ts) arrives once, recovery works before login and [locking](../../tests/e2e/solid-desktop.spec.ts) returns to the same shell. Compare cold paint, first prompt and transfer sizes against main.
+
+### 2. Attach Solid to the page host
+
+The [page](../../src/ui/page.ts) starts Desktop with `startPage(desktopTarget(desktopPresentation))`. The [Desktop target](../../src/ui/desktop.ts) accepts a [Solid presentation](../../src/desktop/host.ts) or uses stock controls. The presentation supplies `titleBarHeightPx` and `parts(wm, main)`. Its `mount(ctx)` returns a [`ShellUi`](../../src/ui/shell/ui.ts) for the same stage and `ShellWm`. The stage presents each output once per attachment. `ShellBinding` binds prompts, status and touch keys to the active presentation.
+
+Files and Settings use the generic `WindowKind.App`. The presenter calls `wm.views.registerMount` before `AddWindow`. On `focusChanged(id, takeFocus)`, focus only the selected app's live mount when `takeFocus` is true. Preserve focus inside its fields and use `ctx.restoreFocus()` after dismissing a menu. App input stays out of Ghostty and Wayland.
+
+The host routes WM `Close` for apps to `closeRequested(id)`. Use `wm.engine.afterRun` to call [`wm.removeWindow(id, mount)`](../../src/ui/shell/wm.ts) after dispatch. This removes the window and unregisters its mount. Dispose its Solid root and subscriptions once.
+
+On [view disposal](composition.md#keep-a-shell-running-across-view-changes), `ctx.signal` aborts. Close remaining app windows the same way and release layers and listeners. Input stops while detached. The host keeps the stage, WM, session, terminal mounts and compositor alive for the next attachment. Await `host.shutdown()` only when leaving the workspace and report any final save or close failure.
+
+An initial Desktop mount failure stops startup before the workspace opens. If a running view fails, the host detaches it and calls `onPresentationError`. The bundled page shows the error and **Retry** outside the failed view. Retry calls `host.attach` with fresh controls on the same Bash session. A [custom presenter](../../tests/consumers/replaceable-shell.ts) can retain the host in its `present` callback and handle the error itself.
+
+### 3. Route desktop actions through the host
+
+The launcher, taskbar, context menus and shortcut guide share available actions. Run installed tools through the guest. Use the context for new terminals, clipboard decisions and power. Followers can type into granted terminals. Only the leader can open terminals, control power or access the disk directly.
+
+Command+P on Mac and Alt+Shift+K elsewhere open one launcher layer. Leave Ctrl+P to Readline. Capture the target before focus moves. After dismissal recheck the mount and command eligibility, then use the keyboard's WM executor. Discard stale actions and search results.
+
+When the leader opens search, read [`Session.listPrograms()`](../../src/session/session.ts) and keep one result per installed executable. Match its name, path and aliases only after the user types. Check the boot and installation again on selection. If the browser provides `clipboard.writeText`, **Copy executable path** copies the displayed canonical path and reports a denied write. Otherwise, **Show executable path** selects the same path in the search field for manual copying. Leave the guest's terminal input and Wayland selection alone.
+
+Launching a selected executable still needs a guest interface. The [PID 1 connection](../../src/session/host-control.ts) accepts `open-tty`, `close-tty` and `shutdown`. Opening a terminal supplies a TTY and generation for a login shell. It has no executable or argument fields. [Host commands](../../src/session/host-commands.ts) go the other way, from the guest to the page, for package management, status, save and reset.
+
+Keep both bars outside the work area and distinguish pinned, running and focused apps. [Each output](../../src/wm/engine/outputs.ts) owns its viewport, layout and active workspace. Workspaces retain stable IDs, membership, focus history, floating rectangles, tile splits and column widths. Restore membership and selection by stable keys. Keep minimized and inactive clients mounted and inert. The overview reads the WM frame and sends moves. Reuse `WmViews` for drag, resize and phone cards. The engine computes snap hints and drops in work-area coordinates.
+
+### 4. Connect Files and Settings
+
+`ctx.session()` exposes only a ready local boot. Add `Session.openDesktopFiles` to share the [rooted port](../../src/session/home/files.ts) for Bash's `/home/user` on `waffle-os-home`. Save through the session. Leave earlier workspaces untouched.
+
+[`RootedFilesystem.watch` throws in the tested host 11 pack](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/api/rooted/folder.ts#L149). The session must own a supported recursive [`RuntimeFilesystem.watch`](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/api/late-files.ts#L29) on that home. Refresh the open folder, preview and search on guest changes. Discard stale reads. On shutdown, reset or leadership loss, stop the watch and revoke the port. Close any port that finishes opening late.
+
+The tested [rooted writes](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/own/rooted/folder.ts#L5-L7) create root-owned entries. Require guest ownership of new files and directories, UID and GID 1000. Preserve confinement and exclusive creation.
+
+[Settings](../../src/desktop/preferences/index.ts) validates preferences, stores a custom image locally and reads layout from WM frames. Apply one palette to bars, apps, cards and lock through CSS and to current and future terminals through `ctx.setTerminalAppearance`. Start with Tokyo Night, defer extra images to the picker and ignore superseded loads.
+
+## Threat model & non-goals
+
+Guest processes can replace a selected entry between `stat` and mutation. Keep rename and recursive deletion unavailable until the kernel can check the selected entry's identity atomically with each operation. [The tested API](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/api/rooted/folder.ts#L132-L142) protects a rename destination with `noReplace` and supports `ifVersion` for individual file deletion. Neither protects the source of a rename or recursive deletion. Require confirmation for deletion and refuse overwrites.
+
+Treat guest output, names, contents, snapshots and themes as untrusted. Render text literally, reject traversal and symlinks, validate colors and decode images. Never execute theme scripts. Keep host confirmations outside guest input. Lock cancels gestures and confines input to the clock and unlock screen. It provides neither authentication nor encryption. Editor, browser, agent, music and widgets have separate scope.
+
+## Acceptance gates
+
+Run the [verification map](../../AGENTS.md#verification-map) with frozen dependencies. Exercise the built site at `/` in Chromium, Firefox and WebKit. Record release pins, browser results and failures. Keep fixtures in tests only. They must never reach users or stand in for a production pass.
+
+1. Hold startup downloads. Check visible firmware, F2, tap, menu isolation, both modes, cancelled reset, failed boot, retry and halt. Delay guest output and verify a blank terminal. Have a silent startup file read typed input after the deadline. Verify there is still no prompt or Ready status. Let Bash finish starting and check one real prompt and a pipeline typed early. On Desktop, open a second terminal and check for a distinct PID. Run the [Console checks](console.md#delivery-and-verification) separately.
+2. Focus and close Files and Settings through the WM. Swap views with apps open, then fail a live view. Use the page's Retry. Both original shell PIDs must still accept input. Check for duplicate shortcuts and leftover app mounts.
+3. Create, append, rename and remove in Bash. The open folder, preview and search must update without reopening or saving. In Files, create a folder containing a file. From Bash, check both owners, append to that file and run `mkdir` in that folder. Fail `save`, retry and reload. Compare `cat` with the preview. Transfer leadership with Files open. The old port must refuse writes.
+4. For rename and recursive deletion, have Bash replace the selected entry after Files' last read but before mutation. Both actions must refuse and leave the replacement and its contents untouched. Also check normal rename, destination conflict and confirmed deletion before enabling the actions.
+5. Rebuild Weston simple-shm and the WebGPU triangle with matching libc and preparation tools. Pass both binaries to the [integrated tests](../../tests/e2e/integrated-gate.spec.ts) via `WESTON_SIMPLE_SHM_WASM` and `WAFFLE_WGPU_TRIANGLE_WASM`. Check changing pixels, Escape, clicks, layout changes and clean close alongside Bash. Require a GPU pass on a browser with a Worker WebGPU adapter. Skips and substitute binaries cannot pass.
+6. Exhaust the memory byte budget with slots free. Separately occupy all [32 shared Wasm memories](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/core-ts/combined/kernel/layout.ts#L44) with bytes to spare. Each new launch must visibly fail, leave no stray window and keep existing windows responsive. Free capacity and confirm the launch succeeds only on explicit retry.
+7. Check theme, wallpaper, font, layout and shortcut labels across reload. Search by alias and copy the installed path. Without clipboard support, select the same path by keyboard and touch. Check browser denial and loss of leadership. Launch an installed tool from search once PID 1 accepts that request. Close a command target mid-search and verify its replacement stays untouched. Lock mid-drag. Block Tab, shortcuts, pointer and touch behind the lock. Unlock to the same PID.
+8. Compare snap hints to drops, maximize between bars, move windows across workspaces and restore an empty workspace. Close a secondary output and type into the same shell on Main. On a phone, type with the software keyboard, use Ctrl, swipe, reorder and dismiss cards, then return to Files.
+
+Repeat changed short tests two or three times. Compare cold paint, first prompt, WM layout, drag workloads and bundle size against main on the same host. Keep timing out of correctness assertions.

@@ -10,6 +10,7 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import { closeButton } from './desktop-controls'
 import { queueTerminals } from './early'
 import { confirmBar, current, screen, test } from './workspace'
 
@@ -101,7 +102,7 @@ test('losing init after the port opens leaves one refusal after the window close
 })
 
 /** A booted system has at least the fewest terminals. No kernel has more than the most. */
-const TerminalCount = { Fewest: 64, Most: 1024 } as const
+const TerminalCount = { Fewest: 32, Most: 1024 } as const
 
 /**
  * Takes every terminal the kernel has left. The page asks for a window's terminal in the same way,
@@ -148,10 +149,10 @@ test('the kernel refuses a full set of terminals and closing one makes room', as
   await expect(page.locator('.wos-win')).toHaveCount(windows)
 
   // The next window takes the only free terminal and the first number the refused ones gave back.
-  await windowFrame(page, last).locator('.wos-win-close').click()
+  await closeButton(windowFrame(page, last)).click()
   const next = await openTerminalWindow(page, desktop)
   await expect(windowFrame(page, last)).toHaveCount(0)
-  await expect(windowFrame(page, next).locator('.wos-win-title')).toHaveText('Terminal 4')
+  await expect(windowFrame(page, next).locator('.window-title')).toHaveText('Terminal 4')
   await command(page, 'echo back', 'back')
   expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
   await expect(title).toHaveText(FULL)

@@ -1,8 +1,9 @@
 import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/shell-mode'
 import { command, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { PHONE } from './phone'
-import { follower, mirrorReady, test } from './workspace'
+import { follower, mirrorReady, shellUrl, test } from './workspace'
 
 const WINDOWS = 4
 const ids = Array.from({ length: WINDOWS }, (_, i) => `terminal-${i + 1}`)
@@ -26,8 +27,15 @@ test.beforeEach(({ context }) =>
   }),
 )
 
-const gpuContexts = (page: Page) =>
-  page.evaluate(() => (Reflect.get(globalThis, 'gpuCanvases') as ReadonlySet<unknown>).size)
+/** Ghostty creates each GPU context on a detached, zero-sized canvas before mounting it. */
+const gpuWindows = (page: Page) =>
+  page.evaluate((released) => {
+    const canvases = Reflect.get(globalThis, 'gpuCanvases') as ReadonlySet<HTMLCanvasElement>
+    return Array.from(canvases, (canvas) => {
+      if (!canvas.isConnected && !canvas.width && !canvas.height) return released
+      return canvas.closest<HTMLElement>('.wos-win')?.dataset.windowId
+    })
+  }, RELEASED)
 
 /** The size of each terminal's picture, by its window. */
 const pictures = (page: Page) =>
@@ -47,10 +55,8 @@ async function expectPictures(page: Page, shown: readonly string[]) {
   await expect.poll(drawn).toEqual(shown)
 }
 
-async function openWindows(page: Page) {
-  const desktop = await openDesktop(page)
+async function openExtras(page: Page, desktop: Awaited<ReturnType<typeof openDesktop>>) {
   for (let i = 1; i < WINDOWS; i++) await openTerminalWindow(page, desktop)
-  return desktop
 }
 
 /** Notes every window that is on the screen without a picture when the browser paints. */
@@ -178,7 +184,7 @@ test.describe('on a phone', () => {
   test('only the app in front has a picture, and the overview draws the others in time', async ({
     page,
   }) => {
-    await openWindows(page)
+    await openExtras(page, await openDesktop(page))
     await expectPictures(page, [ids.at(-1)!])
     const empty = await watchEmpty(page)
     await page.keyboard.press('Alt+Shift+KeyO')
@@ -189,21 +195,30 @@ test.describe('on a phone', () => {
   })
 
   test('a window that opens out of sight starts no GPU until it shows', async ({ page }) => {
-    await openWindows(page)
-    const other = await follower(page, '/?shell=desktop')
+    const desktop = await openDesktop(page)
+    const other = await follower(page, shellUrl('/', ShellMode.Desktop))
     await mirrorReady(other)
-    await expect(other.locator('.wos-win[data-window-id]')).toHaveCount(WINDOWS)
     const webgl = await other.evaluate(
       () => new OffscreenCanvas(1, 1).getContext('webgl2') !== null,
     )
     test.skip(!webgl, 'This browser has no GPU context to give')
     const front = other.locator('.wos-win:not([hidden])')
-    const first = await front.getAttribute('data-window-id')
-    await expect.poll(() => gpuContexts(other)).toBe(1)
-    await expectPictures(other, [first!])
+    // Replay can retire the prepared shell's canvas. Wait for its replacement to mount,
+    // then keep the full allocation history so even a transient hidden GPU fails the test.
+    await expect
+      .poll(async () => (await gpuWindows(other)).filter((id) => id !== RELEASED))
+      .toEqual([FIRST_TERMINAL])
+    const initial = await gpuWindows(other)
+    await openExtras(page, desktop)
+    await expect(other.locator('.wos-win .wos-terminal-mount:not([inert])')).toHaveCount(WINDOWS)
+    await expect(front).toHaveAttribute('data-window-id', FIRST_TERMINAL)
+    await expectPictures(other, [FIRST_TERMINAL])
+    expect(await gpuWindows(other)).toEqual(initial)
 
     await other.keyboard.press('Alt+Shift+KeyH')
-    await expect(windowFrame(other, first!)).toBeHidden()
-    await expect.poll(() => gpuContexts(other)).toBe(2)
+    await expect(windowFrame(other, FIRST_TERMINAL)).toBeHidden()
+    const next = await front.getAttribute('data-window-id')
+    expect(next).toBeTruthy()
+    await expect.poll(() => gpuWindows(other)).toEqual(initial.concat(next!))
   })
 })

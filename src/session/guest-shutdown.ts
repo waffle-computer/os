@@ -9,7 +9,14 @@ import type { Attempt } from './attempt'
 import type { CheckpointResult } from './host-commands'
 import type { HostControlServer } from './host-control'
 import type { PresenceMembership } from './presence-membership'
-import { HaltReason, Phase, ResetOutcomeKind, type ResetOutcome, type State } from './state'
+import {
+  describe,
+  HaltReason,
+  Phase,
+  ResetOutcomeKind,
+  type ResetOutcome,
+  type State,
+} from './state'
 import { sentences } from './storage'
 
 export const INIT_EXECUTABLE = '/sbin/init'
@@ -29,7 +36,7 @@ const HALT_UNCONFIRMED = 'The system did not power off cleanly. Waffle did not r
 
 const ProcessExitKind = {
   Exited: 'exited',
-  Signaled: 'signaled',
+  StartFailed: 'start-failed',
 } as const
 
 function formatInitExit(
@@ -37,8 +44,9 @@ function formatInitExit(
 ): string {
   const { exit } = outcome
   if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
-  if (exit.kind === ProcessExitKind.Signaled) return `signal ${exit.code}`
-  return `status ${exit.status}`
+  if (exit.kind === ProcessExitKind.StartFailed)
+    return `could not start ${INIT_EXECUTABLE} (${exit.error})`
+  return `signal ${exit.code}`
 }
 
 function haltReasonForAction(action: PowerAction): HaltReason {
@@ -48,7 +56,7 @@ function haltReasonForAction(action: PowerAction): HaltReason {
 }
 
 /** A forced stop that ends a power action the user requested completes that action. */
-export function haltReasonForOutcome(outcome: BootOutcome, requested?: PowerAction): HaltReason {
+function haltReasonForOutcome(outcome: BootOutcome, requested?: PowerAction): HaltReason {
   if (outcome.kind === BootOutcomeKind.INIT_EXITED) return HaltReason.InitExited
   if (outcome.kind !== BootOutcomeKind.STOPPED) return haltReasonForAction(outcome.action)
   return requested ? haltReasonForAction(requested) : HaltReason.Stopped
@@ -59,6 +67,26 @@ export function messageForOutcome(outcome: BootOutcome): string | undefined {
     return `Kernel panic: init exited (${formatInitExit(outcome)})`
   }
   return undefined
+}
+
+/** A guest can exit on its own or in response to a power action claimed after boot. */
+export function observeGuestExit(
+  boot: BootedSystem,
+  attempt: Attempt,
+  isCurrent: () => boolean,
+  finish: (reason: HaltReason, message?: string) => void,
+): void {
+  void boot.result.then(
+    (outcome) => {
+      if (!isCurrent()) return
+      const reason = haltReasonForOutcome(outcome, attempt.requestedPower)
+      finish(reason, messageForOutcome(outcome) ?? attempt.powerReason)
+    },
+    (error: unknown) => {
+      if (!isCurrent()) return
+      finish(HaltReason.InitExited, `Kernel panic: ${describe(error)}`)
+    },
+  )
 }
 
 export interface Update {

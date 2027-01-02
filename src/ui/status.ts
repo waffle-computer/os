@@ -1,11 +1,13 @@
 export interface Status {
   readonly text: string
   readonly titleSuffix?: string
+  /** Startup progress with no foreground terminal or recovery banner to display it. */
+  readonly booting?: boolean
 }
 
 type Listener = (status: Status) => void
 
-/** The latest announcement survives presentation changes, independently of WM frames. */
+/** The latest announcement survives presentation changes. */
 export class StatusLine {
   #value: Status = { text: '' }
   readonly #listeners = new Set<Listener>()
@@ -31,9 +33,15 @@ export class StatusLine {
     }
   }
 
-  announce(text: string, titleSuffix?: string): void {
-    if (text === this.#value.text && titleSuffix === this.#value.titleSuffix) return
-    const value = { text, titleSuffix }
+  announce(text: string, titleSuffix?: string, booting = false): void {
+    const previous = this.#value
+    if (
+      text === previous.text &&
+      titleSuffix === previous.titleSuffix &&
+      booting === previous.booting
+    )
+      return
+    const value = { text, titleSuffix, booting }
     this.#value = value
     for (const listener of Array.from(this.#listeners)) listener(value)
   }

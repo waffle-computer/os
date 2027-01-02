@@ -19,7 +19,7 @@ import {
   MOVED,
   PROGRAM,
   programs,
-  PYTHON_ARGV0,
+  PYTHON_PATH,
   setPayloadUrl,
 } from './fixtures/pending'
 import { intercept, nextSettlement } from './fixtures/publication'
@@ -88,7 +88,8 @@ function editDuringSwitch(app: App, outcome: Switch) {
       return result
     }
     root.open = async (name, options) => {
-      if (outcome === Switch.Writes && String(name).endsWith('/Lib/os.py')) await replaceGrep(app)
+      if (outcome === Switch.Writes && String(name).endsWith('/usr/local/lib/python3.15/os.py'))
+        await replaceGrep(app)
       return create(name, options)
     }
     root.replaceSymlink = async (...args) => {
@@ -144,8 +145,8 @@ async function switchWithEdit(app: App, outcome: Switch) {
     expect(id).not.toBe(generation)
     expect(Boolean(await stat(root, JOURNAL))).toBe(!settled)
     expect(decode((await root.readFile(app.path)).bytes)).toBe(EDIT)
-    expect((await readManifest(root, id!)).payloads?.[PYTHON_STDLIB_KEY]).toBe(descriptor.sha256)
-    expect(Boolean((await root.stat(imagePath(id!) + PYTHON_ARGV0)).pending)).toBe(!settled)
+    expect((await readManifest(root, id!)).payloads[PYTHON_STDLIB_KEY]).toBe(descriptor.sha256)
+    expect(Boolean((await root.stat(imagePath(id!) + PYTHON_PATH)).pending)).toBe(!settled)
     return id!
   })
 }
@@ -206,10 +207,10 @@ test('a refused switch rolls back the hold and a clean retry retires the prior i
       expect(selected).not.toBe(generation)
       expect(await management(root, selected)).toEqual([])
       expect(await stat(root, imagePath(generation))).toBeUndefined()
-      expect((await readManifest(root, selected)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
+      expect((await readManifest(root, selected)).payloads[PYTHON_STDLIB_KEY]).toBe(
         descriptor.sha256,
       )
-      expect((await root.stat(imagePath(selected) + PYTHON_ARGV0)).ino).toBe(args[0].ino)
+      expect((await root.stat(imagePath(selected) + PYTHON_PATH)).ino).toBe(args[0].ino)
       return fill(...args)
     }
   })

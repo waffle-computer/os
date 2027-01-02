@@ -266,8 +266,33 @@ describe('Configure solver', () => {
         value: true,
       },
     ])
-    expect(h.log.configures).toEqual([])
+    // Losing focus removes activation, without forcing a reply or changing the size.
+    expect(h.log.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 1280,
+        height: 720,
+        states: [WindowStateFlag.Maximized, WindowStateFlag.Fullscreen],
+        force: false,
+      },
+    ])
     expect(h.engine.get('wl-1')!.requested.minimized).toBe(true)
+  })
+
+  test('a repeated minimize request leaves the frame unchanged and sends no configure', () => {
+    const h = withWayland('wl-1')
+    const minimize = {
+      kind: WmCommandKind.StateRequest,
+      id: 'wl-1',
+      state: WindowStateKey.Minimized,
+      value: true,
+    } as const
+    h.engine.run([minimize])
+    const frame = h.engine.frame.get()
+    clearLog(h.log)
+    h.engine.run([minimize])
+    expect(h.engine.frame.get()).toBe(frame)
+    expect(h.log.configures).toEqual([])
   })
 
   test('metadata updates never undo a user maximize (edge-triggered state)', () => {

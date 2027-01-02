@@ -1,14 +1,14 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
-import { LayoutConst } from '../../src/wm'
-import { rectOf } from './desktop'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
+import { rectOf, windowFrame } from './desktop'
 
 interface Point {
   readonly x: number
   readonly y: number
 }
 
-/** Where a test takes a title bar, from the window's top left corner. */
-export const GRIP = { x: 60, y: LayoutConst.TitleBarHeightPx / 2 }
+/** Clear of the three window controls at the left of the title bar. */
+export const GRIP = { x: 90, y: TITLE_HEIGHT / 2 }
 
 export const held = (page: Page) => page.locator('.wos-win.is-held')
 export const hint = (page: Page) => page.locator('.wos-wm-hint.is-shown')
@@ -18,6 +18,12 @@ export const outline = (page: Page) => page.locator('.wos-wm-outline')
 export async function take(page: Page, id: string, dx = 20) {
   const { x, y } = await rectOf(page, id)
   const from = { x: x + GRIP.x, y: y + GRIP.y }
+  const bar = windowFrame(page, id).locator('.wos-win-bar')
+  const clear = await bar.evaluate((title, at) => {
+    const hit = title.ownerDocument.elementFromPoint(at.x, at.y)
+    return title.contains(hit) && !hit?.closest('button')
+  }, from)
+  expect(clear, `The drag must start on the title bar of ${id}, clear of its buttons`).toBe(true)
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
   await page.mouse.move(from.x + dx, from.y, { steps: 4 })

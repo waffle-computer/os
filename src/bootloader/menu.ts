@@ -1,13 +1,12 @@
-import { Remedy, type State } from '../session/state'
-import { ShellMode, type ShellModeValue } from '../wm/contract'
+import { describe, Remedy, type State } from '../session/state'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import {
   BootDataset,
   BootKey,
   BootState,
   BootTarget,
   BootView,
-  errorText,
-  formatFirmwareMeta,
+  bootFailure,
   type BootMenuHandle,
   type BootMenuOptions,
   type BootSession,
@@ -15,18 +14,15 @@ import {
 } from './contract'
 import { runDiagnostics as defaultRunDiagnostics } from './diagnostics'
 import { createDiagnosticsView, type DiagnosticsViewHandle } from './diagnostics-view'
+import { createBootFrame, resetBootStatus, STARTING_DESKTOP } from './frame'
 import { PostResetCloseError } from './reset'
 import { createResetView, type ResetViewHandle } from './reset-view'
 import {
   AlertTone,
-  BadgeTone,
-  CardMode,
   createActionButton,
   createActionListItem,
   createAlertBanner,
-  createBadge,
   createBlockLoader,
-  createCard,
   type ActionListItemElements,
 } from './wos'
 
@@ -35,7 +31,6 @@ interface BootTargetEntry {
   readonly mode: ShellModeValue
   readonly shortcut: string
   readonly label: string
-  readonly startingText: string
 }
 
 interface DiagnosticsTargetEntry {
@@ -61,14 +56,12 @@ const TARGETS: readonly TargetEntry[] = [
     mode: ShellMode.Desktop,
     shortcut: BootKey.One,
     label: 'Boot Desktop (GUI)',
-    startingText: 'Starting Desktop...',
   },
   {
     target: BootTarget.Console,
     mode: ShellMode.Console,
     shortcut: BootKey.Two,
     label: 'Boot Console (/dev/console)',
-    startingText: 'Starting /dev/console...',
   },
   {
     target: BootTarget.Diagnostics,
@@ -80,7 +73,7 @@ const TARGETS: readonly TargetEntry[] = [
     target: BootTarget.Reset,
     shortcut: BootKey.Four,
     label: 'Reset workspace',
-    metaTag: '/HOME/USER',
+    metaTag: '/home/user',
   },
 ]
 
@@ -95,9 +88,9 @@ function isActivationKey(key: string): boolean {
 }
 
 const HINTS: readonly (readonly [hotkey: string, label: string])[] = [
-  ['↑↓/JK', 'Move'],
+  ['↑↓/jk', 'Move'],
   ['1-4', 'Jump'],
-  ['ENTER', 'Select'],
+  ['Enter', 'Select'],
 ]
 
 export const MenuActionKind = {
@@ -155,26 +148,14 @@ function buildTargetRow(doc: Document, entry: TargetEntry): TargetRow {
   const item = createActionListItem(doc, {
     icon: entry.shortcut,
     label: entry.label,
+    meta: isBootTarget(entry) ? undefined : entry.metaTag,
   })
+  item.button.setAttribute('aria-keyshortcuts', entry.shortcut)
   item.button.dataset[BootDataset.Target] = entry.target
   return { entry, item }
 }
 
-function buildTopBar(doc: Document, metaText: string): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-topbar'
-  const title = doc.createElement('span')
-  title.className = 'boot-title'
-  title.textContent = 'WAFFLE OS FIRMWARE'
-  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
-  badge.classList.add('boot-meta-desktop')
-  bar.append(title, badge)
-  return bar
-}
-
-function buildBottomBar(doc: Document): HTMLElement {
-  const bar = doc.createElement('div')
-  bar.className = 'boot-bottombar'
+function appendHints(doc: Document, bar: HTMLElement): void {
   for (const [hotkey, label] of HINTS) {
     const button = createActionButton(doc, { hotkey, label, interactive: false })
     button.classList.add('boot-hints')
@@ -182,9 +163,8 @@ function buildBottomBar(doc: Document): HTMLElement {
   }
   const touchHint = doc.createElement('p')
   touchHint.className = 'boot-touch-hint'
-  touchHint.textContent = 'Tap a target above to boot.'
+  touchHint.textContent = 'Tap a target to select it.'
   bar.append(touchHint)
-  return bar
 }
 
 function defaultTargetIndex(mode: ShellModeValue): number {
@@ -204,53 +184,27 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const doc = root.ownerDocument
   const controller = new AbortController()
   const { signal } = controller
+  const failure = bootFailure(signal, onStaleLoad)
 
-  const metaText = formatFirmwareMeta(firmware)
-  const mobileMeta = doc.createElement('div')
-  mobileMeta.className = 'boot-meta-mobile'
-  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
-
-  const list = doc.createElement('div')
+  const list = doc.createElement('fieldset')
   list.className = 'boot-list'
-  list.setAttribute('role', 'group')
-  list.setAttribute('aria-label', 'Boot targets')
+  const legend = doc.createElement('legend')
+  legend.textContent = 'Select boot target'
+  list.append(legend)
 
   const rows = TARGETS.map((entry) => buildTargetRow(doc, entry))
   for (const row of rows) list.append(row.item.button)
 
-  const targetCard = createCard(doc, {
-    title: 'SELECT BOOT TARGET',
-    mode: CardMode.Left,
-    children: list,
-  })
-
-  const caption = doc.createElement('p')
-  caption.className = 'boot-caption'
-  caption.textContent = 'Default mode is saved in local site storage.'
-
-  const status = doc.createElement('div')
-  status.className = 'boot-status'
-  status.setAttribute('aria-live', 'polite')
-
-  const inner = doc.createElement('div')
-  inner.className = 'boot-main-inner'
-  inner.append(mobileMeta, targetCard.root, caption, status)
-
-  const main = doc.createElement('div')
-  main.className = 'boot-main'
-  main.append(inner)
-
-  const rootFrame = doc.createElement('div')
-  rootFrame.className = 'boot-frame'
-  rootFrame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
+  const { frame: rootFrame, status, bottomBar } = createBootFrame(doc, BootView.Root, list)
+  appendHints(doc, bottomBar)
 
   let view: BootViewValue = BootView.Root
   let diagnosticsView: DiagnosticsViewHandle | null = null
   let resetView: ResetViewHandle | null = null
   let sessionTouched = false
   let touchedSession: BootSession | null = null
-  let effectiveDefault = defaultMode
   let selected = defaultTargetIndex(defaultMode)
+  let interrupt = options.interrupt
   let booting = false
   let loaderAbort: AbortController | null = null
   let releaseCleanup: (() => void) | null = null
@@ -272,25 +226,23 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     resetView = null
   }
 
-  function syncDefaultBadges(): void {
-    for (const row of rows) {
-      row.item.metaEl.replaceChildren()
-      if (!isBootTarget(row.entry)) {
-        row.item.metaEl.append(createBadge(doc, row.entry.metaTag, BadgeTone.Neutral))
-        continue
-      }
-      if (row.entry.mode === effectiveDefault) {
-        row.item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
-      }
+  function syncDefault(mode: ShellModeValue): void {
+    for (const { entry, item } of rows) {
+      if (isBootTarget(entry)) item.metaEl.textContent = entry.mode === mode ? 'DEFAULT' : ''
     }
   }
 
-  function syncSelection(focusRow: boolean): void {
+  function select(target: number, focusRow: boolean): void {
+    if (target !== selected) failure.clear()
+    if (target !== selected && status.dataset[BootDataset.Error]) {
+      delete status.dataset[BootDataset.Error]
+      status.replaceChildren()
+    }
+    selected = target
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]!
       const active = index === selected
       row.item.button.tabIndex = active ? 0 : -1
-      row.item.iconEl.textContent = active ? '▸' : row.entry.shortcut
       if (active) row.item.button.dataset[BootDataset.Selected] = 'true'
       else delete row.item.button.dataset[BootDataset.Selected]
     }
@@ -300,15 +252,52 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   function showRoot(focusIndex: number): void {
     disposeSubViews()
     view = BootView.Root
-    selected = focusIndex
     root.hidden = false
-    root.dataset[BootDataset.State] = BootState.Menu
+    root.dataset[BootDataset.State] = interrupt ? BootState.Post : BootState.Menu
     root.dataset[BootDataset.View] = BootView.Root
-    root.dataset[BootDataset.Visible] = '1'
     delete root.dataset[BootDataset.Busy]
     root.replaceChildren()
     root.append(rootFrame)
-    syncSelection(true)
+    select(focusIndex, !interrupt)
+  }
+
+  function finishPost(): void {
+    root.dataset[BootDataset.State] = BootState.Menu
+    pauseButton?.remove()
+  }
+
+  function pause(): void {
+    if (!interrupt || signal.aborted) return
+    const stop = interrupt
+    interrupt = undefined
+    stop()
+    if (signal.aborted) return
+    finishPost()
+    resetBootStatus(status)
+  }
+
+  function choose(event: Event): void {
+    if (!interrupt || signal.aborted) return
+    // A pointer's default focus transfer would blur the row after its trigger disappears.
+    event.preventDefault()
+    pause()
+    select(selected, true)
+  }
+
+  const pauseButton =
+    interrupt &&
+    createActionButton(doc, {
+      hotkey: BootKey.Interrupt,
+      label: 'Boot menu',
+    })
+  if (pauseButton) {
+    pauseButton.dataset[BootDataset.Trigger] = ''
+    pauseButton.addEventListener('click', choose, { signal })
+    pauseButton.addEventListener('pointerdown', choose, { signal })
+    bottomBar.prepend(pauseButton)
+    resetBootStatus(status, defaultMode)
+    if (defaultMode === ShellMode.Desktop) status.textContent = STARTING_DESKTOP
+    list.addEventListener('pointerdown', pause, { signal })
   }
 
   function openDiagnostics(): void {
@@ -336,14 +325,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     subView.focusInitial()
   }
 
-  function restoreAfterResetBootFailure(mode: ShellModeValue, error: unknown): void {
+  function restoreAfterBootFailure(mode: ShellModeValue, error: unknown): void {
     if (signal.aborted) return
-    if (!(error instanceof PostResetCloseError)) {
-      effectiveDefault = mode
-      syncDefaultBadges()
-    }
-    booting = false
-    delete root.dataset[BootDataset.Busy]
+    if (!(error instanceof PostResetCloseError)) syncDefault(mode)
+    setBusy(false)
   }
 
   async function bootFromReset(mode: ShellModeValue): Promise<void> {
@@ -353,7 +338,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     try {
       await onBoot(mode, { sessionTouched: true, session: touchedSession })
     } catch (error) {
-      restoreAfterResetBootFailure(mode, error)
+      restoreAfterBootFailure(mode, error)
       throw error
     }
   }
@@ -368,7 +353,6 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const resetIndex = targetIndexOf(BootTarget.Reset)
     const subView = createResetView({
       doc,
-      firmware,
       signal,
       loadSession,
       observeLoad,
@@ -398,8 +382,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function renderNotice(message: string): void {
     stopLoader()
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
+    resetBootStatus(status)
     status.append(createAlertBanner(doc, message, AlertTone.Warn))
   }
 
@@ -432,32 +415,38 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     }
   }
 
-  function renderStarting(text: string): void {
+  function renderStarting(mode: ShellModeValue): void {
     stopLoader()
+    resetBootStatus(status, mode)
+    if (mode === ShellMode.Console) return
     loaderAbort = new AbortController()
     const row = doc.createElement('span')
     row.className = 'boot-status-row'
     const label = doc.createElement('span')
-    label.textContent = text
+    label.textContent = STARTING_DESKTOP
     row.append(createBlockLoader(doc, loaderAbort.signal), label)
-    delete status.dataset[BootDataset.Error]
-    status.replaceChildren()
     status.append(row)
   }
 
-  function renderError(message: string): void {
+  function renderError(mode: ShellModeValue, error: unknown): void {
+    if (error instanceof PostResetCloseError && error.unavailable) {
+      lockRootForUnavailable(error.sessionState)
+      return
+    }
+    restoreAfterBootFailure(mode, error)
     stopLoader()
+    resetBootStatus(status)
     status.dataset[BootDataset.Error] = 'true'
-    status.replaceChildren()
-    status.append(createAlertBanner(doc, `Boot failed: ${message}`, AlertTone.Error))
+    status.append(createAlertBanner(doc, `Boot failed: ${describe(error)}`, AlertTone.Error))
+    rows[selected]?.item.button.focus()
   }
 
   async function activate(index: number): Promise<void> {
     if (booting || signal.aborted || view !== BootView.Root) return
     const target = rows[index]
     if (!target) return
-    selected = index
-    syncSelection(false)
+    pause()
+    select(index, false)
     const { entry } = target
     if (entry.target === BootTarget.Diagnostics) {
       openDiagnostics()
@@ -467,23 +456,13 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       openReset()
       return
     }
+    failure.clear()
     setBusy(true)
-    renderStarting(entry.startingText)
+    renderStarting(entry.mode)
     try {
       await onBoot(entry.mode, { sessionTouched, session: touchedSession })
-    } catch (error) {
-      if (signal.aborted) return
-      if (error instanceof PostResetCloseError && error.unavailable) {
-        lockRootForUnavailable(error.sessionState)
-        return
-      }
-      if (!(error instanceof PostResetCloseError)) {
-        effectiveDefault = entry.mode
-        syncDefaultBadges()
-      }
-      setBusy(false)
-      renderError(errorText(error))
-      rows[selected]?.item.button.focus()
+    } catch (cause) {
+      await failure.report(cause, (error) => renderError(entry.mode, error))
     }
   }
 
@@ -492,9 +471,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     row.item.button.addEventListener(
       'focus',
       () => {
-        if (booting || view !== BootView.Root || selected === index) return
-        selected = index
-        syncSelection(false)
+        if (booting || view !== BootView.Root) return
+        pause()
+        if (selected === index) return
+        select(index, false)
       },
       { signal },
     )
@@ -513,6 +493,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       return
     }
     if (booting || isModified(event)) return
+    if (interrupt && event.key === BootKey.Interrupt && !event.shiftKey) return choose(event)
+    if (event.target === pauseButton) return
     if (view === BootView.Diagnostics) {
       if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
       return
@@ -524,9 +506,9 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     const action = resolveMenuKey(event.key, selected, rows.length)
     if (!action) return
     event.preventDefault()
+    pause()
     if (action.kind === MenuActionKind.Move) {
-      selected = action.index
-      syncSelection(true)
+      select(action.index, true)
       return
     }
     if (event.repeat) return
@@ -535,11 +517,17 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   doc.addEventListener('keydown', handleKeyDown, { capture: true, signal })
 
-  syncDefaultBadges()
+  syncDefault(defaultMode)
   showRoot(selected)
 
   return {
     dispose() {
+      if (signal.aborted) return
+      // An uninterrupted Console boot leaves this frame on screen until the terminal takes over.
+      if (interrupt && defaultMode === ShellMode.Console) {
+        finishPost()
+        setBusy(true)
+      }
       clearReleaseWatch()
       disposeSubViews()
       stopLoader()

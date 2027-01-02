@@ -1,5 +1,5 @@
 import { shareTerminal } from '@waffle-os/runtime/workspaces'
-import { afterEach, expect, jest, test } from 'bun:test'
+import { afterEach, expect, jest, mock, test } from 'bun:test'
 import {
   LINE_EDITOR_READS,
   ShellReadiness,
@@ -9,6 +9,7 @@ import {
 } from '../../src/session/shell-startup'
 import { INPUT_CAPACITY, TerminalIo } from '../../src/session/terminal-io'
 import { createMockBootedTerminal } from './fixture'
+import { localDisplay, TEXT_FORMAT } from './fixtures/terminal-display'
 
 const CTRL_C = '\x03'
 const PROMPT = '~ $ '
@@ -34,11 +35,12 @@ function attached(options: StartupOptions = { waits: UNTIL_PROMPT }) {
     return write(bytes)
   }
   const io = new TerminalIo(undefined, options)
-  io.output = (bytes) => {
+  const output = localDisplay((bytes) => {
     events.push(`out:${new TextDecoder().decode(bytes)}`)
-  }
-  io.attach(shareTerminal(tty.terminal).local)
-  return { io, tty, events, show: (text: string) => tty.pushOutput(encode(text)) }
+  })
+  io.output = output
+  io.attach(shareTerminal(tty.terminal, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
+  return { io, tty, output, events, show: (text: string) => tty.pushOutput(encode(text)) }
 }
 
 const prompt = `${LINE_EDITOR_READS}${PROMPT}`
@@ -46,7 +48,7 @@ const prompt = `${LINE_EDITOR_READS}${PROMPT}`
 /** Everything queued before this call has run. */
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-test('input sent before the prompt reaches the shell once, in order, after it', async () => {
+test('input sent before the prompt reaches the shell once, in one piece, after it', async () => {
   const { io, events, show } = attached()
   const early = ['pwd', '\r', 'ls\r'].map((text) => io.send(encode(text)))
   show('Waffle OS\r\n')
@@ -59,14 +61,7 @@ test('input sent before the prompt reaches the shell once, in order, after it', 
   const late = io.send(encode('date\r'))
   await Promise.all(early.concat(late))
   expect(io.readiness).toBe(ShellReadiness.Ready)
-  expect(events).toEqual([
-    'out:Waffle OS\r\n',
-    `out:${prompt}`,
-    'in:pwd',
-    'in:\r',
-    'in:ls\r',
-    'in:date\r',
-  ])
+  expect(events).toEqual(['out:Waffle OS\r\n', `out:${prompt}`, 'in:pwd\rls\r', 'in:date\r'])
 })
 
 test('a line editor whose announcement is split across output chunks is still seen', async () => {
@@ -94,7 +89,7 @@ test('held input keeps to the input capacity, and what was held still arrives', 
 
   show(prompt)
   await Promise.all([first, last])
-  expect(tty.writes.map((bytes) => bytes.length)).toEqual([INPUT_CAPACITY - 1, 1])
+  expect(tty.writes.map((bytes) => bytes.length)).toEqual([INPUT_CAPACITY])
   await io.send(new Uint8Array(INPUT_CAPACITY))
 })
 
@@ -109,7 +104,7 @@ test('Ctrl+C discards the input held before it, and is spent once the shell prom
 
   show(prompt)
   await Promise.all(taken.concat(next))
-  expect(events).toEqual([`out:${prompt}`, 'in:echo', 'in: kept\r'])
+  expect(events).toEqual([`out:${prompt}`, 'in:echo kept\r'])
 })
 
 test('Ctrl+C frees the capacity of the input it discards', async () => {
@@ -229,10 +224,10 @@ test('a terminal whose output ends before a prompt ends and drops held input', a
 })
 
 test('the prompt counts only once the display has taken it', async () => {
-  const { io, tty, show } = attached()
+  const { io, tty, show, output } = attached()
   const asked = Promise.withResolvers<void>()
   const taken = Promise.withResolvers<void>()
-  io.output = () => {
+  output.write = () => {
     asked.resolve()
     return taken.promise
   }
@@ -249,8 +244,8 @@ test('the prompt counts only once the display has taken it', async () => {
 })
 
 test('a failing output sink ends the shell signal and settles held input', async () => {
-  const { io, show } = attached()
-  io.output = async () => {
+  const { io, show, output } = attached()
+  output.write = async () => {
     throw new Error('sink exploded')
   }
   const sent = io.send(encode('ls\r'))
@@ -268,7 +263,7 @@ test('a terminal that is not attached is ended, and a new attachment starts over
   expect(await io.ready).toBe(ShellReadiness.Ended)
 
   const next = createMockBootedTerminal('/dev/pts/1', 2)
-  io.attach(shareTerminal(next.terminal).local)
+  io.attach(shareTerminal(next.terminal, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
   expect(io.readiness).toBe(ShellReadiness.Starting)
   const sent = io.send(encode('ls\r'))
   await settled()
@@ -298,23 +293,38 @@ test('finished lines are not a prompt, however long they stand', async () => {
   await io.closeAndDrain()
 })
 
-test('a program that never prompts still gets Ctrl+C in the end', async () => {
-  const { io, events } = attached({ waits: { limitMs: QUICK, promptMs: NEVER } })
-  const sent = io.send(encode(`ls\r${CTRL_C}pwd\r`))
-  expect(await io.ready).toBe(ShellReadiness.Ready)
-  await sent
-  expect(events).toEqual([`in:${CTRL_C}pwd\r`])
-})
-
 const WAITS: StartupWaits = { limitMs: 1_000, promptMs: 400 }
+
+test('a silent program gets typing and Ctrl+C once, then its line editor signals Ready', async () => {
+  jest.useFakeTimers()
+  const { io, events, show } = attached({ waits: WAITS })
+  const { ready } = io
+  const sent = io.send(encode(`ls\r${CTRL_C}pwd\r`))
+  jest.advanceTimersByTime(WAITS.limitMs - 1)
+  expect(events).toEqual([])
+  jest.advanceTimersByTime(1)
+  await sent
+  await io.send(encode('date\r'))
+  expect(events).toEqual([`in:${CTRL_C}pwd\r`, 'in:date\r'])
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  expect(await Promise.race([ready, Promise.resolve()])).toBeUndefined()
+
+  show(prompt)
+  expect(await ready).toBe(ShellReadiness.Ready)
+  await io.send(encode('id\r'))
+  expect(events).toEqual([`in:${CTRL_C}pwd\r`, 'in:date\r', `out:${prompt}`, 'in:id\r'])
+  await io.closeAndDrain()
+})
 
 /** One program's startup on a clock the test moves. */
 function starting() {
   jest.useFakeTimers()
   let parked = false
-  const startup = new ShellStartup({ waits: WAITS, parked: () => parked }, () => {})
+  const release = mock(() => {})
+  const startup = new ShellStartup({ waits: WAITS, parked: () => parked }, release)
   return {
     startup,
+    release,
     show: (text: string) => startup.observe(encode(text)),
     park(next: boolean) {
       parked = next
@@ -323,12 +333,17 @@ function starting() {
   }
 }
 
-for (const { name, output, wait } of [
-  { name: 'a standing prompt', output: '$ ', wait: WAITS.promptMs },
-  { name: 'a program that never prompts', output: 'Loading\r\n', wait: WAITS.limitMs },
+for (const { name, output, wait, expected } of [
+  { name: 'a standing prompt', output: '$ ', wait: WAITS.promptMs, expected: ShellReadiness.Ready },
+  {
+    name: 'the input deadline after a finished line',
+    output: 'Loading\r\n',
+    wait: WAITS.limitMs,
+    expected: ShellReadiness.Starting,
+  },
 ]) {
   test(`time spent parked does not count towards ${name}`, () => {
-    const { startup, show, park } = starting()
+    const { startup, show, park, release } = starting()
     show(output)
     jest.advanceTimersByTime(50)
     for (const parkedFor of [wait - 60, wait * 10]) {
@@ -340,10 +355,29 @@ for (const { name, output, wait } of [
     }
     jest.advanceTimersByTime(wait - 91)
     expect(startup.readiness).toBe(ShellReadiness.Starting)
+    expect(release).not.toHaveBeenCalled()
     jest.advanceTimersByTime(2)
-    expect(startup.readiness).toBe(ShellReadiness.Ready)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(startup.readiness).toBe(expected)
   })
 }
+
+test('a plain prompt keeps its own wait across the typing deadline and parking', async () => {
+  const { startup, show, park, release } = starting()
+  jest.advanceTimersByTime(WAITS.limitMs - 1)
+  show(PROMPT)
+  jest.advanceTimersByTime(1)
+  expect(release).toHaveBeenCalledTimes(1)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  park(true)
+  jest.advanceTimersByTime(WAITS.limitMs)
+  park(false)
+  jest.advanceTimersByTime(WAITS.promptMs - 2)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  jest.advanceTimersByTime(1)
+  expect(await startup.ready).toBe(ShellReadiness.Ready)
+  expect(release).toHaveBeenCalledTimes(1)
+})
 
 test('output shown while parked starts its wait when the storage is back', () => {
   const { startup, show, park } = starting()

@@ -79,7 +79,7 @@ function surfaceHostIn(root: FakeElement): FakeElement | null {
   return root.findFirst((element) => element.classList.contains('wayland-surface-host'))
 }
 
-type PageOptions = Pick<HostHarnessOptions, 'hasDesktop'>
+type PageOptions = Pick<HostHarnessOptions, 'hasDesktop' | 'onFocusChanged' | 'platform'>
 
 export class Page {
   readonly gate: ReadGate

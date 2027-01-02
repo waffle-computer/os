@@ -11,10 +11,11 @@ import { WmCommandKind, type AddWindowCommand, type ArrangeCommand } from '../en
 import { draggable } from '../engine/drop'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
 import type { Point } from '../engine/geometry'
-import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
-import type { FrameClock, OutputStore } from '../engine/output'
+import type { FrameClock } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
+import type { CatalogueEntry } from '../sensors/catalogue'
+import { backgroundLayers, ExclusiveInput } from '../sensors/exclusive-input'
 import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import {
@@ -32,6 +33,9 @@ export const MoveRefusal = { Solved: 'solved', Placed: 'placed' } as const
 export type MoveRefusalValue = (typeof MoveRefusal)[keyof typeof MoveRefusal]
 
 interface Registration {
+  readonly key: symbol
+  /** A client can outlive the operation picked up from this mount. */
+  pickup?: symbol
   /** Only the unfocused member of a reserved pair has a control registration. */
   readonly control?: Registration
   readonly mounted?: () => boolean
@@ -46,7 +50,6 @@ interface MovingMount {
 export interface ViewEngine extends RouterEngine {
   readonly prepareMove?: WmEngine['prepareMove']
   readonly prepareCold?: WmEngine['prepareCold']
-  readonly frame: OutputStore<WmFrame>
   /** Why `run` would refuse `command` now, or `null` when it would not. */
   check(command: ArrangeCommand): RefusalValue | null
   previewFloating(id: string, destination: string, corner: Point): WindowRect | null
@@ -78,7 +81,20 @@ export interface WmViewsOptions extends OutputDragOptions {
 interface DocumentSensors {
   readonly signal: AbortSignal
   readonly pointer: PointerSensor
-  readonly keys: HostedKeys
+  readonly router: KeyboardRouter
+}
+
+function subscribe<Args extends unknown[]>(
+  listeners: Set<(...args: Args) => void>,
+  listener: (...args: Args) => void,
+  signal: AbortSignal,
+): void {
+  signal.throwIfAborted()
+  const notify = (...args: Args) => {
+    if (!signal.aborted) listener(...args)
+  }
+  listeners.add(notify)
+  signal.addEventListener('abort', () => listeners.delete(notify), { once: true })
 }
 
 function windowTimers(doc: Document): SensorTimers {
@@ -106,12 +122,14 @@ export class WmViews {
   readonly #mounts = new Map<string, HTMLElement>()
   #reserved?: { id: string; mount: HTMLElement }
   readonly #registered = new WeakMap<HTMLElement, Registration>()
+  readonly #exclusive = new ExclusiveInput()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
   #newTerminalAvailable = true
   readonly #terminalListeners = new Set<() => void>()
   readonly #shownListeners = new Set<(id: string) => void>()
+  readonly #mountListeners = new Set<(id: string) => void>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -121,7 +139,30 @@ export class WmViews {
   /** How layers above the window manager bind keys on `doc`, once an output is attached there. */
   keys(doc: Document): HostedKeys | undefined {
     const sensors = this.#documents.get(doc)
-    return sensors?.signal.aborted ? undefined : sensors?.keys
+    return sensors?.signal.aborted ? undefined : sensors?.router.keys
+  }
+
+  /** Check before taking focus for a command. Dispatch checks again after any focus effects. */
+  canExecuteCommand(doc: Document): boolean {
+    if (this.#exclusive.active || !this.#options.engine.canRunImmediately) return false
+    const sensors = this.#documents.get(doc)
+    return Boolean(sensors && !sensors.signal.aborted)
+  }
+
+  /** Dispatch after dismissing the launcher. A window command needs its original focused client. */
+  executeCommand(doc: Document, command: CatalogueEntry['id'], target: string | null): boolean {
+    if (!this.canExecuteCommand(doc)) return false
+    return this.#documents.get(doc)!.router.commands.execute(command, target)
+  }
+
+  /** Yield every output to a native DOM subtree. Pass null to resume normal routing. */
+  setExclusiveInput(root: HTMLElement | null): void {
+    if (!this.#exclusive.set(root) || !root) return
+    for (const [doc, { signal }] of this.#documents) this.#exclusive.bind(doc, signal)
+    for (const { pointer, router } of this.#documents.values()) {
+      pointer.suspend()
+      router.suspend()
+    }
   }
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
@@ -135,7 +176,30 @@ export class WmViews {
       throw new Error(`Mount or window already registered: ${id}`)
     }
     this.#mounts.set(id, element)
-    this.#registered.set(element, {})
+    this.#registered.set(element, { key: Symbol() })
+    this.#mountChanged(id)
+  }
+
+  /** A recovery can exchange registrations without publishing another engine frame. */
+  onMountChange(listener: (id: string) => void, signal: AbortSignal): void {
+    subscribe(this.#mountListeners, listener, signal)
+  }
+
+  #mountChanged(id: string) {
+    for (const notify of Array.from(this.#mountListeners)) notify(id)
+  }
+
+  /** One registration lifetime. A remapped client can reuse both its id and its element. */
+  mountKey(id: string): symbol | undefined {
+    const mount = this.#mounts.get(id)
+    return mount && this.#registered.get(mount)?.key
+  }
+
+  /** Retire a held drag or deferred drop without replacing the registered window. */
+  invalidateOutputDrops(id: string, mount: HTMLElement): void {
+    if (this.#mounts.get(id) !== mount) return
+    const registration = this.#registered.get(mount)
+    if (registration) registration.pickup = undefined
   }
 
   registered(id: string, mount: HTMLElement): string | undefined {
@@ -214,7 +278,7 @@ export class WmViews {
     const main = this.#views.get(MAIN_OUTPUT)
     const placed = view.prepareMount(before, window, mount)
     if (!placed) return null
-    const registration = { id, mount, control: token, mounted: placed.mounted }
+    const registration = { key: Symbol(), id, mount, control: token, mounted: placed.mounted }
     this.#reserved = registration
     const discard = () => {
       if (this.#reserved !== registration) return
@@ -260,6 +324,7 @@ export class WmViews {
         moving = undefined
         placed.promote()
         solved.commit()
+        this.#mountChanged(id)
         return true
       },
     }
@@ -300,6 +365,7 @@ export class WmViews {
     this.#mounts.delete(id)
     this.#registered.delete(element)
     for (const view of this.#views.values()) view.retireMount(id, element)
+    this.#mountChanged(id)
     return true
   }
 
@@ -309,6 +375,7 @@ export class WmViews {
 
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
   toggleOverview(): boolean {
+    if (this.#exclusive.active) return false
     for (const view of this.#views.values()) {
       if (view.toggleOverview()) return true
     }
@@ -348,16 +415,12 @@ export class WmViews {
 
   /** Runs after `isShown` may have changed for window `id`, and before the browser paints it. */
   onShownChange(listener: (id: string) => void, signal: AbortSignal): void {
-    signal.throwIfAborted()
-    this.#shownListeners.add(listener)
-    signal.addEventListener('abort', () => this.#shownListeners.delete(listener), { once: true })
+    subscribe(this.#shownListeners, listener, signal)
   }
 
   /** A power request can disable launching before any window or layer changes. */
   onNewTerminalAvailabilityChange(listener: () => void, signal: AbortSignal): void {
-    signal.throwIfAborted()
-    this.#terminalListeners.add(listener)
-    signal.addEventListener('abort', () => this.#terminalListeners.delete(listener), { once: true })
+    subscribe(this.#terminalListeners, listener, signal)
   }
 
   /** Update all outputs, including presentations mounted after this change. */
@@ -366,11 +429,13 @@ export class WmViews {
     this.#newTerminalAvailable = available
     for (const view of this.#views.values())
       view.setNewTerminalAvailable(this.#newTerminalAvailable)
-    for (const notify of this.#terminalListeners) notify()
+    for (const notify of Array.from(this.#terminalListeners)) notify()
   }
 
-  #newTerminal(output: string): void {
-    if (this.#newTerminalAvailable) this.#options.onNewTerminal(output)
+  #newTerminal(output: string): boolean {
+    if (this.#exclusive.active || !this.#newTerminalAvailable) return false
+    this.#options.onNewTerminal(output)
+    return true
   }
 
   get cardLook(): CardLookValue {
@@ -426,11 +491,13 @@ export class WmViews {
       lifetime,
       {
         run: (commands) => {
+          if (this.#exclusive.active) return
           engine.run(commands)
           engine.frame.flush()
         },
         afterRun: (action) => engine.afterRun(action),
         allows: (command) => engine.check(command) === null,
+        currentFrame: () => engine.frame.get(),
         held: (id) => this.#options.onWindowHeld(id),
         takeActivation: (event, hit) =>
           this.#documents.get(root.ownerDocument)?.pointer.takeActivation(event, hit) ?? false,
@@ -446,7 +513,7 @@ export class WmViews {
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
         shownChanged: (id) => {
-          for (const notify of this.#shownListeners) notify(id)
+          for (const notify of Array.from(this.#shownListeners)) notify(id)
         },
       },
       {
@@ -477,15 +544,18 @@ export class WmViews {
     pageKeys: boolean,
   ): HostedKeys {
     const { engine, clock } = this.#options
-    if (outputId === MAIN_OUTPUT) new LayerSensor(doc, engine, this.layerElements, signal)
+    const exclusive = this.#exclusive
+    exclusive.bind(doc, signal)
+    new LayerSensor(doc, backgroundLayers(engine, exclusive), this.layerElements, signal, outputId)
     const timers = this.#options.timers ?? windowTimers(doc)
     const windows = this.#pointerWindows(view, signal)
-    const pointer = new PointerSensor(doc, { engine, windows, clock, timers }, signal)
+    const pointer = new PointerSensor(doc, { engine, windows, clock, timers, exclusive }, signal)
     const router = new KeyboardRouter(
       doc,
       {
         engine,
         output: outputId,
+        exclusive,
         local: (id) => {
           const mount = this.#mounts.get(id)
           return (
@@ -513,7 +583,7 @@ export class WmViews {
       },
       signal,
     )
-    const sensors = { pointer, keys: router.keys, signal }
+    const sensors = { pointer, router, signal }
     this.#documents.set(doc, sensors)
     signal.addEventListener(
       'abort',
@@ -542,8 +612,7 @@ export class WmViews {
     const mount = this.#mounts.get(id)
     if (!mount || mount.inert || mount.ownerDocument !== doc || !view.mounted(id, mount))
       return null
-    if (win.kind === WindowKind.Terminal) return mount.contains(field) ? id : null
-    if (win.kind !== WindowKind.Wayland) return null
+    if (win.kind !== WindowKind.Wayland) return mount.contains(field) ? id : null
     if (mount.contains(field)) return id
     if (!field.isConnected || field.ownerDocument !== doc) return null
     const client = this.#options.client()
@@ -589,6 +658,8 @@ export class WmViews {
     const win = engine.get(windowId)
     if (!mount || !onOutputDrop || win?.kind !== WindowKind.Terminal) return null
     const registration = this.#registered.get(mount)
+    if (!registration) return null
+    const pickup = (registration.pickup ??= Symbol())
     // A read can synchronously retire an attachment. Keep the original set for this gesture.
     const attached = Array.from(this.#views, ([id, view]) => ({
       id,
@@ -600,6 +671,7 @@ export class WmViews {
     const registered = () =>
       mount.isConnected &&
       this.#registered.get(mount) === registration &&
+      registration.pickup === pickup &&
       stages.length === this.#views.size &&
       stages.every((stage) => this.#views.get(stage.id)?.layer === stage.layer)
     const source = stages.find((stage) => stage.id === win.output)
@@ -624,7 +696,7 @@ export class WmViews {
   #arrangeTarget(view: FrameView, signal: AbortSignal): string | null {
     // The overview may have closed since the last frame, or the card's window with it.
     this.#options.engine.frame.flush()
-    if (signal.aborted) return null
+    if (signal.aborted || this.#exclusive.active) return null
     return view.focusedCard ?? this.#options.engine.focusedId
   }
 }

@@ -8,7 +8,10 @@
     />
     <meta name="theme-color" content="#11131a" />
     <title>Waffle OS</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/src/waffle.svg?inline" />
     <!--wos-tokens-->
+    <!--wos-actions-->
+    <!--wos-page-->
     <style id="wos-boot-style">
       #bootloader {
         position: fixed;
@@ -26,174 +29,68 @@
         font-variant-numeric: tabular-nums lining-nums;
         text-rendering: geometricPrecision;
       }
-      #bootloader[hidden] {
+      #bootloader[hidden],
+      #bootloader [data-boot-trigger][hidden] {
         display: none;
+      }
+      :where(main[data-shell='desktop']) > #boot-progress[data-booting] {
+        position: absolute;
+        z-index: 3;
+        inset: 50% auto auto 50%;
+        translate: -50% -50%;
+        box-sizing: border-box;
+        width: fit-content;
+        max-width: calc(100% - 4ch);
+        height: auto;
+        padding: calc(var(--theme-row) * 0.5) 1ch;
+        clip-path: none;
+        background: var(--theme-background);
+        color: var(--theme-text);
+        border-left: 2px solid var(--theme-focused-foreground);
+        font: var(--font-size) / var(--theme-line-height-base) var(--font-family-mono);
+        overflow-wrap: anywhere;
+        pointer-events: none;
       }
       #panic:not([hidden]) {
         position: fixed;
         inset: 0;
         z-index: 400;
       }
-      #bootloader[data-boot-state='post']:not([data-boot-visible]) .boot-frame {
-        visibility: hidden;
-      }
-      #bootloader[data-boot-state='menu'] .boot-frame,
-      #bootloader[data-boot-visible] .boot-frame {
-        visibility: visible;
-      }
       #bootloader .boot-frame {
         display: flex;
         flex: 1;
         flex-direction: column;
-        width: 100%;
         min-height: 0;
-      }
-      #bootloader .boot-topbar {
-        flex: 0 0 auto;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 1ch;
-        padding: max(calc(var(--theme-row) * 0.5), env(safe-area-inset-top))
-          max(2ch, env(safe-area-inset-right)) calc(var(--theme-row) * 0.5)
-          max(2ch, env(safe-area-inset-left));
-        background: var(--theme-background-modal);
-        box-shadow: inset 0 -2px 0 0 var(--theme-border);
-      }
-      #bootloader .boot-title {
-        flex-shrink: 0;
-        color: var(--theme-text);
-        font-size: var(--font-size);
-        font-weight: 600;
-        letter-spacing: 0.06em;
-        white-space: nowrap;
-      }
-      #bootloader .boot-meta {
-        flex-shrink: 0;
-        color: var(--theme-text-muted);
-        white-space: nowrap;
+        padding: max(var(--theme-row), env(safe-area-inset-top))
+          max(var(--gutter), env(safe-area-inset-right)) max(0.5em, env(safe-area-inset-bottom))
+          max(var(--gutter), env(safe-area-inset-left));
+        --gutter: 2ch;
+        overflow-wrap: anywhere;
       }
       #bootloader .boot-main {
         flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: var(--theme-row) max(2ch, env(safe-area-inset-right)) var(--theme-row)
-          max(2ch, env(safe-area-inset-left));
-      }
-      #bootloader .boot-kicker {
-        margin: 0 0 calc(var(--theme-row) * 0.5);
-        color: var(--theme-text-muted);
-        letter-spacing: 0.06em;
+        overflow: auto;
       }
       #bootloader .boot-note {
         margin: 0;
-        color: var(--theme-text);
       }
       #bootloader .boot-bottombar {
-        flex: 0 0 auto;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 0.5ch 1ch;
-        padding: calc(var(--theme-row) * 0.5) max(2ch, env(safe-area-inset-right))
-          max(calc(var(--theme-row) * 0.5), env(safe-area-inset-bottom))
-          max(2ch, env(safe-area-inset-left));
-        background: var(--theme-background-modal);
-        box-shadow: inset 0 2px 0 0 var(--theme-border);
-      }
-      #bootloader button.wos-tui-ab {
-        display: inline-flex;
-        align-items: stretch;
-        justify-content: space-between;
-        flex-shrink: 0;
-        box-sizing: border-box;
-        margin: 0;
-        padding: 0;
-        border: 0;
-        border-radius: 0;
-        outline: 0;
-        background: transparent;
-        color: var(--theme-text);
-        font: inherit;
-        cursor: pointer;
-        appearance: none;
-      }
-      #bootloader button.wos-tui-ab .wos-tui-ab-hotkey {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        padding: 0 1ch;
-        background: var(--theme-button-foreground);
-        color: var(--theme-text);
-        font-weight: 400;
-        text-indent: 0;
-        user-select: none;
-      }
-      #bootloader button.wos-tui-ab .wos-tui-ab-content {
-        display: inline-flex;
-        align-items: center;
-        flex-shrink: 0;
-        padding: 0 1ch;
-        background: var(--theme-button-background);
-        color: var(--theme-text);
-        box-shadow: inset 0 0 0 2px var(--theme-button-foreground);
-        font-weight: 400;
-        text-indent: 0;
-        text-transform: uppercase;
-        user-select: none;
-      }
-      #bootloader button.wos-tui-ab:focus-visible {
-        outline: 1px solid var(--theme-focused-foreground);
-        outline-offset: 2px;
-      }
-      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-hotkey,
-      #bootloader button.wos-tui-ab:active .wos-tui-ab-hotkey {
-        background: var(--theme-focused-foreground);
-        color: var(--theme-focused-text);
-      }
-      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-content,
-      #bootloader button.wos-tui-ab:active .wos-tui-ab-content {
-        box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
-      }
-      #bootloader button.wos-tui-ab:disabled {
-        cursor: wait;
-        opacity: 0.6;
-      }
-      @media (hover: hover) and (pointer: fine) {
-        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-hotkey {
-          background: var(--theme-focused-foreground);
-          color: var(--theme-focused-text);
-        }
-        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-content {
-          box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
-        }
-      }
-      @media (max-width: 480px) {
-        #bootloader .boot-topbar,
-        #bootloader .boot-main,
-        #bootloader .boot-bottombar {
-          padding-left: max(1ch, env(safe-area-inset-left));
-          padding-right: max(1ch, env(safe-area-inset-right));
-        }
+        gap: 0.5em 3ch;
+        padding-top: 0.5em;
+        color: var(--theme-text-muted);
       }
       @media (any-pointer: coarse), (max-width: 520px) {
-        #bootloader button.wos-tui-ab {
-          min-height: 44px;
-          touch-action: manipulation;
-          -webkit-tap-highlight-color: transparent;
+        #bootloader .boot-frame {
+          --gutter: 1ch;
         }
-        #bootloader button.wos-tui-ab .wos-tui-ab-hotkey,
-        #bootloader button.wos-tui-ab .wos-tui-ab-content {
-          padding: 0 1.25ch;
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        #bootloader {
-          scroll-behavior: auto;
+        #bootloader .boot-bottombar {
+          gap: 0 2ch;
         }
       }
     </style>
-    <link rel="stylesheet" href="/src/style.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
@@ -204,22 +101,17 @@
         </div>
       </div>
       <div id="keys" class="touch-keys" role="group" aria-label="Terminal keys"></div>
-      <div class="sr-only" role="status" aria-live="polite"></div>
+      <div id="boot-progress" class="sr-only" role="status" aria-live="polite"></div>
     </main>
     <section id="bootloader" data-boot-state="post" aria-label="Waffle OS firmware">
       <div class="boot-frame">
-        <div class="boot-topbar">
-          <span class="boot-title">WAFFLE OS FIRMWARE</span>
-          <span class="boot-meta">WASM32-WASI</span>
-        </div>
         <div class="boot-main">
-          <p class="boot-kicker">FIRMWARE POST</p>
-          <p class="boot-note">Booting default target...</p>
+          <p class="boot-note sr-only" aria-live="polite">Loading Waffle OS…</p>
         </div>
         <div class="boot-bottombar">
           <button type="button" class="wos-tui-ab" data-boot-trigger>
             <span class="wos-tui-ab-hotkey">F2</span>
-            <span class="wos-tui-ab-content">BOOT MENU</span>
+            <span class="wos-tui-ab-content">Boot menu</span>
           </button>
         </div>
       </div>
@@ -229,18 +121,9 @@
         const el = document.getElementById('bootloader')
         if (!el) return
         const note = el.querySelector('.boot-note')
-        if (new URLSearchParams(location.search).get('boot') === 'menu') {
-          el.dataset.bootState = 'menu'
-          el.dataset.bootVisible = '1'
-          if (note) note.textContent = 'Loading firmware menu...'
-          return
-        }
-        const timer = setTimeout(() => {
-          el.dataset.bootVisible = '1'
-        }, 120)
         const cleanup = () => {
-          clearTimeout(timer)
           document.removeEventListener('keydown', onKey)
+          el.removeEventListener('pointerdown', onClick)
           el.removeEventListener('click', onClick)
           window.removeEventListener('waffle:main', cleanup)
           window.removeEventListener('waffle:boot-abort', cleanup)
@@ -248,8 +131,11 @@
         const interrupt = () => {
           el.dataset.bootInterrupt = '1'
           el.dataset.bootState = 'menu'
-          el.dataset.bootVisible = '1'
-          if (note) note.textContent = 'Loading firmware menu...'
+          el.querySelector('[data-boot-trigger]').disabled = true
+          if (note) {
+            note.classList.remove('sr-only')
+            note.textContent = 'Loading firmware menu...'
+          }
           cleanup()
         }
         const onKey = (e) => {
@@ -263,7 +149,12 @@
           e.preventDefault()
           interrupt()
         }
+        if (new URLSearchParams(location.search).get('boot') === 'menu') {
+          interrupt()
+          return
+        }
         document.addEventListener('keydown', onKey)
+        el.addEventListener('pointerdown', onClick)
         el.addEventListener('click', onClick)
         window.addEventListener('waffle:main', cleanup, { once: true })
         window.addEventListener('waffle:boot-abort', cleanup, { once: true })

@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import {
   BootDataset,
   BootKey,
-  BootTrigger,
   BootView,
   ResetAction,
   type BootSession,
@@ -21,12 +20,14 @@ import {
   type State,
 } from '../../src/session/state'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm/core'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,
+  expectConsoleAnnouncement,
   flushMicrotasks,
   pressKey,
+  slowBootLoad,
   TEST_FIRMWARE,
 } from './fixtures/bootloader'
 import { FakeDocument, type FakeElement } from './wm/fake-dom'
@@ -95,6 +96,27 @@ function findAction(root: FakeElement, action: string): FakeElement | null {
   return root.findFirst((el) => el.dataset[BootDataset.Action] === action)
 }
 
+function checkConsoleHandoff(root: FakeElement, doc: FakeDocument) {
+  const buttons = collectButtons(root)
+  const status = root.findFirst((el) => el.classList.contains('boot-status'))!
+  findAction(root, ResetAction.BootConsole)!.click()
+  expect(root.dataset[BootDataset.Busy]).toBe('true')
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
+  expect(allText(root)).toContain('WORKSPACE READY')
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).toBeNull()
+  expectConsoleAnnouncement(status)
+  expect(buttons).toHaveLength(3)
+  for (const button of buttons) {
+    expect(root.contains(button)).toBe(true)
+    expect(button.disabled).toBe(true)
+  }
+  expect(pressKey(doc, BootKey.Escape).defaultPrevented).toBe(false)
+  findAction(root, ResetAction.BootDesktop)!.click()
+  findAction(root, ResetAction.Back)!.click()
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
+  return status
+}
+
 function assertDigitsDisabled(doc: FakeDocument): void {
   for (const digit of [BootKey.One, BootKey.Two, BootKey.Three, BootKey.Four]) {
     expect(pressKey(doc, digit).defaultPrevented).toBe(false)
@@ -134,7 +156,6 @@ function mountMenuWithReset(
     root: root as unknown as HTMLElement,
     defaultMode: ShellMode.Desktop,
     firmware: TEST_FIRMWARE,
-    trigger: BootTrigger.Query,
     observeLoad,
     loadSession:
       options.loadSession ??
@@ -214,8 +235,9 @@ describe('Reset workspace sub-view', () => {
 
     pressKey(doc, BootKey.Four)
     expect(root.dataset[BootDataset.View]).toBe(BootView.Reset)
-    expect(allText(root)).toContain('WAFFLE OS FIRMWARE // RESET WORKSPACE')
-    expect(allText(root)).toContain('v0.0.207 · ABI 8')
+    expect(root.findFirst((el) => el.tagName === 'H2')?.textContent).toBe('CONFIRM WORKSPACE RESET')
+    expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
+    expect(allText(root)).not.toContain('ABI')
     expect(allText(root)).toContain(
       'Deletes all files in /home/user. Installed system programs stay intact. Site data is never cleared.',
     )
@@ -224,7 +246,9 @@ describe('Reset workspace sub-view', () => {
     const confirmBtn = findAction(root, ResetAction.Confirm)!
     expect(cancelBtn).not.toBeNull()
     expect(confirmBtn).not.toBeNull()
-    expect(cancelBtn.classList.contains('wos-tui-btn-secondary')).toBe(true)
+    expect(cancelBtn.classList.contains('wos-tui-btn-danger')).toBe(false)
+    expect(cancelBtn.attributes.get('aria-keyshortcuts')).toBe(BootKey.Escape)
+    expect(confirmBtn.parentElement?.parentElement?.className).toBe('boot-bottombar')
     expect(confirmBtn.classList.contains('wos-tui-btn-danger')).toBe(true)
     expect(doc.activeElement).toBe(cancelBtn)
     expect(doc.activeElement).not.toBe(confirmBtn)
@@ -274,7 +298,6 @@ describe('Reset workspace sub-view', () => {
       [Wait.Retirement, 'Waiting for the previous session to close.'],
       [Wait.StorageHandoff, 'Waiting for OPFS handles to close.'],
       [Wait.PreviousOwner, 'Waiting for previous owner.'],
-      [Wait.OldPage, 'Waiting for old page to close.'],
       [Wait.SuspendedLeader, 'Waiting for suspended leader.'],
     ]
     for (const [wait, message] of waits) {
@@ -316,31 +339,28 @@ describe('Reset workspace sub-view', () => {
     handle.dispose()
   })
 
-  test('ResetDone boot button restores controls and shows inline error if navigation is refused', async () => {
-    const session = new FakeBootSession()
-    let failFirst = true
+  test('ResetDone holds the Console choice and restores controls if navigation is refused', async () => {
+    const navigation = Promise.withResolvers<void>()
     const bootModes: ShellModeValue[] = []
-
-    const { doc, root, handle } = mountMenuWithReset({
-      session,
-      onBoot: async (mode) => {
+    const { doc, root, handle } = await openAndConfirm(new FakeBootSession(), {
+      onBoot: (mode) => {
         bootModes.push(mode)
-        if (failFirst) {
-          failFirst = false
-          throw new Error('The page did not reload. Reload it yourself.')
-        }
+        return mode === ShellMode.Console ? navigation.promise : Promise.resolve()
       },
     })
 
-    pressKey(doc, BootKey.Four)
-    findAction(root, ResetAction.Confirm)!.click()
+    const status = checkConsoleHandoff(root, doc)
     await flushMicrotasks()
-
-    findAction(root, ResetAction.BootConsole)!.click()
-    await flushMicrotasks()
-
+    expect(allText(root)).toContain('OK: /home/user reset.')
     expect(bootModes).toEqual([ShellMode.Console])
+    navigation.reject(new Error('The page did not reload. Reload it yourself.'))
+    await flushMicrotasks()
+    expect(root.dataset[BootDataset.Busy]).toBeUndefined()
+    expect(status.classList.contains('sr-only')).toBe(false)
+    expect(status.dataset[BootDataset.Error]).toBe('true')
+    expect(allText(root)).not.toContain('Starting /dev/console...')
     expect(allText(root)).toContain('Boot failed: The page did not reload. Reload it yourself.')
+    expect(collectButtons(root).every((button) => !button.disabled)).toBe(true)
     expect(findAction(root, ResetAction.BootConsole)).not.toBeNull()
     expect(findAction(root, ResetAction.Back)).not.toBeNull()
 
@@ -348,6 +368,8 @@ describe('Reset workspace sub-view', () => {
     findAction(root, ResetAction.BootDesktop)!.click()
     await flushMicrotasks()
     expect(bootModes).toEqual([ShellMode.Console, ShellMode.Desktop])
+    expect(allText(root)).toContain('Starting Desktop...')
+    expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
 
     handle.dispose()
   })
@@ -407,6 +429,7 @@ describe('Reset workspace sub-view', () => {
     await flushMicrotasks()
 
     expect(session.eraseCalls).toEqual([{ boot: false }])
+    expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
     expect(pressKey(doc, BootKey.Escape).defaultPrevented).toBe(false)
     expect(findAction(root, ResetAction.Back)).toBeNull()
 
@@ -418,6 +441,8 @@ describe('Reset workspace sub-view', () => {
     expect(findAction(root, ResetAction.BootDesktop)).not.toBeNull()
     expect(findAction(root, ResetAction.BootConsole)).not.toBeNull()
     expect(findAction(root, ResetAction.Back)).not.toBeNull()
+    checkConsoleHandoff(root, doc)
+    expect(allText(root)).toContain('OK: Damaged workspace erased.')
 
     handle.dispose()
   })
@@ -702,7 +727,7 @@ describe('Reset workspace sub-view', () => {
     expect(nav.getRemembered()).toBe(0)
     expect(nav.getNavigated()).toBe(0)
     expect(allText(first.root)).toContain('Boot failed: Could not close the workspace.')
-    // DEFAULT badge must remain on Desktop since rememberMode never ran.
+    // DEFAULT must remain on Desktop since rememberMode never ran.
     const desktopRow = first.root.findFirst((el) => el.dataset[BootDataset.Target] === 'desktop')!
     expect(allText(desktopRow)).toContain('DEFAULT')
     first.handle.dispose()
@@ -793,6 +818,43 @@ describe('Reset workspace sub-view', () => {
     expect(findAction(unverified.root, ResetAction.Retry)).not.toBeNull()
     expect(findAction(unverified.root, ResetAction.Back)).not.toBeNull()
     unverified.handle.dispose()
+  })
+
+  test('an expired session can offer Reload while the reset failure is still visible', async () => {
+    const check = slowBootLoad('Missing session')
+    const session = new FakeBootSession()
+    const { root, doc, staleDetails, handle } = await openAndConfirm(session, {
+      loadSession: check.fail,
+    })
+    expect(allText(root)).toContain('Missing session')
+    expect(doc.activeElement).toBe(findAction(root, ResetAction.Back)!)
+    expect(check.stop).not.toHaveBeenCalled()
+    expect(staleDetails).toEqual([])
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual(['Missing session'])
+    expect(session.resetCalls).toBe(0)
+    expect(session.eraseCalls).toEqual([])
+    handle.dispose()
+  })
+
+  test.each(['back', 'retry', 'dispose'])('%s ends the failed session check', async (action) => {
+    const check = slowBootLoad('Missing session')
+    const session = new FakeBootSession()
+    let attempts = 0
+    const { root, doc, staleDetails, handle } = await openAndConfirm(session, {
+      loadSession: () => (++attempts === 1 ? check.fail() : Promise.resolve(session)),
+    })
+    expect(check.stop).not.toHaveBeenCalled()
+    if (action === 'back') pressKey(doc, BootKey.Escape)
+    if (action === 'retry') findAction(root, ResetAction.Retry)!.click()
+    if (action === 'dispose') handle.dispose()
+    expect(check.stop).toHaveBeenCalledTimes(1)
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual([])
+    expect(session.resetCalls).toBe(action === 'retry' ? 1 : 0)
+    handle.dispose()
   })
 })
 

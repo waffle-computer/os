@@ -1,26 +1,34 @@
 import { expect, type Page } from '@playwright/test'
-import { existsSync, readFileSync } from 'node:fs'
-import { LayoutMode, type LayoutModeValue } from '../../src/wm'
+import { statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { LayoutMode } from '../../src/wm'
 import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   canvasDigest,
-  clickUncovered,
   expectNoWaylandLeaks,
   FIRST_TERMINAL,
   focusWindow,
   hasWorkerWebGpuAdapter,
-  loadDesktopModule,
   openDesktop,
   openTerminalWindow,
+  setLayout,
+  windowFrame,
 } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
+import {
+  canvasSelectorOf,
+  closeWaylandByTitle,
+  expectAnimatedAdvance,
+  focusByChord,
+  waitNonBlankDigest,
+  waylandWindow,
+  windowIdOf,
+} from './wayland-window'
 import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 
-// Real compiled clients run when their paths are set. Otherwise the built-in guests keep the
-// three-window gate running everywhere.
-const WESTON_WASM = process.env.WESTON_SIMPLE_SHM_WASM
-const TRIANGLE_WASM = process.env.WAFFLE_WGPU_TRIANGLE_WASM
+const WESTON_ENV = 'WESTON_SIMPLE_SHM_WASM'
+const TRIANGLE_ENV = 'WAFFLE_WGPU_TRIANGLE_WASM'
 const PROMPT = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff]
 const GPU_GREEN = [0, 255, 0, 255]
@@ -29,9 +37,9 @@ const TRIANGLE_FILL = [38, 217, 166, 255]
 // The left button's evdev code.
 const BTN_LEFT = 272
 
-type Desktop = Awaited<ReturnType<typeof loadDesktopModule>>
+type Desktop = Awaited<ReturnType<typeof openDesktop>>
 
-/** A pixel a client is known to draw; `at` defaults to the canvas center. */
+/** A pixel a client is known to draw. The default position is the canvas center. */
 interface Mark {
   readonly color: readonly number[]
   readonly at?: readonly [x: number, y: number]
@@ -40,67 +48,38 @@ interface Mark {
 interface WaylandApp {
   readonly path: string
   readonly title: string
-  /** True for a compiled client that keeps drawing new frames. */
-  readonly animated: boolean
   readonly mark?: Mark
   readonly bytes: () => Promise<Uint8Array>
 }
 
-function resolveCompiledBinary(envName: string, path: string | undefined): string | undefined {
-  if (path === undefined || path === '') return undefined
-  if (!existsSync(path)) {
-    throw new Error(`${envName} points to a missing binary: ${path}`)
-  }
-  return path
+interface Clients {
+  readonly rebuilt: boolean
+  readonly shm: WaylandApp
+  readonly gpu: WaylandApp
 }
 
-function shmApp(): WaylandApp {
-  const wasmPath = resolveCompiledBinary('WESTON_SIMPLE_SHM_WASM', WESTON_WASM)
-  if (wasmPath)
-    return {
-      path: '/home/user/weston-simple-shm',
-      title: 'simple-shm',
-      animated: true,
-      bytes: async () => new Uint8Array(readFileSync(wasmPath)),
-    }
-  return {
+const standard: Clients = {
+  rebuilt: false,
+  shm: {
     path: '/home/user/wl-shm',
     title: 'waffle-wat-shm',
-    animated: false,
-    // The built-in guest paints a red patch over its blue first frame after one callback.
+    // The guest paints a red patch over its blue first frame after one callback.
     mark: { color: SHM_RED, at: [32, 32] },
     bytes: buildWaylandShmGuestWasm,
-  }
-}
-
-function gpuApp(): WaylandApp {
-  const wasmPath = resolveCompiledBinary('WAFFLE_WGPU_TRIANGLE_WASM', TRIANGLE_WASM)
-  if (wasmPath)
-    return {
-      path: '/home/user/hello-triangle',
-      title: 'waffle-wgpu-triangle',
-      animated: true,
-      mark: { color: TRIANGLE_FILL },
-      bytes: async () => new Uint8Array(readFileSync(wasmPath)),
-    }
-  return {
+  },
+  gpu: {
     path: '/home/user/gpu',
     title: 'GPU test',
-    animated: false,
     mark: { color: GPU_GREEN, at: [32, 32] },
     bytes: () => gpuGuest(),
-  }
+  },
 }
 
-function windowOf(page: Page, app: WaylandApp) {
-  return page.locator('.wayland-window', {
-    has: page.locator('.wayland-title', { hasText: app.title }),
-  })
-}
-
-async function canvasOf(page: Page, app: WaylandApp) {
-  const id = await windowOf(page, app).getAttribute('data-window-id')
-  return `.wayland-window[data-window-id="${id}"] .wayland-canvas`
+async function openProductionDesktop(page: Page) {
+  const desktop = await openDesktop(page)
+  await expect(page.getByRole('navigation', { name: 'Taskbar', exact: true })).toBeVisible()
+  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', LayoutMode.Floating)
+  return desktop
 }
 
 async function centerPixel(page: Page, canvas: string) {
@@ -115,7 +94,6 @@ function near(actual: readonly number[], expected: readonly number[]) {
 async function launch(page: Page, app: WaylandApp) {
   await installBinary(page, app.path, await app.bytes())
   await submit(page, '.' + app.path.slice('/home/user'.length))
-  await expect(windowOf(page, app)).toBeVisible()
 }
 
 async function markPixel(page: Page, canvas: string, mark: Mark) {
@@ -123,54 +101,20 @@ async function markPixel(page: Page, canvas: string, mark: Mark) {
   return centerPixel(page, canvas)
 }
 
-async function nonBlankHash(page: Page, canvas: string) {
-  let hash = 0
-  await expect
-    .poll(async () => {
-      const digest = await canvasDigest(page, canvas)
-      if (digest.nonBlack <= 100) return false
-      hash = digest.hash
-      return true
-    })
-    .toBe(true)
-  return hash
-}
-
-/**
- * Waits for real pixels and the client's mark, then captures a fresh non-blank baseline hash
- * and waits for a further non-blank frame change from animated clients.
- */
-async function expectFrames(page: Page, app: WaylandApp) {
-  const canvas = await canvasOf(page, app)
-  await nonBlankHash(page, canvas)
+async function expectFrames(page: Page, app: WaylandApp, animated: boolean) {
+  await expect(waylandWindow(page, app.title)).toBeVisible()
+  const canvas = await canvasSelectorOf(page, app.title)
+  await waitNonBlankDigest(page, canvas)
   const mark = app.mark
   if (mark)
     await expect.poll(async () => near(await markPixel(page, canvas, mark), mark.color)).toBe(true)
-  if (!app.animated) return
-  const baseline = await nonBlankHash(page, canvas)
-  await expect
-    .poll(async () => {
-      const digest = await canvasDigest(page, canvas)
-      return digest.nonBlack > 100 && digest.hash !== baseline
-    })
-    .toBe(true)
-}
-
-async function swapLayout(page: Page, desktop: Desktop, mode: LayoutModeValue) {
-  await desktop.evaluate((d, layout) => d.setLayoutMode(layout), mode)
-  await expect(page.locator(`.wos-wm-${mode}`)).toBeVisible()
+  if (animated) await expectAnimatedAdvance(page, canvas)
 }
 
 /** Runs a command in a live terminal while Wayland clients keep running. */
 async function liveCommand(page: Page, desktop: Desktop, terminal: string, word: string) {
   await focusWindow(page, desktop, terminal)
   await command(page, `echo ${word}`, word)
-}
-
-async function closeWindow(page: Page, app: WaylandApp) {
-  const id = await windowOf(page, app).getAttribute('data-window-id')
-  await clickUncovered(page, `.wayland-window[data-window-id="${id}"] .wayland-close`)
-  await expect(windowOf(page, app)).toHaveCount(0)
 }
 
 async function expectOutput(
@@ -180,89 +124,84 @@ async function expectOutput(
   output: string,
   timeout?: number,
 ) {
-  await focusWindow(page, desktop, terminal)
-  await expect.poll(() => screen(page), timeout ? { timeout } : undefined).toContain(output)
+  await focusByChord(page, desktop, terminal)
+  // screen() trims the last newline. Match a whole marker even when it is the newest line.
+  await expect.poll(async () => (await screen(page)).split('\n'), { timeout }).toContain(output)
 }
 
 async function expectPrompt(page: Page, desktop: Desktop, terminal: string) {
-  await focusWindow(page, desktop, terminal)
+  await focusByChord(page, desktop, terminal)
   await expect.poll(() => screen(page)).toMatch(PROMPT)
 }
 
-test('SHM client and Ghostty run together across floating and scrolling layouts', async ({
-  page,
-}) => {
-  test.setTimeout(240_000)
-  const shm = shmApp()
-  const desktop = await openDesktop(page)
+async function runShmGate(page: Page, { shm, rebuilt }: Clients) {
+  const desktop = await openProductionDesktop(page)
   await launch(page, shm)
-  await expectFrames(page, shm)
+  await expectFrames(page, shm, rebuilt)
   const terminal = await openTerminalWindow(page, desktop)
   await command(page, 'echo LIVE_FLOATING', 'LIVE_FLOATING')
 
-  await swapLayout(page, desktop, LayoutMode.Scrolling)
-  await expectFrames(page, shm)
+  await setLayout(page, desktop, LayoutMode.Scrolling)
+  await expectFrames(page, shm, rebuilt)
   await liveCommand(page, desktop, terminal, 'LIVE_SCROLLING')
-  await swapLayout(page, desktop, LayoutMode.Floating)
-  await expectFrames(page, shm)
+  await setLayout(page, desktop, LayoutMode.Floating)
+  await expectFrames(page, shm, rebuilt)
   await liveCommand(page, desktop, terminal, 'LIVE_FLOATING_AGAIN')
 
-  if (shm.animated) {
+  if (rebuilt) {
     // weston-simple-shm exits on Escape, which proves keyboard input reached the guest.
-    await focusWindow(page, desktop, (await windowOf(page, shm).getAttribute('data-window-id'))!)
+    const id = await windowIdOf(page, shm.title)
+    await focusWindow(page, desktop, id)
     await page.keyboard.press('Escape')
-    await expect(windowOf(page, shm)).toHaveCount(0)
+    await expect(windowFrame(page, id)).toHaveCount(0)
+    await expect(waylandWindow(page, shm.title)).toHaveCount(0)
     await expectPrompt(page, desktop, FIRST_TERMINAL)
-    await swapLayout(page, desktop, LayoutMode.Scrolling)
+    await setLayout(page, desktop, LayoutMode.Scrolling)
     await launch(page, shm)
-    await expectFrames(page, shm)
+    await expectFrames(page, shm, rebuilt)
   }
-  await closeWindow(page, shm)
+  await closeWaylandByTitle(page, shm.title, desktop)
   await expectPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
   await command(page, 'pwd', '/home/user')
-})
+}
 
-async function runThreeWindowGate(page: Page) {
-  const shm = shmApp()
-  const gpu = gpuApp()
-  const desktop = await loadDesktopModule(page)
+async function runThreeWindowGate(page: Page, desktop: Desktop, { shm, gpu, rebuilt }: Clients) {
   await launch(page, shm)
-  await expectFrames(page, shm)
+  await expectFrames(page, shm, rebuilt)
   const gpuTerminal = await openTerminalWindow(page, desktop)
   await launch(page, gpu)
-  await expectFrames(page, gpu)
+  await expectFrames(page, gpu, rebuilt)
   const shell = await openTerminalWindow(page, desktop)
   await command(page, 'echo LIVE_THREE_FLOATING', 'LIVE_THREE_FLOATING')
 
   // Both Wayland windows show their own pixels at the same time.
-  const shmCenter = await centerPixel(page, await canvasOf(page, shm))
-  const gpuCenter = await centerPixel(page, await canvasOf(page, gpu))
+  const shmCenter = await centerPixel(page, await canvasSelectorOf(page, shm.title))
+  const gpuCanvas = await canvasSelectorOf(page, gpu.title)
+  const gpuCenter = await centerPixel(page, gpuCanvas)
   expect(shmCenter).not.toEqual(gpuCenter)
 
-  if (gpu.animated) {
-    // Raise the client by its title first, so the press reaches its surface.
-    const id = await windowOf(page, gpu).getAttribute('data-window-id')
-    await focusWindow(page, desktop, id!)
-    await clickUncovered(page, await canvasOf(page, gpu))
+  if (rebuilt) {
+    await focusByChord(page, desktop, await windowIdOf(page, gpu.title))
+    await page.locator(gpuCanvas).click()
     await expectOutput(page, desktop, gpuTerminal, `WGPU_TRIANGLE_CLICK button=${BTN_LEFT}`)
   }
 
   for (const mode of [LayoutMode.Scrolling, LayoutMode.Floating]) {
-    await swapLayout(page, desktop, mode)
-    await expectFrames(page, shm)
-    await expectFrames(page, gpu)
+    await setLayout(page, desktop, mode)
+    await expectFrames(page, shm, rebuilt)
+    await expectFrames(page, gpu, rebuilt)
     await liveCommand(page, desktop, shell, `LIVE_THREE_${mode.toUpperCase()}`)
   }
 
-  if (gpu.animated) {
-    await expectOutput(page, desktop, gpuTerminal, 'WGPU_TRIANGLE_FRAME 60\n', 60_000)
+  if (rebuilt) {
+    await expectOutput(page, desktop, gpuTerminal, 'WGPU_TRIANGLE_FRAME 60', 60_000)
   }
-  await closeWindow(page, gpu)
+  await closeWaylandByTitle(page, gpu.title, desktop)
   // The SHM client keeps drawing after its sibling closes.
-  await expectFrames(page, shm)
-  await closeWindow(page, shm)
-  const ended = gpu.animated ? 'WGPU_TRIANGLE_CLOSED' : 'gpu-ended'
+  await expectFrames(page, shm, rebuilt)
+  await closeWaylandByTitle(page, shm.title, desktop)
+  const ended = rebuilt ? 'WGPU_TRIANGLE_CLOSED' : 'gpu-ended'
   await expectOutput(page, desktop, gpuTerminal, ended)
   await expectPrompt(page, desktop, gpuTerminal)
   await expectPrompt(page, desktop, FIRST_TERMINAL)
@@ -270,25 +209,68 @@ async function runThreeWindowGate(page: Page) {
   await liveCommand(page, desktop, shell, 'LIVE_AFTER_CLOSE')
 }
 
-test('WebGPU client, SHM client and Ghostty run together across layouts', async ({
-  browserName,
-  playwright,
-  baseURL,
-}) => {
-  test.setTimeout(300_000)
-  const args = browserName === 'chromium' ? SOFTWARE_WEBGPU_ARGS : []
-  await withPersistentContext(
-    playwright[browserName],
-    { baseURL, args },
-    async (context) => {
-      const page = await context.newPage()
-      await openDesktop(page)
-      test.skip(
-        !(await hasWorkerWebGpuAdapter(page)),
-        `${browserName} offers no WebGPU adapter in Workers`,
-      )
-      await runThreeWindowGate(page)
-    },
-    WorkspaceProfile.Warm,
-  )
-})
+function registerGates(clients: Clients) {
+  test('SHM client and Ghostty run together across floating and scrolling layouts', async ({
+    page,
+  }) => {
+    test.setTimeout(240_000)
+    await runShmGate(page, clients)
+  })
+
+  test('WebGPU client, SHM client and Ghostty run together across layouts', async ({
+    browserName,
+    playwright,
+    baseURL,
+  }) => {
+    test.setTimeout(300_000)
+    const args = browserName === 'chromium' ? SOFTWARE_WEBGPU_ARGS : []
+    await withPersistentContext(
+      playwright[browserName],
+      { baseURL, args },
+      async (context) => {
+        const page = await context.newPage()
+        const desktop = await openProductionDesktop(page)
+        const adapter = await hasWorkerWebGpuAdapter(page)
+        const unavailable = `${browserName} offers no WebGPU adapter in Workers`
+        if (clients.rebuilt) expect(adapter, unavailable).toBe(true)
+        else test.skip(!adapter, unavailable)
+        await runThreeWindowGate(page, desktop, clients)
+      },
+      WorkspaceProfile.Warm,
+    )
+  })
+}
+
+function requireClientPair(weston: string, triangle: string) {
+  if (!weston || !triangle)
+    throw new Error(`Set both ${WESTON_ENV} and ${TRIANGLE_ENV} for client qualification`)
+  for (const path of [weston, triangle]) {
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile())
+      throw new Error(`Missing client binary: ${path}`)
+  }
+}
+
+test.describe('Standard Wasm guests', () => registerGates(standard))
+
+// Validate only the opt-in group so an incomplete pair never suppresses the standard tests.
+if (process.env[WESTON_ENV] !== undefined || process.env[TRIANGLE_ENV] !== undefined) {
+  test.describe('Rebuilt Weston simple-shm and WebGPU triangle qualification', () => {
+    const weston = process.env[WESTON_ENV] ?? ''
+    const triangle = process.env[TRIANGLE_ENV] ?? ''
+    test.beforeAll(() => requireClientPair(weston, triangle))
+    registerGates({
+      rebuilt: true,
+      shm: {
+        path: '/home/user/weston-simple-shm',
+        title: 'simple-shm',
+        bytes: () => readFile(weston),
+      },
+      gpu: {
+        path: '/home/user/hello-triangle',
+        title: 'waffle-wgpu-triangle',
+        mark: { color: TRIANGLE_FILL },
+        bytes: () => readFile(triangle),
+      },
+    })
+  })
+}

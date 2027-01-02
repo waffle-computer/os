@@ -1,4 +1,6 @@
 import { expect } from '@playwright/test'
+import { Phase } from '../../src/session/state'
+import { ShellMode } from '../../src/shell-mode'
 import { navigate } from './navigation'
 import { runLiveReplacement } from './live-replacement'
 import { promptConsumer, shellConsumer, switchPrompts } from './prompt-consumer'
@@ -11,8 +13,6 @@ import {
   test,
   workspaceAcquisitionState,
 } from './workspace'
-import { ShellMode } from '../../src/wm'
-import { Phase } from '../../src/ui'
 import { command, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { openWithoutTerminal } from './early'
@@ -131,10 +131,29 @@ test('early typing survives reattachment while the console opens, with one start
 test('Console mode resumes the original shell without replaying boot', async ({ page }) => {
   await shellConsumer(page, ShellMode.Console)
   await open(page)
-  await command(page, 'held=console')
+  const field = page.locator('#terminal textarea')
+  const original = await field.elementHandle()
+  const session = await current(page)
+  const boot = await session.evaluate((s) => s.state.bootId)
+  expect(boot).toBeDefined()
+  await command(page, 'held=$$')
+  await submit(page, 'reset')
+  await expect(page.getByRole('alertdialog')).toBeVisible()
   await page.getByRole('button', { name: 'Dispose shell' }).click()
+  await expect(page.getByRole('status')).toBeEmpty()
+  await expect.poll(() => screen(page)).toContain('Reset cancelled.')
+  const editor = page.getByLabel('Notebook')
+  await editor.focus()
   await page.getByRole('button', { name: 'Custom shell' }).click()
-  await command(page, 'echo $held', 'console')
+  await ready(page)
+  await page.keyboard.type('outside')
+  await expect(editor).toHaveValue('outside')
+  await page.getByRole('button', { name: 'Type here' }).click()
+  await expect(field).toBeFocused()
+  expect(await original.evaluate((node) => node === document.activeElement)).toBe(true)
+  await command(page, '[ "$held" = "$$" ] && echo same', 'same')
+  expect(await session.evaluate((s) => s.state.bootId)).toBe(boot)
+  await expect(page.locator('.wos-wm')).toHaveCount(0)
 })
 
 test('a detached follower takes over once and resumes the shell it already started', async ({

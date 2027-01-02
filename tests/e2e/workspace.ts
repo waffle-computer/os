@@ -9,14 +9,16 @@ import {
   type Page,
 } from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import type { Provisioner } from '../../src/session/provision'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
-import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm'
-import { US_OPTION_SHIFT } from '../mac-keyboard'
-import { navigate, trackDocumentRoutes } from './navigation'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
+import { typeLikeAMac } from '../mac-keyboard'
+import { watchResources } from './console-resources'
+import { navigate, shellUrl, trackDocumentRoutes } from './navigation'
+import { trustVisibility } from './trusted-visibility'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,
@@ -26,26 +28,33 @@ import {
   type WorkspaceProfileValue,
 } from './warm-profile'
 
-export { WorkspaceProfile, type WorkspaceProfileValue }
+export { shellUrl, WorkspaceProfile, type WorkspaceProfileValue }
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
 /** The programs the image installs, Python with its library counted as one. */
-export const TOTAL_PROGRAMS = 48
+export const TOTAL_PROGRAMS = 72
 export const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
+/** Read only the shared entry named by this document, and only after the browser loaded it. */
+export function visibleLines(page: Page) {
+  return page.evaluate(async (name) => {
+    const path = document
+      .querySelector<HTMLMetaElement>(`meta[name="${name}"]`)
+      ?.content.split(' ')[0]
+    if (!path) throw new Error('Missing shared page entry')
+    const url = new URL(path, location.href).href
+    if (!performance.getEntriesByName(url, 'resource').length) return []
+    const app = (await import(url)) as { visibleLines(): readonly string[] }
+    return app.visibleLines()
+  }, META_PREFIX + PageLoad.Page)
+}
+
 export async function screen(page: Page) {
-  return page.evaluate(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) return ''
-    const { visibleLines } = (await import(url)) as { visibleLines(): readonly string[] }
-    return visibleLines()
-      .map((line) => line.trimEnd())
-      .join('\n')
-      .trimEnd()
-  })
+  return (await visibleLines(page))
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trimEnd()
 }
 
 export const BOOT_TIMEOUT_MS = 60_000
@@ -54,15 +63,6 @@ export async function ready(page: Page) {
   await expect(page.getByRole('status')).toContainText('Ready', { timeout: BOOT_TIMEOUT_MS })
   await expect(page.getByRole('status')).toContainText('/home/user · OPFS')
   await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~ \$$/)
-}
-
-/** `url` with the shell mode pinned, unless it already names one. */
-export function shellUrl(url: string, mode: ShellModeValue): string {
-  const absolute = /^https?:/.test(url)
-  const parsed = new URL(url, 'http://localhost')
-  if (!parsed.searchParams.has(SHELL_QUERY_PARAM)) parsed.searchParams.set(SHELL_QUERY_PARAM, mode)
-  if (absolute) return parsed.href
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`
 }
 
 /** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
@@ -78,12 +78,14 @@ export interface Fixture extends Pick<
   | 'confirmations'
   | 'geometry'
   | 'resize'
+  | 'writeInput'
   | 'output'
   | 'onChange'
   | 'mirrors'
   | 'console'
   | 'openExtraTerminal'
   | 'firstShell'
+  | 'requestPowerAction'
   | 'resetHome'
   | 'close'
   | 'state'
@@ -150,17 +152,15 @@ export async function loaded(page: Page) {
   )
 }
 
-/** Name of the directory with every volume, before the suffix of storage made since a clear. */
-const DISKS_PREFIX = 'waffle-disks'
-
-/** The OPFS directories that lead to the workspace's volume, read from a page of the site. */
-export async function volumePath(page: Page): Promise<readonly string[]> {
-  const disks = await page.evaluate(async (prefix) => {
+/** The disk worker stores one file per volume, with a fresh suffix after a site clear. */
+export async function volumePath(page: Page): Promise<string> {
+  return page.evaluate(async (prefix) => {
     const root = await navigator.storage.getDirectory()
-    for await (const name of root.keys()) if (name.startsWith(prefix)) return name
-    throw new Error('The site has no storage')
-  }, DISKS_PREFIX)
-  return [disks, WORKSPACE]
+    for await (const [name, entry] of root.entries()) {
+      if (entry.kind === 'file' && name.startsWith(prefix)) return name
+    }
+    throw new Error('The workspace has no volume')
+  }, WORKSPACE + '.')
 }
 
 export async function sessionState(page: Page) {
@@ -306,27 +306,6 @@ async function storageHome(browser: BrowserType): Promise<string | undefined> {
   return mkdtemp(join(process.env[RUN_DIR_ENV] ?? tmpdir(), 'h-'))
 }
 
-/**
- * Has Option+Shift type a Mac's characters on every page that says it is on a Mac, which one in
- * Playwright's WebKit always does. Playwright presses a PC's keys there too: Option+Shift+L comes
- * as `L`, which no Mac sends and which the page types in place of running a window shortcut.
- */
-export async function typeLikeAMac(context: BrowserContext): Promise<void> {
-  await context.addInitScript((typed) => {
-    const { get } = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'key')!
-    Object.defineProperty(KeyboardEvent.prototype, 'key', {
-      configurable: true,
-      get(this: KeyboardEvent): string {
-        const key = get!.call(this) as string
-        const mac = /mac/i.test(navigator.platform + navigator.userAgent)
-        // An event that a test made itself has the key it was given.
-        if (!mac || !this.isTrusted || !this.altKey || !this.shiftKey) return key
-        return typed[this.code] ?? key
-      },
-    })
-  }, US_OPTION_SHIFT)
-}
-
 const SEED_SETTLE_TIMEOUT_MS = 120_000
 const warmContexts = new WeakSet<BrowserContext>()
 
@@ -349,6 +328,7 @@ async function hasPendingJournal(session: Fixture): Promise<boolean> {
 }
 
 async function seedBoot(page: Page): Promise<void> {
+  const watched = await watchResources(page)
   await open(page, '/', ShellMode.Console)
   const owner = await current(page)
   await expect
@@ -358,6 +338,7 @@ async function seedBoot(page: Page): Promise<void> {
     .poll(() => owner.evaluate(hasPendingJournal), { timeout: SEED_SETTLE_TIMEOUT_MS })
     .toBe(false)
   await owner.evaluate((s) => s.close())
+  await watched.expectTextOnly()
 }
 
 async function runPersistentContext(
@@ -374,6 +355,7 @@ async function runPersistentContext(
   try {
     trackDocumentRoutes(context)
     await typeLikeAMac(context)
+    await trustVisibility(context)
     await use(context)
   } finally {
     await context.close()

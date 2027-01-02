@@ -17,9 +17,12 @@ export function appearanceOptions() {
   }
   const initial = {
     terminalAppearance: { font: { size: 20 }, palette: { background: '#123456' } },
-  } satisfies Pick<ShellOptions, 'terminalAppearance'>
+  } satisfies Pick<ShellOptions<ShellParts>, 'terminalAppearance'>
 
-  function rejectInvalidFamily(host: ShellHost, toolbar: HTMLElement) {
+  function rejectInvalidFamily(
+    host: Pick<ShellHost<ShellParts>, 'setTerminalAppearance'>,
+    toolbar: HTMLElement,
+  ) {
     try {
       host.setTerminalAppearance({
         font: { family: '/ 2 monospace' },
@@ -31,7 +34,12 @@ export function appearanceOptions() {
     }
   }
 
-  function present(host: ShellHost, slots: ShellSlots, parts: ShellParts, signal: AbortSignal) {
+  function present<P extends ShellParts>(
+    host: ShellHost<P>,
+    slots: ShellSlots,
+    parts: P,
+    signal: AbortSignal,
+  ) {
     const doc = slots.status.ownerDocument
     const toolbar = doc.createElement('aside')
     Object.assign(toolbar.style, { position: 'fixed', bottom: '0', right: '0', zIndex: '1000' })

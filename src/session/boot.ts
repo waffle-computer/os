@@ -3,8 +3,8 @@ import { imagePath, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
 import type { FetchFile } from './load'
 import { writeEtc } from './etc'
-import { checkMembership, inspect, readManifest, reusable } from './inventory'
-import { management, recover, selection } from './ownership'
+import { checkMembership, inspect, reusable, verifiedProfile } from './inventory'
+import { management, recover, selectedManifest, selection } from './ownership'
 import { pendingPrograms } from './pending'
 import { publish, reusablePayloads, settle, type Scan } from './publisher'
 import { prepare } from './storage'
@@ -40,7 +40,7 @@ async function upgrade(
   previous?: Manifest,
   request?: FetchFile,
 ) {
-  const scan = previous && (await rooted(fs, (root) => inspect(root, previous, signal)))
+  const scan = previous && (await rooted(fs, (root) => inspect(root, previous, image, signal)))
   const payloads = previous && scan ? reusablePayloads(previous, image, scan) : []
   const reusedKeys = new Set(payloads.map((payload) => payload.key))
   const existingByUnit =
@@ -60,14 +60,19 @@ async function upgrade(
   return { record, held, pending }
 }
 
+interface BootImageOptions {
+  readonly pinned?: Manifest
+  readonly desktop: boolean
+  readonly mayInitializeHome: () => boolean
+  readonly onFilesystemReady: () => void
+  readonly request?: FetchFile
+}
+
 export async function bootImage(
   runtime: Runtime,
   image: Image,
   signal: AbortSignal,
-  pinned: Manifest | undefined,
-  mayInitializeHome: () => boolean,
-  onFilesystemReady?: () => void,
-  request?: FetchFile,
+  { pinned, desktop, mayInitializeHome, onFilesystemReady, request }: BootImageOptions,
 ) {
   await prepare(
     runtime,
@@ -79,19 +84,22 @@ export async function bootImage(
   const fs = runtime.filesystem
   let { record, held } = await rooted(fs, async (root) => {
     const { id } = await selection(root, !pinned)
-    const current = id ? await readManifest(root, id) : undefined
+    const current = id ? await selectedManifest(root, id) : undefined
     if (pinned && JSON.stringify(pinned) !== JSON.stringify(current))
       throw new Error('System image changed during reset.')
-    await recover(root, id, signal)
+    await recover(fs, root, id, signal)
     const held = await management(root, id)
     return { record: current, held }
   })
   let pending
   if (record?.image === image.id) {
-    checkMembership(record, image)
     const selected = record
-    if (selected.installed.length === image.units.length)
-      pending = await rooted(fs, (root) => pendingPrograms(root, image, selected, signal))
+    pending = await rooted(fs, async (root) => {
+      if (!(await verifiedProfile(root, image, selected))) return
+      checkMembership(selected, image)
+      if (selected.installed.length !== image.units.length) return
+      return pendingPrograms(root, image, selected, signal)
+    })
   }
   if (!record || !pending) {
     if (pinned) throw new Error('Cannot upgrade during reset.')
@@ -100,7 +108,7 @@ export async function bootImage(
     held = next.held
     pending = next.pending
   }
-  await writeEtc(fs, image.release, signal)
+  await writeEtc(fs, image.release, signal, desktop)
   signal.throwIfAborted()
   return { record, held, pending }
 }

@@ -1,3 +1,4 @@
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, test } from 'bun:test'
 import {
   Errno,
@@ -14,11 +15,11 @@ import {
   CURRENT,
   imagePath,
   IMAGES,
-  LEGACY_DIRECTORIES,
-  LEGACY_TREES,
-  Link,
+  DIRECTORIES,
   Mode,
   SBIN,
+  SHARED,
+  USR,
   STAMP,
   TREES,
 } from '../../src/session/catalog'
@@ -33,7 +34,8 @@ import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { fixture, RELOAD, type FakePresence } from './fixture'
 import { retirement, type Retirement } from './fixtures/retirement'
 import { ControlledOwner } from './fixtures/runtime-owner'
-import { homeDisk, mounts } from './home-disk'
+import { homeDisk, initialEntries, mounts } from './home-disk'
+import { mirrorDisplay } from './fixtures/terminal-display'
 import { View } from './fixtures/terminal-view'
 
 type Harness = ReturnType<typeof fixture>
@@ -75,7 +77,7 @@ async function withinCap<T>(task: Promise<T>): Promise<T> {
 
 async function seedCommittedWorkspace(
   disk: Harness['disk'],
-  options: { readonly includeSbin?: boolean; readonly sbinEntry?: 'file' | 'wrong-link' } = {},
+  sbinEntry?: 'file' | 'wrong-link' | 'missing',
 ) {
   const signal = new AbortController().signal
   const binary = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x03)
@@ -85,18 +87,16 @@ async function seedCommittedWorkspace(
     image: 'c'.repeat(64),
     installed: ['true'],
     files: [{ path: '/usr/bin/true', mode: Mode.Executable, bytes: binary.length, sha256 }],
-    links: [{ path: '/bin/true', target: '/usr/bin/true', kind: Link.Hard }],
+    links: [{ path: '/bin/true', target: '/usr/bin/true' }],
+    payloads: {},
   }
-  const trees = options.includeSbin === false ? LEGACY_TREES : TREES
+  const trees = sbinEntry ? TREES.filter((tree) => tree !== SBIN) : TREES
   await rooted(await disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
     await root.mkdir(IMAGES, { mode: Mode.Executable })
     await root.mkdir(imagePath(GEN_ID), { mode: Mode.Executable })
-    for (const dir of LEGACY_DIRECTORIES) {
+    for (const dir of DIRECTORIES) {
       await root.mkdir(`${imagePath(GEN_ID)}/${dir}`, { mode: Mode.Executable })
-    }
-    if (options.includeSbin !== false) {
-      await root.mkdir(`${imagePath(GEN_ID)}/${SBIN}`, { mode: Mode.Executable })
     }
     await write(root, `${imagePath(GEN_ID)}/usr/bin/true`, binary, Mode.Executable, signal)
     await root.link(`${imagePath(GEN_ID)}/usr/bin/true`, `${imagePath(GEN_ID)}/bin/true`)
@@ -108,9 +108,11 @@ async function seedCommittedWorkspace(
       signal,
     )
     await root.symlink(`images/${GEN_ID}`, CURRENT)
+    await root.mkdir(USR, { mode: Mode.Executable })
+    await root.mkdir(SHARED, { mode: Mode.Executable })
     for (const tree of trees) await root.symlink(`/${CURRENT}/${tree}`, tree)
-    if (options.sbinEntry === 'file') await write(root, SBIN, encode('rogue'), Mode.Data, signal)
-    if (options.sbinEntry === 'wrong-link') await root.symlink('/tmp', SBIN)
+    if (sbinEntry === 'file') await write(root, SBIN, encode('rogue'), Mode.Data, signal)
+    if (sbinEntry === 'wrong-link') await root.symlink('/tmp', SBIN)
     await root.sync()
   })
 }
@@ -328,25 +330,14 @@ test('PresenceRole.Ended after lead() returns while replaceOfflineHome is runnin
   await harness.session.close()
 })
 
-test('pre-/sbin workspace resets /home/user without creating or mutating /sbin', async () => {
-  const harness = fixture()
-  await seedCommittedWorkspace(harness.disk, { includeSbin: false })
-  await seedHomeFiles(harness.disk, { 'legacy.txt': 'old' })
-
-  const outcome = await withinCap(harness.session.resetOfflineHome())
-  await expectResetDone(outcome, harness)
-  await rooted(await harness.disk, async (root) => {
-    expect(await stat(root, SBIN)).toBeUndefined()
-  })
-})
-
 for (const [label, sbinEntry] of [
+  ['missing entry', 'missing'],
   ['regular file', 'file'],
   ['wrong-target symlink', 'wrong-link'],
 ] as const) {
-  test(`pre-/sbin workspace rejects a rogue ${label} at /sbin`, async () => {
+  test(`committed workspace rejects a ${label} at /sbin`, async () => {
     const harness = fixture()
-    await seedCommittedWorkspace(harness.disk, { includeSbin: false, sbinEntry })
+    await seedCommittedWorkspace(harness.disk, sbinEntry)
     await seedHomeFiles(harness.disk, { 'keep.txt': 'untouched' })
 
     const outcome = await withinCap(harness.session.resetOfflineHome())
@@ -379,7 +370,8 @@ test('interrupted first bootstrap succeeds with partial fixed trees and rejects 
   await rooted(await valid.disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
     await root.mkdir(IMAGES, { mode: Mode.Executable })
-    await root.symlink(`/${CURRENT}/usr`, 'usr')
+    await root.mkdir(USR, { mode: Mode.Executable })
+    await root.symlink(`/${CURRENT}/usr/bin`, 'usr/bin')
     await root.symlink(`/${CURRENT}/bin`, 'bin')
     await root.sync()
   })
@@ -394,7 +386,7 @@ test('interrupted first bootstrap succeeds with partial fixed trees and rejects 
   const broken = fixture()
   await rooted(await broken.disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
-    await write(root, 'usr', encode('not a symlink'), Mode.Data, new AbortController().signal)
+    await write(root, 'usr', encode('not a directory'), Mode.Data, new AbortController().signal)
     await root.sync()
   })
   await seedHomeFiles(broken.disk, { 'keep.txt': 'untouched' })
@@ -434,8 +426,8 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
     state: { phase: Phase.Closed, synced: true },
   })
   await rooted(blank.fs, async (root) => {
-    expect((await names(root, '.')).toSorted()).toEqual(mounts.toSorted())
-    expect(await stat(root, 'home')).toBeUndefined()
+    expect((await names(root, '.')).toSorted()).toEqual(initialEntries)
+    expect(await names(root, 'home/user')).toEqual([])
     expect(await stat(root, CONTROL)).toBeUndefined()
   })
 
@@ -444,7 +436,7 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
     homeDefault: BTOP_DEFAULT,
     units: [],
     id: '0'.repeat(64),
-    host: 8,
+    host: HOST_INTERFACE,
     release: 'test',
     urls: {},
     payloads: {},
@@ -452,8 +444,7 @@ test('blank disk reset preserves blank(root) so a subsequent fresh open still se
   // Only root/home/mounts are guest-owned; .waffle, /etc and image dirs stay root-owned as in the kernel.
   const origRoot = blank.fs.root.bind(blank.fs)
   const guestPaths = new Set(['.', 'home', 'home/user'])
-  const isGuestPath = (entry: string) =>
-    guestPaths.has(entry) || entry.startsWith('.home-') || entry.startsWith('home/user/')
+  const isGuestPath = (entry: string) => guestPaths.has(entry) || entry.startsWith('home/user/')
   bootApp.fs.root = async (path, opts) => {
     const root = await origRoot(path, opts as { symlinks: 'reject' })
     const wrappedStat = root.stat.bind(root)
@@ -497,7 +488,7 @@ test('when another tab leads, offline reset skips mirroring, blocks promotion, l
   view.publish({ console: remote.id, extras: [] })
   view.grant(remote)
   presence.view = view
-  harness.session.output = () => {}
+  harness.session.output = mirrorDisplay()
 
   presence.follow(PresenceWait.Leader)
   // Even if the leader leaves immediately after Follower arrives, this tab must not promote into /sbin/init.

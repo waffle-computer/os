@@ -1,5 +1,11 @@
-import type { LayoutModeValue, ViewportMetrics, WindowKindValue, WindowRect } from '../contract'
-import { sameRect, type FormFactorValue } from './geometry'
+import type {
+  LayoutModeValue,
+  ViewportMetrics,
+  WindowConstraints,
+  WindowKindValue,
+  WindowRect,
+} from '../contract'
+import { formFactorOf, sameRect, type FormFactorValue } from './geometry'
 import { titleHeight } from './layout-fill'
 import type { LayerEntry } from './layers'
 import {
@@ -7,19 +13,24 @@ import {
   type Placement,
   type PolicyResult,
   type PresentationValue,
-  type ShellModeValue,
   type WmWindow,
 } from './model'
 import { sameIds } from './order'
+import type { OutputState } from './outputs'
 
 /** What a view needs to draw one window; unchanged windows keep the same object across frames. */
 export interface WindowView {
   readonly id: string
   readonly kind: WindowKindValue
   readonly output: string
+  readonly workspaceId: string
+  readonly minimized: boolean
   readonly label: string
   readonly appId: string
+  /** Visible columns use strip coordinates. Inactive windows retain their last viewport position. */
   readonly rect: WindowRect
+  /** Frame size limits, including the title bar, for drop previews. */
+  readonly constraints: WindowConstraints
   readonly zIndex: number
   readonly visible: boolean
   readonly focused: boolean
@@ -34,6 +45,12 @@ export interface WindowView {
   readonly fullscreen: boolean
   /** The user is resizing it right now. */
   readonly interacting: boolean
+}
+
+export interface WorkspaceView {
+  readonly id: string
+  /** Members in window order, including minimized windows. */
+  readonly windowIds: readonly string[]
 }
 
 export interface OutputView {
@@ -54,21 +71,20 @@ export interface OutputView {
    * leaves, so the user cannot scroll away from it.
    */
   readonly scrollPinned: boolean
-  /** Windows on this output, in window order. */
+  readonly activeWorkspaceId: string
+  /** Workspaces in switcher order. */
+  readonly workspaces: readonly WorkspaceView[]
+  /** Every live mount on this output, in workspace and window order. */
+  readonly liveWindowIds: readonly string[]
+  /** Unminimized windows on the selected workspace, in window order. */
   readonly windowIds: readonly string[]
-  /** Windows on this output, most recently focused first. */
+  /** The same windows, most recently focused first. */
   readonly recentIds: readonly string[]
 }
 
 export interface WmFrame {
-  readonly shell: ShellModeValue
   readonly focusedId: string | null
-  /** Console mode with `/dev/console` in front: the UI focuses the console view. */
-  readonly consoleFocused: boolean
-  /**
-   * The touch-key row has a terminal to type into: the front window is a terminal, or
-   * `/dev/console` is in front (Console mode).
-   */
+  /** The front window is a terminal, even when a layer holds focus. */
   readonly keysVisible: boolean
   /** Every window, in window order. */
   readonly windows: ReadonlyMap<string, WindowView>
@@ -87,6 +103,8 @@ function sameChrome(a: WindowView, b: WindowView): boolean {
   return (
     a.kind === b.kind &&
     a.output === b.output &&
+    a.workspaceId === b.workspaceId &&
+    a.minimized === b.minimized &&
     a.label === b.label &&
     a.appId === b.appId &&
     a.borderless === b.borderless &&
@@ -99,6 +117,7 @@ function sameChrome(a: WindowView, b: WindowView): boolean {
 /** Where the window is and how it is stacked. */
 function samePlacement(a: WindowView, b: WindowView): boolean {
   return (
+    a.constraints === b.constraints &&
     sameRect(a.rect, b.rect) &&
     a.zIndex === b.zIndex &&
     a.visible === b.visible &&
@@ -125,6 +144,7 @@ function sameScroll(a: OutputView, b: OutputView): boolean {
 }
 
 function sameOutputView(a: OutputView, b: OutputView): boolean {
+  if (a.workspaces !== b.workspaces || a.activeWorkspaceId !== b.activeWorkspaceId) return false
   return (
     a.layout === b.layout &&
     a.formFactor === b.formFactor &&
@@ -150,9 +170,12 @@ export function buildWindowView(
     id: win.id,
     kind: win.kind,
     output: win.output,
+    workspaceId: win.workspaceId,
+    minimized: win.requested.minimized,
     label: windowLabel(win),
     appId: win.appId,
     rect: placement.rect,
+    constraints: win.constraints,
     zIndex: placement.zIndex,
     visible: placement.visible,
     focused: win.id === focusedId,
@@ -173,34 +196,42 @@ function scrollPinned(result: PolicyResult): boolean {
   return false
 }
 
-/** What an output's view is built from, besides its policy's result. */
-export interface OutputViewInput {
-  readonly id: string
-  readonly layout: LayoutModeValue
-  readonly formFactor: FormFactorValue
-  readonly viewport: ViewportMetrics
-  readonly windowIds: readonly string[]
-  readonly recentIds: readonly string[]
+function workspaceViews(output: OutputState, prev?: OutputView): readonly WorkspaceView[] {
+  const { workspaces } = output
+  const previous = prev?.workspaces
+  if (
+    previous?.length === workspaces.length &&
+    workspaces.every(
+      (space, i) => space.id === previous[i]!.id && space.windowIds === previous[i]!.windowIds,
+    )
+  )
+    return previous
+  return workspaces.map(({ id, windowIds }) => ({ id, windowIds }))
 }
 
 export function buildOutputView(
-  input: OutputViewInput,
+  output: OutputState,
+  windowIds: readonly string[],
   result: PolicyResult,
   prev: OutputView | undefined,
 ): OutputView {
+  const workspaces = workspaceViews(output, prev)
   const next: OutputView = {
-    id: input.id,
-    layout: input.layout,
-    formFactor: input.formFactor,
-    viewport: input.viewport,
+    id: output.id,
+    layout: output.layout,
+    formFactor: formFactorOf(output.viewport),
+    viewport: output.viewport,
+    activeWorkspaceId: output.selected.id,
+    workspaces,
+    liveWindowIds: workspaces === prev?.workspaces ? prev.liveWindowIds : output.liveWindowIds,
     presentation: result.presentation,
     appRect: result.appRect,
     activeId: result.activeId,
     scrollLeft: result.scrollLeft,
     stripWidth: result.stripWidth,
     scrollPinned: scrollPinned(result),
-    windowIds: input.windowIds,
-    recentIds: input.recentIds,
+    windowIds,
+    recentIds: output.recent,
   }
   return prev && sameOutputView(prev, next) ? prev : next
 }
@@ -215,9 +246,7 @@ function sameEntries<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>): b
 /** Returns `prev` when nothing a view reads has changed. */
 export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
   const same =
-    prev.shell === next.shell &&
     prev.focusedId === next.focusedId &&
-    prev.consoleFocused === next.consoleFocused &&
     prev.keysVisible === next.keysVisible &&
     prev.layers === next.layers &&
     prev.persistEpoch === next.persistEpoch &&

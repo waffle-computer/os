@@ -11,7 +11,7 @@ import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 import { setPayloadUrl } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
-import { buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './fixtures/python-archive'
+import { buildTar, PYTHON_PATH, VALID_ENTRIES } from './fixtures/python-archive'
 
 const catalog = await manifest()
 const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
@@ -358,20 +358,23 @@ test('a full disk after library publication leaves Python pending and reuses the
   })
   await session.open()
   const registration = lazyCalls[0]!
-  const library = ['/Lib/', '/.waffle/current/Lib/']
-  expect(registration.spec.prefixes).toEqual(expect.arrayContaining(library))
+  const library = ['/usr/local/lib/python3.15/', '/.waffle/current/usr/local/lib/python3.15/']
+  expect(registration.spec.prefixes).toEqual(library)
   const failure = await session.installProgram(PYTHON).catch((error: unknown) => error)
   expect(failure).toMatchObject({ errno: Errno.ENOSPC })
   expect(registration.marked).toEqual([{ prefixes: library }])
   const before = await session.status()
   expect(before).toMatchObject({ installed: 0, failed: 1 })
-  const path = imagePath(before.generation) + PYTHON_ARGV0
+  const path = imagePath(before.generation) + PYTHON_PATH
   const pending = await rooted(await disk, async (root) => {
-    expect((await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
+    expect((await readManifest(root, before.generation)).payloads[PYTHON_STDLIB_KEY]).toBe(
       platform.image.payloads[PYTHON_STDLIB_KEY]!.sha256,
     )
     expect(
-      decode((await root.readFile(imagePath(before.generation) + '/Lib/os.py')).bytes),
+      decode(
+        (await root.readFile(imagePath(before.generation) + '/usr/local/lib/python3.15/os.py'))
+          .bytes,
+      ),
     ).toContain('posix')
     return root.stat(path)
   })
@@ -380,7 +383,8 @@ test('a full disk after library publication leaves Python pending and reuses the
   full = false
   setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, 'data:,must-not-fetch')
   await session.open()
-  expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
+  expect(registration.disposed).toBe(true)
+  expect(lazyCalls).toHaveLength(1)
   await session.installProgram('/bin/python3')
   expect(await session.status()).toMatchObject({ generation: before.generation, installed: 1 })
   await rooted(await disk, async (root) => {
@@ -397,7 +401,9 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   await session.open()
   await session.installProgram(PYTHON)
   await session.close()
-  const upgrade = pythonImage(VALID_ENTRIES.concat([['Lib/new.py', 'value = 42']]))
+  const upgrade = pythonImage(
+    VALID_ENTRIES.concat([['usr/local/lib/python3.15/new.py', 'value = 42']]),
+  )
   upgrade.id = '8'.repeat(64)
   const archiveUrl = upgrade.payloads[PYTHON_STDLIB_KEY]!.url
   setPayloadUrl(upgrade, PYTHON_STDLIB_KEY, 'data:,broken')
@@ -409,9 +415,9 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   const before = await session.status()
   const original = await rooted(await disk, async (root) => {
     expect(
-      (await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY],
+      (await readManifest(root, before.generation)).payloads[PYTHON_STDLIB_KEY],
     ).toBeUndefined()
-    return root.stat(imagePath(before.generation) + PYTHON_ARGV0)
+    return root.stat(imagePath(before.generation) + PYTHON_PATH)
   })
   expect(original.pending).toBe(true)
   const registration = lazyCalls[1]!
@@ -419,18 +425,20 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   setPayloadUrl(upgrade, PYTHON_STDLIB_KEY, archiveUrl)
   const signal = new AbortController().signal
   await Promise.all([
-    registration.materialize('/Lib/new.py', signal),
-    registration.materialize('/.waffle/current/Lib/new.py', signal),
+    registration.materialize('/usr/local/lib/python3.15/new.py', signal),
+    registration.materialize('/.waffle/current/usr/local/lib/python3.15/new.py', signal),
   ])
   const after = await session.status()
   expect(after.installed).toBe(1)
   expect(after.generation).not.toBe(before.generation)
   await rooted(await disk, async (root) => {
     const base = imagePath(after.generation)
-    const entry = await root.stat(base + PYTHON_ARGV0)
+    const entry = await root.stat(base + PYTHON_PATH)
     expect(entry.ino).toBe(original.ino)
     expect(entry.pending).toBeUndefined()
-    expect(decode((await root.readFile(base + '/Lib/new.py')).bytes)).toBe('value = 42')
+    expect(decode((await root.readFile(base + '/usr/local/lib/python3.15/new.py')).bytes)).toBe(
+      'value = 42',
+    )
   })
   await session.close()
 })

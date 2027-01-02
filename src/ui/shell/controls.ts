@@ -1,5 +1,16 @@
-import type { WmPartView } from '../../wm'
-import type { ModeContext } from './parts'
+export interface ModeContext<Model, Bindings> {
+  readonly slot: HTMLElement
+  readonly signal: AbortSignal
+  readonly model: Model
+  readonly bind: Bindings
+}
+
+export interface ControlView<M> {
+  update(model: M): void
+  dispose(): void
+}
+
+export type ControlBuilder<M, B> = (context: ModeContext<M, B>) => ControlView<M>
 
 type Available<M> = (model: M) => boolean
 
@@ -73,7 +84,7 @@ export class Controls<M> {
   readonly slot: HTMLElement
   readonly #buttons = new Map<HTMLButtonElement, Control<M>>()
   readonly #capturedClicks = new WeakMap<Event, CapturedClick<M>>()
-  #view?: WmPartView<M>
+  #view?: ControlView<M>
   #model: M
   #delegated = false
   readonly #onMouseDown = (event: MouseEvent) => {
@@ -117,7 +128,7 @@ export class Controls<M> {
     parent.prepend(this.slot)
   }
 
-  mount<B>(build: (context: ModeContext<M, B>) => WmPartView<M>, bind: B): void {
+  mount<B>(build: ControlBuilder<M, B>, bind: B): void {
     const { slot, signal } = this
     signal.throwIfAborted()
     const view = build({ slot, signal, model: this.#model, bind })

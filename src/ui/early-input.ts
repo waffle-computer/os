@@ -50,6 +50,7 @@ export class EarlyInput {
 
   /** Gives `sink` what was typed, in order. */
   async deliver(sink: InputSink): Promise<void> {
+    if (this.#ended) return
     const sent = this.#end().map((bytes) => sink(bytes))
     // First, so it is said before the shell draws its prompt.
     if (this.#refused) sent.unshift(Promise.reject(new Error(INPUT_QUEUE_FULL)))

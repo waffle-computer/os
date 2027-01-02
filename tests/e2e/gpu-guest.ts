@@ -204,6 +204,7 @@ export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint
  (data (i32.const 9540) "published\\0a")
  (data (i32.const 9560) "gpu-ended\\0a")
  (data (i32.const 9580) "frame2-ok\\0a")
+ (data (i32.const 9600) "global-ok\\0a")
  (func $report (param $ptr i32)
    (i32.store (i32.const 100) (local.get $ptr))
    (i32.store (i32.const 104) (i32.const 10))
@@ -277,8 +278,7 @@ function entryPoint(
    (call $connectSocket)
    (call $sendAll (i32.const 1024) (i32.const ${setupLength}))
    (call $event (i32.const 11) (i32.const 0))
-   (call $check (global.get $advertised))
-   (call $report (i32.const 9500)))`
+   (call $report (select (i32.const 9600) (i32.const 9500) (global.get $advertised))))`
   const inherited = kind === Guest.Successor
   const hiDpi = kind === Guest.HiDpi
   return `
@@ -363,14 +363,10 @@ function entryPoint(
 
 function imports(kind: GuestKind) {
   if (kind === Guest.Registry) return ''
-  // Importing GPU functions grants eligibility before open. The predecessor never calls them.
   if (kind === Guest.Exec)
     return `
     (import "runtime_proc" "fd_dup" (func $dup (param i32 i32 i32) (result i32)))
-    (import "runtime_gpu" "open" (func $open (param i32 i32) (result i32)))
-    (import "runtime_gpu" "completions" (func (param i32 i32 i32 i64 i32) (result i32)))
     (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
-    (import "runtime_fs" "cwd_route" (func (result i32)))
 `
   return `
  (import "runtime_fs" "memfd_create" (func $memfd (param i32 i32 i32 i32) (result i32)))

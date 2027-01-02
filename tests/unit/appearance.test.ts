@@ -1,11 +1,40 @@
 import { describe, expect, test } from 'bun:test'
 import type { Terminal } from 'ghostty-webgpu'
 import { TerminalSession } from 'ghostty-webgpu/core'
-import { TerminalStyles } from '../../src/terminal/appearance'
+import { bindTerminalFont, TerminalStyles } from '../../src/terminal/appearance'
 import type { TerminalAppearance } from '../../src/ui'
 import { FakeDocument } from './wm/fake-dom'
 
 const BACKDROP = '--wos-terminal-background'
+
+test('a font specimen follows loaded faces and pixel density only while mounted', () => {
+  const fonts = new EventTarget()
+  const resolution = new EventTarget()
+  const view = { devicePixelRatio: 1, matchMedia: () => resolution }
+  const metrics = { fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 4, width: 8.5 }
+  const context = { measureText: () => metrics }
+  const createElement = () => ({ getContext: () => context })
+  const ownerDocument = { fonts, defaultView: view, createElement }
+  const sample = { ownerDocument, style: {} } as unknown as HTMLElement
+  const release = bindTerminalFont(sample, { size: 15, lineHeight: 0.92 })
+  expect(sample.style).toMatchObject({
+    fontWeight: '400',
+    fontSize: '15px',
+    lineHeight: '16px',
+    letterSpacing: 'calc(8px - 1ch)',
+  })
+  metrics.fontBoundingBoxAscent = 16
+  fonts.dispatchEvent(new Event('loadingdone'))
+  expect(sample.style.lineHeight).toBe('18px')
+  view.devicePixelRatio = 2
+  resolution.dispatchEvent(new Event('change'))
+  expect(sample.style.letterSpacing).toBe('calc(8.5px - 1ch)')
+  release()
+  metrics.width = 10
+  fonts.dispatchEvent(new Event('loadingdone'))
+  resolution.dispatchEvent(new Event('change'))
+  expect(sample.style.letterSpacing).toBe('calc(8.5px - 1ch)')
+})
 
 function createStage(initial?: string) {
   const doc = new FakeDocument()
@@ -107,6 +136,9 @@ test('invalid settings leave the live terminal and the next open untouched', asy
   try {
     const original = terminal.appearance
     const invalid: TerminalAppearance[] = [
+      { font: { lineHeight: Number.NaN } },
+      { font: { lineHeight: Infinity } },
+      { font: { lineHeight: 0.49 } },
       { font: { size: Number.NaN } },
       { font: { size: Infinity } },
       { font: { size: 0 } },

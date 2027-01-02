@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { closeButton } from './desktop-controls'
 import { current, open, screen } from './workspace'
 
 export { screen }
@@ -13,7 +14,7 @@ export async function start(page: Page) {
 
 /** Closes the first Wayland window from its titlebar and waits for the shell prompt. */
 export async function closeWaylandWindow(page: Page): Promise<void> {
-  await page.locator('.wayland-window .wayland-close').first().click()
+  await closeButton(page.locator('.wayland-window').first()).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
@@ -175,11 +176,9 @@ export async function cat(page: Page) {
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {
   const session = await current(page)
   await session.evaluate(
-    (s, args) =>
-      s.runtime.filesystem.writeFile(args.path, new Uint8Array(args.bytes), {
-        mode: 0o755,
-      }),
-    { path, bytes: Array.from(bytes) },
+    (s, args) => s.runtime.filesystem.writeFile(args.path, args.bytes, { mode: 0o755 }),
+    // Use Playwright's typed-array transport even when readFile returned a Node Buffer.
+    { path, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) },
   )
 }
 

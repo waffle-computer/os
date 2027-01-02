@@ -4,6 +4,7 @@ import {
   OwnerLossReason,
   type OwnerLoss,
   RuntimeStartupStage,
+  UnsupportedFormatError,
   VfsErrnoError,
   VfsError,
   VfsErrorCode,
@@ -29,12 +30,16 @@ import {
 import { fixture, busy, RELOAD } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
+/** As the runtime says it for a workspace that version 0.0.212 or an earlier one has saved. */
+const SAVED_BY_OLDER =
+  `The workspace "${WORKSPACE}" was saved by an older version of Waffle, and this version can't read it. It is untouched. ` +
+  'Open it with @waffle-os/runtime 0.0.212 to copy its files out, or use another name.'
 const CLEARED = "The browser's data for this site was cleared."
 const CONTENDED = {
   name: 'NoModificationAllowedError',
   message:
     'Access Handles cannot be created if there is another open Access Handle or Writable stream associated with the same file.',
-  file: 'waffle-disks/waffle-os/meta',
+  file: 'waffle-os-home.abc',
 }
 const handoffTimeout = () =>
   new VfsError(
@@ -43,7 +48,7 @@ const handoffTimeout = () =>
     `OPFS file ${CONTENDED.file} is still held by another handle after the handoff window (${CONTENDED.name}: ${CONTENDED.message})`,
     { detail: CONTENDED },
   )
-const CORRUPT_TEXT = 'Workspace waffle-os has extent files but no meta file'
+const CORRUPT_TEXT = 'The workspace has no readable root'
 const corrupt = () => new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, CORRUPT_TEXT)
 
 function failingReady(harness: ReturnType<typeof fixture>, failures: readonly (() => Error)[]) {
@@ -120,7 +125,7 @@ const BROKEN_STORAGE = {
   name: 'InvalidStateError',
   message:
     'An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.',
-  file: 'waffle-disks/waffle-os',
+  file: 'waffle-os-home.abc',
 }
 const restartRequired = () =>
   new VfsError(
@@ -351,7 +356,7 @@ test('erase is offered only for a corrupt workspace', async () => {
   await session.close()
 })
 
-const LOSS_TEXT = 'OPFS volume waffle-disks/waffle-os was removed'
+const LOSS_TEXT = 'OPFS volume waffle-os-home.abc was removed'
 
 for (const { name, text, ended } of [
   { name: 'has no full stop', text: 'disk I/O failed', ended: 'disk I/O failed.' },
@@ -424,13 +429,13 @@ test('storage lost during startup shows the loss once, and only a new page start
   await session.close()
 })
 
-test('an unsupported disk tells the user to update without suggesting erasure', async () => {
-  const { session } = await openThrough([
-    () => new VfsError(VfsErrorCode.UnsupportedFormat, OPFS_VFS, 'Unsupported disk feature'),
-  ])
-  expect(session.state.code).toBe(VfsErrorCode.UnsupportedFormat)
-  expect(session.state.message).toContain('latest version of Waffle OS')
-  expect(session.state.remedy).toBeUndefined()
+test('a workspace of an older version keeps its code and the way to its files, without a remedy', async () => {
+  const { session } = await openThrough([() => new UnsupportedFormatError(SAVED_BY_OLDER)])
+  expect(session.state).toEqual({
+    phase: Phase.Failed,
+    code: VfsErrorCode.UnsupportedFormat,
+    message: `This version of Waffle OS cannot open the workspace. ${SAVED_BY_OLDER}`,
+  })
 })
 
 test('describe, sentences, and checkContext stay identical between session/state and session/storage', () => {

@@ -1,0 +1,105 @@
+nav.app-strip {
+  --icon-size: 24px;
+  --slot: 44px;
+  display: flex;
+  min-width: 0;
+  justify-content: center;
+  gap: 2px;
+}
+.app-strip .tasks {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+nav.app-strip button {
+  position: relative;
+  flex: none;
+  width: var(--slot);
+  justify-content: center;
+  padding: 0;
+}
+.app-strip img {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  filter: drop-shadow(0 1px 1.5px #090f2533);
+  pointer-events: none;
+}
+.app-strip .task[data-running]:after {
+  content: '';
+  position: absolute;
+  bottom: -2px;
+  width: 9px;
+  height: 2px;
+  border-radius: 4px;
+  background: var(--subtle);
+}
+.app-strip .task[aria-current='true'] {
+  background: var(--surface);
+}
+.app-strip .task[aria-current='true']:after {
+  width: 24px;
+  background: var(--focus);
+}
+[data-popper-positioner]:has(> .app-tip) {
+  pointer-events: none;
+}
+.app-tip {
+  pointer-events: none !important;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(380px, var(--kb-popper-content-available-width, 90vw));
+  border-radius: 9px;
+  padding: 7px 11px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--bg) 96%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 4px 15px #08071242;
+  font: 530 13px/1.4 var(--sans);
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+.app-tip bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-tip kbd {
+  font: 500 12px/1.35 var(--sans);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--sub);
+}
+.app-tip small {
+  font: 460 12px var(--sans);
+  color: var(--subtle);
+}
+@container (max-width: 719px) {
+  nav.app-strip {
+    --icon-size: 27px;
+    display: grid;
+    grid-template-columns: minmax(var(--slot), 1fr) auto minmax(var(--slot), 1fr);
+    gap: 0;
+  }
+  .app-strip .tasks {
+    grid-column: 2;
+    /* A fractional gap can leave the last button clipped when the scroll limit rounds down. */
+    gap: clamp(2px, round(nearest, 1.3vw, 1px), 7px);
+  }
+  .app-strip > button:first-child {
+    justify-self: start;
+  }
+  .app-strip > button:last-child {
+    justify-self: end;
+  }
+}

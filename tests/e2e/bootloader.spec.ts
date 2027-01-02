@@ -1,16 +1,43 @@
-import { expect, type Page } from '@playwright/test'
-import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { PageLoad, type Owner } from '../../scripts/update-contract'
+import { SystemLoad } from '../../src/session/load'
+import { Phase } from '../../src/session/state'
+import { RecoveryBanner } from '../../src/ui/recovery'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
-import { command, runShellCapture } from './console'
-import { holdAsset } from './held-asset'
+import { requiredAssets } from '../required-assets'
+import {
+  bootStyle,
+  DEFAULT_WALL,
+  entry as assetEntry,
+  expectCoveredDesktop,
+  expectDesktopAppearance,
+  holdWallpaperDecode,
+  loading,
+  SELECTED_WALL,
+  selectWallpaper,
+  watchWallpapers,
+} from './boot-assets'
+import { doubleText, expectFramedMenu, expectPlainFrame, repeatResetPress } from './boot-layout'
+import { command, runShellCapture, screen } from './console'
+import {
+  chooseConsoleAfterReset,
+  expectConsoleAnnouncement,
+  expectFrozenConsoleMenu,
+  expectInitialPost,
+  watchConsoleHandoff,
+} from './console-handoff'
+import { FIRST_TERMINAL, windowFrame } from './desktop'
+import { TERMINAL_WASM } from './early'
+import { holdAsset, holdModule, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
+import { restingBox } from './phone'
 import {
   closeSession,
   confirmBar,
   halted,
   open,
   ready,
-  SESSION_MODULE,
+  sessionState,
   test,
   WorkspaceProfile,
 } from './workspace'
@@ -18,8 +45,7 @@ import {
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HANG_CAP = 180_000
-const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
-const TERMINAL_WASM = /\/assets\/ghostty-vt-.*\.wasm$/
+const sharedPage = () => '**' + assetEntry(PageLoad.Page)
 
 function desktopButton(page: Page) {
   return page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })
@@ -57,17 +83,6 @@ function backButton(page: Page) {
   return page.getByRole('button', { name: /back/i })
 }
 
-function trackLazyRequests(page: Page): string[] {
-  const lazyRequests: string[] = []
-  page.on('request', (request) => {
-    const url = request.url()
-    if (DESKTOP_MODULE.test(url) || TERMINAL_WASM.test(url) || SESSION_MODULE.test(url)) {
-      lazyRequests.push(url)
-    }
-  })
-  return lazyRequests
-}
-
 function trackAssetPaths(page: Page): Set<string> {
   const paths = new Set<string>()
   page.on('request', (request) => {
@@ -77,48 +92,63 @@ function trackAssetPaths(page: Page): Set<string> {
   return paths
 }
 
-async function desktopOrSessionOnlyGraph(page: Page): Promise<string[]> {
-  return page.evaluate(
-    ({ prefix, bootloader, desktop, session }) => {
-      const read = (owner: string) =>
-        (
-          document.querySelector<HTMLMetaElement>(`meta[name="${prefix}${owner}"]`)?.content ?? ''
-        ).split(' ')
-      const allowed = new Set(read(bootloader).filter(Boolean))
-      const combined = read(desktop).concat(read(session))
-      return Array.from(new Set(combined.filter((path) => path && !allowed.has(path))))
-    },
-    {
-      prefix: META_PREFIX,
-      bootloader: PageLoad.Bootloader,
-      desktop: PageLoad.Desktop,
-      session: PageLoad.Session,
-    },
-  )
+function expectFirmwareOnly(requests: Set<string>) {
+  const allowed = requiredAssets('dist', PageLoad.Bootloader)
+  const owners: Owner[] = Object.values(PageLoad)
+  const forbidden = owners
+    .concat(Object.values(SystemLoad))
+    .flatMap((owner) => requiredAssets('dist', owner))
+    .filter((path) => !allowed.includes(path))
+  expect(forbidden.filter((path) => requests.has(path))).toEqual([])
+}
+
+function expectNoDesktop(requests: Set<string>) {
+  expect(requests.has(assetEntry(PageLoad.Desktop))).toBe(false)
+  expect(requests.has(assetEntry(PageLoad.Presentation))).toBe(false)
+}
+
+async function expectMenuLoading(page: Page) {
+  const boot = page.locator('#bootloader')
+  await expect(boot).toHaveAttribute('data-boot-state', 'menu')
+  const note = boot.locator('.boot-note[aria-live="polite"]')
+  await expect(note).toHaveText('Loading firmware menu...')
+  await expect(note).toBeVisible()
+  await expect(note).toHaveCSS('clip-path', 'none')
+  await expect(boot.locator('[data-boot-trigger]')).toBeDisabled()
 }
 
 test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
   page,
 }) => {
-  const lazyRequests = trackLazyRequests(page)
   const requestedAssets = trackAssetPaths(page)
 
-  await navigate(page, '/?shell=console&boot=menu')
+  const firmware = await holdAsset(page, '**' + assetEntry(PageLoad.Bootloader))
+  try {
+    await navigate(page, '/?shell=console&boot=menu', { waitUntil: 'commit' })
+    await firmware.requested
+    await expectMenuLoading(page)
+  } finally {
+    firmware.release()
+  }
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toBeVisible()
   await expect(bootloader).toHaveAttribute('data-boot-state', 'menu')
-  await expect(bootloader).toHaveAttribute('data-boot-visible', '1')
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE')
-  await expect(bootloader).toContainText('ABI ')
+  await expect(bootloader.locator('.boot-frame')).toBeVisible()
+  await expectFramedMenu(page)
+  await expect(bootloader.locator('.boot-hints')).toHaveText([
+    /↑↓.*Move/,
+    /1-4.*Jump/,
+    /Enter.*Select/,
+  ])
 
-  const group = page.getByRole('group', { name: 'Boot targets' })
+  const group = page.getByRole('group', { name: /select boot target/i })
   await expect(group.getByRole('button')).toHaveCount(4)
   await expect(desktopButton(page)).toBeVisible()
   await expect(consoleButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toContainText('READ-ONLY')
   await expect(resetTargetButton(page)).toBeVisible()
-  await expect(resetTargetButton(page)).toContainText('/HOME/USER')
+  await expect(resetTargetButton(page)).toContainText('/home/user')
   await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
@@ -126,16 +156,13 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   // Opening ?boot=menu never mutates saved preferences or injects forbidden landmarks.
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
   await expect(page.locator('header, nav, dialog, [role="alertdialog"]')).toHaveCount(0)
-  expect(lazyRequests).toEqual([])
-  const forbiddenGraph = await desktopOrSessionOnlyGraph(page)
-  expect(forbiddenGraph.length).toBeGreaterThan(0)
-  expect(forbiddenGraph.filter((path) => requestedAssets.has(path))).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 })
 
 test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({
   page,
 }) => {
-  const lazyRequests = trackLazyRequests(page)
+  const requestedAssets = trackAssetPaths(page)
 
   await page.addInitScript(() => {
     const copied: string[] = []
@@ -166,11 +193,12 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   await page.keyboard.press('3')
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  await expect(bootloader.getByRole('group', { name: 'Diagnostics' })).toBeVisible()
+  await expectPlainFrame(page)
   await expect(bootloader).toContainText('ABI ')
   await expect(copyReportButton(page)).toBeEnabled()
 
-  // Verify live probe rows and verdicts inside WOS table cards.
+  // Verify the live probes and the versions supplied by the build.
   const probeRow = (name: string) =>
     bootloader.locator('.boot-diag-table tr', {
       has: page.locator('td:first-child', { hasText: name }),
@@ -184,6 +212,7 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   await expect(probeRow('Web Locks API')).toContainText('PASS')
   await expect(probeRow('Web Locks API')).toContainText('available (not acquired)')
   await expect(probeRow('Runtime / Ghostty')).toContainText('INFO')
+  await expect(probeRow('Runtime / Ghostty')).toContainText(/\d+\.\d+\.\d+ \/ \d+\.\d+\.\d+/)
   await expect(probeRow('Programs release')).toContainText('ABI ')
 
   // Verify strictly zero OPFS files created, zero Waffle locks held, and zero shell chunks loaded.
@@ -197,13 +226,13 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   })
   expect(afterState.names).toEqual([])
   expect(afterState.heldNames.some((name) => name.includes('waffle-os-running'))).toBe(false)
-  expect(lazyRequests).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 
   // Digit keys 1 and 2 are disabled inside Diagnostics.
   await page.keyboard.press('1')
   await page.keyboard.press('2')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
-  expect(lazyRequests).toEqual([])
+  expectFirmwareOnly(requestedAssets)
 
   // Press 'c' to copy plain-text ASCII report.
   await page.keyboard.press('c')
@@ -234,12 +263,22 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   page,
 }) => {
   test.setTimeout(HANG_CAP)
+  const requests = trackAssetPaths(page)
   await navigate(page, '/?boot=menu')
   await expect(desktopButton(page)).toHaveAttribute('data-selected', 'true')
 
   await page.keyboard.press('ArrowDown')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
-  await page.keyboard.press('Enter')
+  // A manual selection starts both imports together.
+  const shared = await holdAsset(page, sharedPage())
+  try {
+    const target = page.waitForRequest('**' + assetEntry(PageLoad.Console))
+    await page.keyboard.press('Enter')
+    await Promise.all([shared.requested, target])
+    await expectFrozenConsoleMenu(page)
+  } finally {
+    shared.release()
+  }
 
   await ready(page)
   await expect(page.locator('#bootloader')).toBeHidden()
@@ -253,6 +292,8 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await ready(page)
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 
+  expectNoDesktop(requests)
+
   // Returning via ?boot=menu marks Console as DEFAULT; selecting Desktop switches and persists.
   await navigate(page, '/?boot=menu')
   await expect(consoleButton(page)).toContainText('DEFAULT')
@@ -260,10 +301,16 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await desktopButton(page).click()
 
   await ready(page)
+  expect(requests.has(assetEntry(PageLoad.Desktop))).toBe(true)
+  expect(requests.has(assetEntry(PageLoad.Presentation))).toBe(true)
   await expect(page.locator('#bootloader')).toBeHidden()
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
   expect(new URL(page.url()).search).toBe('')
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBe('desktop')
+
+  await page.reload()
+  await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
 })
 
 test('Halted banner shows [Boot] first and [Boot menu] second, and [Boot menu] shuts down cleanly into ?boot=menu', async ({
@@ -299,15 +346,16 @@ async function expectPhaseAInterrupt(
   trigger: (page: Page) => Promise<void>,
 ): Promise<void> {
   test.setTimeout(HANG_CAP)
-  const held = await holdAsset(page, '**/assets/desktop-*.js')
+  const requests = trackAssetPaths(page)
+  const held = await holdAsset(page, sharedPage())
   try {
     // WebKit and Firefox fire `load` only once the scripts that the page names have arrived.
     await navigate(page, '/', { waitUntil: 'commit' })
     await held.requested
     await expect(page.locator('#bootloader .boot-frame')).toBeVisible()
     await trigger(page)
-    // Menu opens immediately without waiting for the held desktop chunk.
-    await expect(desktopButton(page)).toBeVisible()
+    // Menu opens immediately without waiting for the shared page.
+    await expect(desktopButton(page)).toBeFocused()
     await expect(consoleButton(page)).toBeVisible()
   } finally {
     held.release()
@@ -315,36 +363,304 @@ async function expectPhaseAInterrupt(
   await consoleButton(page).click()
   await ready(page)
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
+  expectNoDesktop(requests)
 }
 
-test('Phase A F2 interrupts auto-boot while desktop chunk is held', async ({ page }) => {
+test('Phase A F2 interrupts auto-boot while the shared page is held', async ({ page }) => {
   await expectPhaseAInterrupt(page, (active) => active.keyboard.press('F2'))
 })
 
-test('Phase A [F2] Boot menu button interrupts auto-boot while desktop chunk is held', async ({
+test('Phase A [F2] Boot menu button interrupts auto-boot while the shared page is held', async ({
   page,
 }) => {
   await expectPhaseAInterrupt(page, (active) => active.locator('[data-boot-trigger]').click())
 })
 
-test('POST frame still reveals after 120 ms under prefers-reduced-motion: reduce', async ({
+test('POST and its interrupt work before the entry module arrives', async ({ page }) => {
+  const entry = await holdAsset(page, '**/assets/index-*.js')
+  const requestedAssets = trackAssetPaths(page)
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await entry.requested
+    await expectInitialPost(page)
+    const frame = page.locator('#bootloader .boot-frame')
+    await expect(frame).toBeVisible()
+    await expectPlainFrame(page)
+    const trigger = frame.locator('[data-boot-trigger]')
+    await page.keyboard.press('Tab')
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toHaveCSS('outline-style', 'solid')
+    await page.keyboard.press('Control+F2')
+    await expectInitialPost(page)
+    await page.keyboard.press('F2')
+    await expectMenuLoading(page)
+  } finally {
+    entry.release()
+  }
+  await expect(desktopButton(page)).toBeFocused()
+  await expectFramedMenu(page)
+  expectFirmwareOnly(requestedAssets)
+})
+
+// WebKit can withhold animation frames while imports are held. Check stability and the hit
+// target without waiting for the frames that locator.tap() needs.
+async function tapDuringLoad(button: Locator) {
+  await expect(button).toBeVisible()
+  await expect(button).toBeEnabled()
+  const box = await restingBox(button)
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  const hit = await button.evaluate(
+    (el, { x, y }) => el.contains(document.elementFromPoint(x, y)),
+    point,
+  )
+  expect(hit).toBe(true)
+  await button.page().touchscreen.tap(point.x, point.y)
+}
+
+async function checkInterruptedMenu(page: Page) {
+  await diagnosticsButton(page).click()
+  await expect(copyReportButton(page)).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(diagnosticsButton(page)).toBeFocused()
+  await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+}
+
+async function interruptRetry(page: Page, touch: boolean) {
+  const firmware = await holdAsset(page, '**' + assetEntry(PageLoad.Bootloader))
+  const requests = trackAssetPaths(page)
+  const host = await holdAsset(page, sharedPage())
+  const boot = page.locator('#bootloader')
+  const panic = page.locator('#panic')
+  try {
+    // Vite preloads the page script and waits for its CSS before importing it.
+    await page.route('**' + bootStyle(PageLoad.Page), (route) => route.fulfill({ status: 503 }), {
+      times: 1,
+    })
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await Promise.all([firmware.requested, host.requested])
+    await expect(panic).toContainText('Could not load the selected interface')
+    await expect(boot).toBeHidden()
+
+    // Retry with a different saved choice while the shared script is still pending.
+    await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
+    if (touch) await tapDuringLoad(panic.getByRole('button', { name: 'Retry', exact: true }))
+    else await page.keyboard.press('Enter')
+    await expect(panic).toBeHidden()
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    const frame = boot.locator('.boot-frame')
+    await expectPlainFrame(page)
+    await expectConsoleAnnouncement(page, { inline: true })
+    const interrupt = frame.locator('[data-boot-trigger]')
+    await expect(interrupt).toBeEnabled()
+    if (touch) await tapDuringLoad(interrupt)
+    else await page.keyboard.press('F2')
+    await expectMenuLoading(page)
+    const response = page.waitForResponse(sharedPage())
+    host.release()
+    await (await response).finished()
+  } finally {
+    host.release()
+    firmware.release()
+  }
+  await expect(consoleButton(page)).toBeFocused()
+  await checkInterruptedMenu(page)
+  expectNoDesktop(requests)
+  expect(requests.has(assetEntry(PageLoad.Console))).toBe(false)
+}
+
+test('Enter retries POST and F2 interrupts it while firmware is still loading', async ({
+  page,
+}) => {
+  await interruptRetry(page, false)
+})
+
+test('the POST selection survives a late page import without starting the OS', async ({ page }) => {
+  const requests = trackAssetPaths(page)
+  const held = await holdAsset(page, sharedPage())
+  const boot = page.locator('#bootloader')
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await held.requested
+    await expect(desktopButton(page)).toHaveAttribute('data-selected', 'true')
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    await expect(boot).toContainText('Starting Desktop')
+    await page.keyboard.press('ArrowDown')
+    await expect(consoleButton(page)).toBeFocused()
+    await expect(boot).toHaveAttribute('data-boot-state', 'menu')
+    const response = page.waitForResponse(sharedPage())
+    held.release()
+    await (await response).finished()
+    await checkInterruptedMenu(page)
+    expectNoDesktop(requests)
+    expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
+    expect(await page.evaluate(async () => (await navigator.locks.query()).held)).toEqual([])
+  } finally {
+    held.release()
+  }
+})
+
+test('a late Desktop import cannot replace Console after Retry', async ({ page }) => {
+  test.setTimeout(HANG_CAP)
+  const desktop = '**' + assetEntry(PageLoad.Desktop)
+  const held = await holdAsset(page, desktop)
+  try {
+    await page.route('**' + assetEntry(PageLoad.Presentation), (route) =>
+      route.fulfill({ status: 503 }),
+    )
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await held.requested
+    await expect(page.locator('#panic')).toContainText('Could not load the selected interface')
+    await page.evaluate((key) => localStorage.setItem(key, 'console'), SHELL_STORAGE_KEY)
+    const selected = page.waitForRequest('**' + assetEntry(PageLoad.Console))
+    await page.keyboard.press('Enter')
+    await selected
+    const response = page.waitForResponse(desktop)
+    held.release()
+    await (await response).finished()
+  } finally {
+    held.release()
+  }
+  await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
+  await expect(page.locator('#panic')).toBeHidden()
+})
+
+test('automatic Console shows POST under reduced motion and never fetches the desktop presentation', async ({
   page,
 }) => {
   test.setTimeout(HANG_CAP)
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  const held = await holdAsset(page, '**/assets/desktop-*.js')
+  const requests = trackAssetPaths(page)
+  const held = await holdAsset(page, sharedPage())
+  const target = await holdAsset(page, '**' + assetEntry(PageLoad.Console))
   try {
     await navigate(page, '/?shell=console', { waitUntil: 'commit' })
     await held.requested
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
-    const visibility = await frame.evaluate((el) => getComputedStyle(el).visibility)
-    expect(visibility).toBe('visible')
+    await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
+    await expect(frame.locator('[data-boot-trigger]')).toBeEnabled()
+    await expectConsoleAnnouncement(page)
+    const expectClean = await watchConsoleHandoff(page)
+    held.release()
+    await target.requested
+    await expectFrozenConsoleMenu(page)
+    await page.keyboard.press('F2')
+    await expectFrozenConsoleMenu(page)
+    target.release()
+    await ready(page)
+    await expectClean()
   } finally {
     held.release()
+    target.release()
+  }
+  await expect(page.locator('#bootloader')).toBeHidden()
+  expectNoDesktop(requests)
+})
+
+test('automatic Desktop retires F2 before loading the two Desktop entries together', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  const desktop = await holdAsset(page, '**' + assetEntry(PageLoad.Desktop))
+  const presentation = await holdAsset(page, '**' + assetEntry(PageLoad.Presentation))
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await Promise.all([desktop.requested, presentation.requested])
+    const boot = page.locator('#bootloader')
+    await expect(boot.locator('[data-boot-trigger]')).toBeDisabled()
+    await page.keyboard.press('F2')
+    await expect(boot).toHaveAttribute('data-boot-state', 'post')
+    await expect(boot.locator('.boot-note')).toHaveText('Loading Desktop…')
+    await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+  } finally {
+    desktop.release()
+    presentation.release()
   }
   await ready(page)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
+})
+
+/** Stall the presentation only long enough to observe the real wallpaper decode. */
+async function openWithPendingWallpaper(page: Page) {
+  const presentation = await holdAsset(page, '**' + assetEntry(PageLoad.Presentation))
+  try {
+    await navigate(page, '/', { waitUntil: 'commit' })
+    await presentation.requested
+    return await holdWallpaperDecode(page)
+  } finally {
+    presentation.release()
+  }
+}
+
+test('default boot shows real terminal startup and runs a command in the first Desktop shell', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  const wallpapers = watchWallpapers(page)
+  await selectWallpaper(page)
+  const wasm = await holdAsset(page, TERMINAL_WASM)
+  const decode = await openWithPendingWallpaper(page)
+  try {
+    await waitForAsset(page, wasm)
+    await expect(loading(page).locator('.boot-track > .boot-indicator')).toBeVisible()
+    await expect(page.getByRole('status')).toHaveText('Opening terminal…')
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
+    await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+    await expect(page.locator('#terminal textarea')).toBeFocused()
+    await page.keyboard.type('echo "early  input"')
+    await page.keyboard.press('Enter')
+    await decode.decoded()
+    expect(wallpapers).toEqual([expect.stringContaining(SELECTED_WALL)])
+    wasm.release()
+    // The PTY can take typing before the desktop is ready to paint.
+    await ready(page)
+    await expect.poll(() => screen(page)).toContain('\nearly  input\n')
+    await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
+    await expectCoveredDesktop(page)
+    await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
+  } finally {
+    wasm.release()
+    await decode.release()
+  }
+  await expectDesktopAppearance(page)
+  await expect(page.locator('.wos-terminal-window')).toHaveCount(1)
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+  await expect(page.locator('#console')).toBeHidden()
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('textarea')).toBeFocused()
+  await command(page, 'pwd', '/home/user')
+  expect((await screen(page)).match(/^early  input$/gm)).toHaveLength(1)
+  expect(new Set(wallpapers).size).toBe(1)
+})
+
+test('a blocked workspace offers host recovery without presenting a sample desktop', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  const wallpapers = watchWallpapers(page)
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }))
+  await navigate(page, '/')
+  const failure = confirmBar(page, RecoveryBanner.Error)
+  await expect(failure.getByRole('button', { name: 'Retry' })).toBeVisible()
   await expect(page.locator('#bootloader')).toBeHidden()
+  await expect(page.locator('#boot-progress')).not.toHaveAttribute('data-booting')
+  await expect(page.locator('main.waffle-desktop, .wos-win, .desktop-boot')).toHaveCount(0)
+  await expect(page.locator('.wos-system-log')).toBeVisible()
+  const state = await sessionState(page)
+  expect(state.phase).toBe(Phase.Failed)
+  expect(state.message).toBeTruthy()
+  await expect(failure).toContainText(state.message!)
+  const retry = failure.getByRole('button', { name: 'Retry' })
+  const original = await retry.elementHandle()
+  await retry.click()
+  await page.waitForFunction((button) => !button.isConnected, original)
+  await expect(retry).toBeVisible()
+  await expect(page.locator('.desktop-boot')).toHaveCount(0)
+  await expect(failure).toContainText(state.message!)
+  expect((await sessionState(page)).phase).toBe(Phase.Failed)
+  expect(new Set(wallpapers).size).toBe(1)
+  expect(wallpapers[0]).toContain(DEFAULT_WALL)
 })
 
 async function triggerPanic(page: Page): Promise<void> {
@@ -356,6 +672,7 @@ async function triggerPanic(page: Page): Promise<void> {
   await expect(panic).toBeVisible()
   await expect(panic).toContainText('Kernel panic: could not open tty1')
   await expect(panic).toContainText('Press Enter to retry.')
+  await expect(panic.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await page.unroute(emulator)
 }
 
@@ -389,6 +706,16 @@ test('#panic opens the firmware menu via F2 and boots via digit shortcut', async
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 })
 
+test('a repeated click on Reset workspace stays on the confirmation screen', async ({ page }) => {
+  const requests = trackAssetPaths(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await navigate(page, '/?boot=menu')
+  await repeatResetPress(page, false)
+  expectFirmwareOnly(requests)
+  await page.keyboard.press('Escape')
+  await expect(resetTargetButton(page)).toBeFocused()
+})
+
 test('Firmware Reset deletes /home/user files, keeps installed system programs intact, and navigates cleanly to Console', async ({
   page,
 }) => {
@@ -408,7 +735,8 @@ test('Firmware Reset deletes /home/user files, keeps installed system programs i
 
   await page.keyboard.press('4')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'reset')
-  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // RESET WORKSPACE')
+  await expect(bootloader.getByRole('heading')).toHaveText('CONFIRM WORKSPACE RESET')
+  await expectPlainFrame(page)
   await expect(bootloader).toContainText('Deletes all files in /home/user.')
   await expect(cancelResetButton(page)).toBeFocused()
   await expect(confirmResetButton(page)).not.toBeFocused()
@@ -416,7 +744,7 @@ test('Firmware Reset deletes /home/user files, keeps installed system programs i
   await confirmResetButton(page).click()
   await expect(bootloader).toContainText('OK: /home/user reset.', { timeout: 60_000 })
 
-  await page.getByRole('button', { name: /^Boot Console$/i }).click()
+  await chooseConsoleAfterReset(page)
   await ready(page)
   await expect(bootloader).toBeHidden()
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
@@ -504,10 +832,120 @@ test('holding Enter across Reset settlement does not auto-activate Boot Desktop 
   expect(new URL(page.url()).searchParams.has('boot')).toBe(false)
 })
 
+async function expectPhonePost(page: Page) {
+  // Keep the inline POST on screen while allowing the document and its fonts to finish loading.
+  await page.route(
+    '**/assets/index-*.js',
+    (route) =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        headers: { 'Cache-Control': 'no-store' },
+        body: '',
+      }),
+    { times: 1 },
+  )
+  await navigate(page, '/')
+  await expectInitialPost(page)
+  await expectPlainFrame(page)
+  await page.locator('[data-boot-trigger]').tap()
+  await expectMenuLoading(page)
+}
+
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 44px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`firmware has one framed list, legible labels and plain controls in ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme })
+      await expectPhonePost(page)
+      await navigate(page, '/?boot=menu')
+      await expect(desktopButton(page)).toBeVisible()
+      await expectFramedMenu(page)
+      await expect(page.locator('.boot-touch-hint')).toBeVisible()
+      await page.setViewportSize({ width: 320, height: 568 })
+      await expectFramedMenu(page)
+      await doubleText(page)
+      await expectFramedMenu(page, false)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await diagnosticsButton(page).tap()
+      await expect(copyReportButton(page)).toBeVisible()
+      await expect(copyReportButton(page)).toBeEnabled()
+      await expectPlainFrame(page)
+      await backButton(page).tap()
+      await resetTargetButton(page).tap()
+      await expect(cancelResetButton(page)).toBeVisible()
+      await expect(cancelResetButton(page)).toBeFocused()
+      await expectPlainFrame(page)
+    })
+  }
+
+  test('repeated taps miss Reset even with a scrolled list and enlarged text', async ({ page }) => {
+    const requests = trackAssetPaths(page)
+    await navigate(page, '/?boot=menu')
+    await repeatResetPress(page, true)
+    await cancelResetButton(page).tap()
+    await expect(resetTargetButton(page)).toBeFocused()
+    await page.setViewportSize({ width: 320, height: 220 })
+    await doubleText(page)
+    await repeatResetPress(page, true)
+    expectFirmwareOnly(requests)
+    await expectPlainFrame(page)
+    await cancelResetButton(page).tap()
+    await expect(resetTargetButton(page)).toBeFocused()
+  })
+
+  test('a tap retries POST and its touch interrupt works while firmware is still loading', async ({
+    page,
+  }) => {
+    await interruptRetry(page, true)
+  })
+
+  test('the first POST touch target stays in place through the menu handoff', async ({ page }) => {
+    const entry = await holdAsset(page, '**/assets/index-*.js')
+    const host = await holdModule(page, sharedPage())
+    try {
+      await navigate(page, '/', { waitUntil: 'commit' })
+      await entry.requested
+      const trigger = page.locator('[data-boot-trigger]')
+      await expect(trigger).toBeVisible()
+      const first = (await trigger.boundingBox())!
+      expect(first.height).toBeGreaterThanOrEqual(45)
+      entry.release()
+      await host.started
+      const desktop = desktopButton(page)
+      await expect(desktop).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => {}))
+      expect(await trigger.boundingBox()).toMatchObject({ y: first.y, height: first.height })
+      const row = (await desktop.boundingBox())!
+      await page.touchscreen.tap(first.x + first.width / 2, first.y + 2)
+      await expect(desktop).toBeFocused()
+      await expect(trigger).toHaveCount(0)
+      expect((await desktop.boundingBox())!.y).toBe(row.y)
+    } finally {
+      entry.release()
+      host.release()
+    }
+  })
+
+  test('a tap near the edge of a POST row still opens that target', async ({ page }) => {
+    const held = await holdAsset(page, sharedPage())
+    try {
+      await navigate(page, '/', { waitUntil: 'commit' })
+      await held.requested
+      const diagnostics = diagnosticsButton(page)
+      await expect(diagnostics).toBeVisible()
+      const bounds = (await diagnostics.boundingBox())!
+      await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + 2)
+      await expect(copyReportButton(page)).toBeEnabled()
+      await expect(page.locator('main')).not.toHaveAttribute('data-shell')
+    } finally {
+      held.release()
+    }
+  })
+
+  test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 45px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
     page,
   }) => {
     test.setTimeout(HANG_CAP)
@@ -538,12 +976,12 @@ test.describe('mobile 390x844 touch layout', () => {
     const consoleBox = await consoleButton(page).boundingBox()
     const diagBox = await diagnosticsButton(page).boundingBox()
     const resetBox = await resetTargetButton(page).boundingBox()
-    expect(desktopBox!.height).toBeGreaterThanOrEqual(44)
-    expect(consoleBox!.height).toBeGreaterThanOrEqual(44)
-    expect(diagBox!.height).toBeGreaterThanOrEqual(44)
-    expect(resetBox!.height).toBeGreaterThanOrEqual(44)
+    expect(desktopBox!.height).toBeGreaterThanOrEqual(45)
+    expect(consoleBox!.height).toBeGreaterThanOrEqual(45)
+    expect(diagBox!.height).toBeGreaterThanOrEqual(45)
+    expect(resetBox!.height).toBeGreaterThanOrEqual(45)
 
-    // Open Diagnostics on mobile, verify zero horizontal overflow, >= 44px footer buttons,
+    // Open Diagnostics on mobile, verify zero horizontal overflow, >= 45px footer buttons,
     // and that tapping COPY REPORT shows feedback inside the 390x844 viewport without scrolling.
     await diagnosticsButton(page).tap()
     await expect(copyReportButton(page)).toBeEnabled()
@@ -552,9 +990,9 @@ test.describe('mobile 390x844 touch layout', () => {
     const copyBox = await copyReportButton(page).boundingBox()
     const rerunBox = await rerunButton(page).boundingBox()
     const backBox = await backButton(page).boundingBox()
-    expect(copyBox!.height).toBeGreaterThanOrEqual(44)
-    expect(rerunBox!.height).toBeGreaterThanOrEqual(44)
-    expect(backBox!.height).toBeGreaterThanOrEqual(44)
+    expect(copyBox!.height).toBeGreaterThanOrEqual(45)
+    expect(rerunBox!.height).toBeGreaterThanOrEqual(45)
+    expect(backBox!.height).toBeGreaterThanOrEqual(45)
 
     await copyReportButton(page).tap()
     const diagStatus = page.locator('#bootloader .boot-status')
@@ -564,7 +1002,7 @@ test.describe('mobile 390x844 touch layout', () => {
     expect(statusBox!.y).toBeGreaterThanOrEqual(0)
     expect(statusBox!.y + statusBox!.height).toBeLessThanOrEqual(844)
 
-    // Return to root menu, inspect Reset workspace confirm on mobile: zero overflow & >= 44px buttons.
+    // Return to root menu, inspect Reset workspace confirm on mobile: zero overflow & >= 45px buttons.
     await backButton(page).tap()
     await expect(resetTargetButton(page)).toBeVisible()
     await resetTargetButton(page).tap()
@@ -574,8 +1012,8 @@ test.describe('mobile 390x844 touch layout', () => {
 
     const cancelBox = await cancelResetButton(page).boundingBox()
     const confirmBox = await confirmResetButton(page).boundingBox()
-    expect(cancelBox!.height).toBeGreaterThanOrEqual(44)
-    expect(confirmBox!.height).toBeGreaterThanOrEqual(44)
+    expect(cancelBox!.height).toBeGreaterThanOrEqual(45)
+    expect(confirmBox!.height).toBeGreaterThanOrEqual(45)
 
     // Return to root menu via Cancel and boot Console via tap.
     await cancelResetButton(page).tap()

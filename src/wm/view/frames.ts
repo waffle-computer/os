@@ -5,33 +5,38 @@ import {
   type WindowStateKeyValue,
 } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
-import type { ArrangeCommand, WmCommand } from '../engine/commands'
+import { WmCommandKind, type ArrangeCommand, type WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import { sameDesktop, type Point } from '../engine/geometry'
+import { canPan } from '../engine/layout-scrolling'
 import { Presentation } from '../engine/model'
 import {
   FrameTargets,
   isAction,
   PART_CLICK,
+  TOGGLE_PARTS,
   WmPart,
   type PartHit,
-  type WmPartValue,
 } from '../sensors/parts'
 import type { OutputDrag } from './output-drag'
 import type { DragPoint, HeldWindow } from '../sensors/pointer'
 import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
+import { ColumnScroll } from './column-scroll'
 import { type Box, isBoxCovered, isHiddenByCover, updateCoverage } from './coverage'
+import { FocusReveal, sameFocusPlacement } from './focus-reveal'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
 import {
+  blurWithin,
   buildFrame,
   concealFrame,
   detach,
   isElement,
+  mountOrigin,
   retire,
   STAND_IN,
   writeFrame,
@@ -50,6 +55,8 @@ export interface FrameViewActions {
   afterRun(action: () => void): void
   /** Whether the engine would run `command` now. */
   allows(command: ArrangeCommand): boolean
+  /** A client can leave the desktop before the frame reaches the DOM. */
+  currentFrame(): WmFrame
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
   takeActivation(event: MouseEvent, hit: PartHit): boolean
@@ -81,27 +88,11 @@ const FrameDomEvent = {
   Click: PART_CLICK,
   DoubleClick: 'dblclick',
   FocusIn: 'focusin',
-  Scroll: 'scroll',
-  ScrollEnd: 'scrollend',
 } as const
 
-/** `data-wm-scroll` on the layer: whether the user may scroll the Scrolling strip. */
-const LayerScroll = {
-  Free: 'free',
-  Pinned: 'pinned',
-} as const
-
-/** Frames that slide carry the motion, so the strip under them jumps to its new scroll. */
-const SCROLL_JUMP: ScrollBehavior = 'instant'
-const SCROLL_AS_STYLED: ScrollBehavior = 'auto'
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
-
-/** The state each title-bar toggle flips. */
-const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
-  [WmPart.Maximize, WindowStateKey.Maximized],
-  [WmPart.Fullscreen, WindowStateKey.Fullscreen],
-])
+const WINDOW_TOP = '--wos-window-top'
 
 /** A slide decided while writing a frame, started once the strip has its new scroll. */
 interface PendingSlide {
@@ -117,6 +108,8 @@ interface Landing {
 
 /** One `render`: what its windows share. */
 interface RenderPass {
+  /** Include all card slots and any rank a nested flush inherits from the interrupted pass. */
+  windowTop: number
   /** A nested flush must deliver the report owed by the pass it replaces. */
   reportLayout: boolean
   /** The last output whose strip move completed, even during a reentrant render. */
@@ -144,8 +137,8 @@ interface PhoneConfig {
 /**
  * Whether this frame moves the strip. A pinned strip is put back on every frame, wherever focus
  * or the browser scrolled it; a free one follows only a new scroll target or front window, so
- * the user's own scroll survives a layer, an unfocused window or a title change. Leaving
- * Scrolling returns it to 0.
+ * the user's own scroll survives an unfocused window or a title change. Leaving Scrolling
+ * returns it to 0.
  */
 function movesStrip(output: OutputView, prev: OutputView | null): boolean {
   if (output.scrollPinned) return true
@@ -179,6 +172,8 @@ export class FrameView {
   readonly #outputId: string
   readonly #doc: Document
   readonly #layer: HTMLElement
+  /** Keep overlays above old ranks while closed windows fade out. */
+  #windowTop = 0
   #phone: PhoneView | null = null
   #phoneAbort: AbortController | null = null
   #phoneConfig: PhoneConfig | null = null
@@ -194,14 +189,14 @@ export class FrameView {
   #presentation: { parts: WmParts; keys: HostedKeys } | null = null
   #hint: WmPartView<DragHint | null> | null = null
   readonly #motion: WindowMotion
+  readonly #reveal = new FocusReveal()
   readonly #frames = new Map<string, FrameNodes>()
   readonly #shown: FrameShownObserver
   /** The frame that is drawn, and this output in it. */
   #frame: WmFrame | null = null
   #output: OutputView | null = null
   #placing: RenderPass | null = null
-  /** Where the strip is scrolling to, or `null` while it stays where the user left it. */
-  #scrollTarget: number | null = null
+  readonly #scroll: ColumnScroll
   /** The window the pointer holds, and then how it was let go, until that is drawn. */
   #drag: WindowDrag | null = null
   #landing: Landing | null = null
@@ -223,7 +218,7 @@ export class FrameView {
     this.#doc = root.ownerDocument
     this.#mounts = mounts
     this.#actions = actions
-    this.#motion = new WindowMotion(this.#doc)
+    this.#motion = new WindowMotion(this.#doc, () => this.#presentation?.parts.animate?.() ?? true)
     this.#clock = clock
     this.#shown = new FrameShownObserver(this.#doc, (frame) => this.#shownChanged(frame), lifetime)
     const layer = this.#doc.createElement('div')
@@ -234,7 +229,10 @@ export class FrameView {
     this.#announcement = this.#doc.createElement('div')
     this.#announcement.className = 'wos-wm-announcement'
     this.#announcement.setAttribute('aria-live', 'polite')
-    this.#targets = new FrameTargets(layer, actions.takeActivation)
+    this.#targets = new FrameTargets(
+      layer,
+      (event, hit) => this.hit(hit.element) === hit && actions.takeActivation(event, hit),
+    )
     this.#marks = this.#doc.createElement('div')
     this.#marks.className = 'wos-wm-marks'
     this.#marks.inert = true
@@ -243,8 +241,27 @@ export class FrameView {
     layer.inert = true
     layer.style.visibility = 'hidden'
     this.#layer = layer
-    layer.addEventListener(FrameDomEvent.Scroll, () => this.#onScroll(), { signal: lifetime })
-    layer.addEventListener(FrameDomEvent.ScrollEnd, () => this.#onScrollEnd(), { signal: lifetime })
+    this.#scroll = new ColumnScroll(
+      root,
+      layer,
+      {
+        current: () => {
+          if (!this.#presentation || this.#stripPressed || this.#drag || this.#landing) return null
+          return actions.currentFrame()
+        },
+        hit: (target) => this.hit(target),
+        focus: (id) => {
+          const mount = mounts.get(id)
+          if (!mount || !this.mounted(id, mount)) return false
+          actions.run([{ kind: WmCommandKind.Focus, id, keepLayers: true }])
+          return true
+        },
+        animated: () => this.#motion.enabled,
+        layoutApplied: actions.layoutApplied,
+      },
+      clock,
+      lifetime,
+    )
     root.append(layer)
   }
 
@@ -279,8 +296,11 @@ export class FrameView {
   }
 
   canPlace(before: WmFrame): boolean {
+    return this.#frame === before && this.#canPlace
+  }
+
+  get #canPlace(): boolean {
     return (
-      this.#frame === before &&
       !this.#lifetime.aborted &&
       Boolean(this.#presentation) &&
       !this.#placing &&
@@ -385,7 +405,9 @@ export class FrameView {
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
       signal,
     })
-    layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event), { signal })
+    layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event, signal), {
+      signal,
+    })
     layer.inert = false
     layer.style.visibility = ''
     signal.addEventListener('abort', () => this.#pause(), { once: true })
@@ -403,13 +425,10 @@ export class FrameView {
   placeOf(id: string): WindowPlace | null {
     const nodes = this.#frames.get(id)
     if (!nodes?.view) return null
-    const { frame, body, mount, view } = nodes
-    const origin = this.#layer.getBoundingClientRect()
-    // Each offset starts inside its parent's border. Terminal bodies reserve a grid stroke.
-    const bodyX = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft
-    const bodyY = origin.top + view.rect.y + frame.clientTop + body.offsetTop
-    const x = bodyX + body.clientLeft + mount.offsetLeft
-    const y = bodyY + body.clientTop + mount.offsetTop
+    const origin = mountOrigin(this.#layer, nodes, nodes.view.rect)
+    // Inactive columns already have viewport coordinates, independent of the current strip.
+    if (!nodes.view.visible) return { now: origin, atRest: origin }
+    const { x, y } = origin
     return {
       now: { x: x - this.#layer.scrollLeft, y },
       atRest: { x: x - this.#restingScroll, y },
@@ -420,7 +439,7 @@ export class FrameView {
   get #restingScroll(): number {
     const isDue = this.#drag !== null || this.#landing !== null || this.#scrollOwed
     if (isDue) return this.#output?.scrollLeft ?? 0
-    return this.#scrollTarget ?? this.#layer.scrollLeft
+    return this.#scroll.atRest
   }
 
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
@@ -451,13 +470,18 @@ export class FrameView {
     this.#phone?.setLook(look)
   }
 
-  /** A phone handle or strip drag is in progress. */
+  /** A phone gesture or desktop pan is in progress. */
   get gesturing(): boolean {
-    return this.#phone?.dragging ?? false
+    return this.#scroll.gesturing || Boolean(this.#phone?.dragging)
   }
 
-  /** Abandons any phone handle or strip press; returns whether one was a drag. */
+  /** Abandons input on Escape, blur or exclusive control. */
   cancelGestures(): boolean {
+    if (this.#scroll.gesturing) {
+      this.#scroll.go(this.#output?.scrollLeft ?? 0, true)
+      this.#actions.layoutApplied()
+      return true
+    }
     return this.#phone?.cancelGestures() ?? false
   }
 
@@ -585,6 +609,7 @@ export class FrameView {
   /** The pointer is down in a window, so the strip under it holds still until it is let go. */
   holdStrip(): void {
     this.#stripPressed = true
+    if (this.#scroll.hold()) this.#scrollOwed = true
   }
 
   /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */
@@ -592,7 +617,7 @@ export class FrameView {
     const owed = this.#stripPressed && this.#scrollOwed
     this.#freeStrip()
     if (!owed) return
-    if (!panned) this.#scrollTo(this.#output?.scrollLeft ?? 0, SCROLL_AS_STYLED)
+    this.#scroll.release(this.#output?.scrollLeft ?? 0, panned)
     this.#actions.layoutApplied()
   }
 
@@ -632,6 +657,7 @@ export class FrameView {
     // Read before anything is written: a write can shrink the strip and clamp its scroll.
     const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
     const pass: RenderPass = {
+      windowTop: Math.max(this.#placing?.windowTop ?? this.#windowTop, output.windowIds.length),
       reportLayout: notify || Boolean(this.#placing?.reportLayout),
       previous: this.#placing ? this.#placing.previous : prev,
       relaid: prev !== null && prev.layout !== output.layout,
@@ -643,12 +669,18 @@ export class FrameView {
     }
     this.#placing = pass
     if (prev !== output && this.#applyOutput(output, prev)) pass.reportLayout = true
-    for (const id of output.windowIds) {
+    for (const id of output.liveWindowIds) {
       const view = frame.windows.get(id)
-      if (view) this.#applyWindow(view, pass)
+      if (!view) continue
+      pass.windowTop = Math.max(pass.windowTop, view.zIndex)
+      this.#applyWindow(view, pass)
       if (this.#placing !== pass) return
     }
-    this.#removeStale(new Set(output.windowIds), pass)
+    if (pass.windowTop > this.#windowTop) {
+      this.#windowTop = pass.windowTop
+      this.#layer.style.setProperty(WINDOW_TOP, String(pass.windowTop))
+    }
+    this.#removeStale(new Set(output.liveWindowIds), pass)
     if (this.#placing !== pass) return
     this.#drag?.update(frame)
     if (this.#placing !== pass) return
@@ -668,11 +700,13 @@ export class FrameView {
     phone?.render(frame, output)
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
+    this.#reveal.update()
     this.#updateCoverage()
     if (pass.reportLayout || scrolled !== 0 || landing) this.#actions.layoutApplied()
   }
 
   #settled(): void {
+    this.#reveal.update()
     this.#updateCoverage()
     this.#actions.layoutApplied()
   }
@@ -692,6 +726,7 @@ export class FrameView {
     if (!nodes?.view || nodes.frame !== drag.element) return
     const view = nodes.view
     drag.letGo()
+    if (!view.visible) return
     const { rect } = view
     const start = { x: from.x - rect.x + scrolled, y: from.y - rect.y }
     this.#motion.land(drag.element, start, from.width / rect.width, () => this.#settled())
@@ -699,9 +734,11 @@ export class FrameView {
 
   /** Moves the strip if this frame does, or owes it while the pointer is down. */
   #moveStrip(output: OutputView, prev: OutputView | null, pass: RenderPass): number {
-    const lands = pass.landing !== null && output.scrollLeft !== null
-    if (!lands && !movesStrip(output, prev)) return 0
     const free = output.scrollLeft !== null && !output.scrollPinned
+    const interactive = this.#presented && this.#frame!.layers.length === 0
+    const strays = this.#scroll.listen(interactive && canPan(output) ? output : null)
+    const lands = pass.landing !== null && output.scrollLeft !== null
+    if (!strays && !lands && !movesStrip(output, prev)) return 0
     if (free && (this.#stripPressed || this.#drag)) {
       this.#scrollOwed = true
       return 0
@@ -719,9 +756,6 @@ export class FrameView {
     if (prev?.presentation !== output.presentation) {
       layer.dataset.wmPresentation = output.presentation
     }
-    if (prev?.scrollPinned !== output.scrollPinned) {
-      layer.dataset.wmScroll = output.scrollPinned ? LayerScroll.Pinned : LayerScroll.Free
-    }
     if (prev?.stripWidth !== output.stripWidth) {
       this.#strip.style.width = `${output.stripWidth ?? 0}px`
     }
@@ -732,32 +766,18 @@ export class FrameView {
    * Moves the strip to the output's scroll (0 outside Scrolling), after the windows and before
    * their slides start. The strip element keeps the target in range, so the browser never clamps
    * it. Sliding frames carry the motion and a pinned strip holds still, so then the strip jumps;
-   * otherwise it scrolls as the stylesheet says. Returns how far it moved.
+   * otherwise it follows the presentation's motion preference. Returns how far it moved.
    */
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const jumps =
-      !this.#presentation || pass.slides.length > 0 || pass.landing !== null || output.scrollPinned
-    this.#scrollTo(target, jumps ? SCROLL_JUMP : SCROLL_AS_STYLED)
+      !this.#presentation ||
+      pass.slides.length > 0 ||
+      pass.landing !== null ||
+      output.scrollPinned ||
+      pass.previous?.activeWorkspaceId !== output.activeWorkspaceId
+    this.#scroll.go(target, jumps)
     return target - pass.scrollBefore
-  }
-
-  #scrollTo(left: number, behavior: ScrollBehavior): void {
-    this.#layer.scrollTo({ left, behavior })
-    this.#scrollTarget = left
-    this.#onScroll()
-  }
-
-  #onScroll(): void {
-    const target = this.#scrollTarget
-    if (target !== null && Math.abs(this.#layer.scrollLeft - target) < 1) this.#scrollTarget = null
-  }
-
-  /** The user has stopped the strip on its way. */
-  #onScrollEnd(): void {
-    if (this.#scrollTarget === null) return
-    this.#scrollTarget = null
-    this.#actions.layoutApplied()
   }
 
   /** Writes one window; a slide it should play is queued on the pass to start after scroll. */
@@ -785,12 +805,21 @@ export class FrameView {
     const from =
       this.#presented && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
-    if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
+    const hiding = prev?.visible && !view.visible
+    if (hiding) this.#motion.stop(nodes.frame)
+    else if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     if (writeFrame(nodes, view, prev)) pass.reportLayout = true
     if (!nodes.decoration) this.#decorate(nodes)
     else if (view !== prev) nodes.decoration.update(view)
     if (from) pass.slides.push({ el: nodes.frame, from })
     if (!prev && view.visible) pass.entering.push(view.id)
+    if (!hiding) return
+    // Let the next client inherit the keyboard during its focus effect before clearing stale focus.
+    const { frame } = nodes
+    this.#actions.afterRun(() => {
+      if (frame.hidden && this.#actions.currentFrame().windows.get(view.id)?.visible === false)
+        blurWithin(frame)
+    })
   }
 
   /**
@@ -884,7 +913,10 @@ export class FrameView {
     const hit = this.#targets.hit(target)
     if (!hit) return null
     const nodes = this.#frames.get(hit.windowId)
-    return nodes && !nodes.retired && nodes.mount === this.#mounts.get(hit.windowId) ? hit : null
+    if (!nodes?.view?.visible || nodes.retired || nodes.mount !== this.#mounts.get(hit.windowId))
+      return null
+    const current = this.#actions.currentFrame().windows.get(hit.windowId)
+    return current?.visible && current.output === this.#outputId ? hit : null
   }
 
   #onClick(event: MouseEvent): void {
@@ -892,12 +924,23 @@ export class FrameView {
     if (!hit || !isAction(hit.part)) return
     if (!this.#actions.takeActivation(event, hit)) return
     event.stopPropagation()
+    const { windowId: id } = hit
     const state = TOGGLE_PARTS.get(hit.part)
-    if (state === undefined) {
-      this.#actions.close(hit.windowId)
-      return
+    if (state === undefined) return this.#actions.close(id)
+    if (state !== WindowStateKey.Minimized) return this.#actions.toggle(id, state)
+    // Minimize never raises its target. Only a keyboard user on the disappearing
+    // button needs the already focused client in this document to reclaim focus.
+    const commands: WmCommand[] = [{ kind: WmCommandKind.ToggleState, id, state }]
+    const focused = this.#actions.focusedId()
+    if (
+      focused &&
+      focused !== id &&
+      this.#frames.has(focused) &&
+      hit.element.contains(this.#doc.activeElement)
+    ) {
+      commands.push({ kind: WmCommandKind.Focus, id: focused, keepLayers: true })
     }
-    this.#actions.toggle(hit.windowId, state)
+    this.#actions.run(commands)
   }
 
   /** Double-clicking a title bar maximizes or restores its window. */
@@ -907,13 +950,34 @@ export class FrameView {
     this.#actions.toggle(hit.windowId, WindowStateKey.Maximized)
   }
 
-  #onFocusIn(event: FocusEvent): void {
-    const hit = this.hit(event.target)
-    if (!hit || this.#actions.focusedId() === hit.windowId) return
-    if (hit.part === WmPart.Control || isAction(hit.part)) {
-      return this.#revealControl(hit, event.target)
+  #onFocusIn(event: FocusEvent, signal: AbortSignal): void {
+    const target = event.target
+    const hit = this.hit(target)
+    if (!hit) return
+    const { windowId: id, part } = hit
+    if (this.#actions.focusedId() !== id) {
+      if (part === WmPart.Control || isAction(part)) this.#revealControl(hit, target)
+      else this.#actions.focus(id, this.#tookOver(event.relatedTarget, id))
     }
-    this.#actions.focus(hit.windowId, this.#tookOver(event.relatedTarget, hit.windowId))
+
+    const nodes = this.#frames.get(id)
+    const output = this.#output
+    if (!nodes?.view || !output || !isElement(target) || target === nodes.mount || !this.#canPlace)
+      return
+    const view = nodes.view
+    this.#reveal.request({
+      layer: this.#layer,
+      target,
+      view,
+      output,
+      signal,
+      current: () =>
+        this.#canPlace &&
+        this.hit(target) === hit &&
+        sameFocusPlacement(view, output, this.#actions.currentFrame()),
+      moving: () => this.#motion.moving(nodes.frame),
+      place: (command) => this.#actions.run([command]),
+    })
   }
 
   /** Leave visible controls alone. If raising the window focused its client, give Tab its target back. */
@@ -965,6 +1029,7 @@ export class FrameView {
   /** Keep live mounts and their last positions while the output has no presentation. */
   #pause(): void {
     if (this.#lifetime.reason === DOCUMENT_RETIRED) return this.#retireDocument()
+    if (this.#scroll.listen(null)) this.#scroll.go(this.#output?.scrollLeft ?? 0, true)
     const phone = this.#phone
     const phoneAbort = this.#phoneAbort
     this.#phone = null

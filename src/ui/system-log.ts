@@ -1,15 +1,5 @@
 import type { ResolvedTerminalAppearance, TerminalStyles } from '../terminal/appearance'
 
-/** Where the system writes: Console mode's terminal, or the text on Desktop mode's stage. */
-export interface SystemScreen {
-  write(bytes: Uint8Array): void | Promise<void>
-  /** A line from the page itself. */
-  notice(text: string): void
-  clear(): void
-  visibleLines(): readonly string[]
-  dispose(): void
-}
-
 const LOG_CLASS = 'wos-system-log'
 const PROPERTY = {
   Foreground: '--wos-log-foreground',
@@ -61,7 +51,7 @@ function plainClick(event: MouseEvent, doc: Document): boolean {
  * The system's messages as text on Desktop mode's stage: the last 64 KiB of this boot. It looks like
  * a terminal and takes no input. One text node holds it all, so a selection survives new lines.
  */
-export class SystemLog implements SystemScreen {
+export class SystemLog {
   readonly #root: HTMLElement
   readonly #text: Text
   readonly #events = new AbortController()
@@ -88,6 +78,7 @@ export class SystemLog implements SystemScreen {
     this.#append(this.#plain.read(bytes))
   }
 
+  /** A line from the page itself, outside the guest's terminal. */
   notice(text: string): void {
     const { data } = this.#text
     const start = data && !data.endsWith(NEWLINE) ? NEWLINE : ''

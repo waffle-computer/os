@@ -1,13 +1,11 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import type { Runtime } from '@waffle-os/runtime'
 import { rooted } from '../../src/session/disk'
-import {
-  openWaylandRuntime,
-  WAYLAND_KEYMAP_NAME,
-  WAYLAND_RUNTIME_DIR,
-  WAYLAND_SOCKET_NAME,
-} from '../../src/session/wayland'
+import { WAYLAND_RUNTIME_DIR, WAYLAND_SOCKET_NAME } from '../../src/session/etc'
+import { Phase } from '../../src/session/state'
+import { openWaylandRuntime, WAYLAND_KEYMAP_NAME } from '../../src/session/wayland'
 import { fixture } from './fixture'
+import { desktopBoot, useDesktop } from './fixtures/desktop-boot'
 
 function createMockDisplaySurface(reboundCanvases: HTMLCanvasElement[]) {
   return {
@@ -185,13 +183,99 @@ for (const component of SYMLINK_COMPONENTS) {
   })
 }
 
-test('session.openWayland returns the shared Wayland port bound for PID 1 and tears it down on close', async () => {
-  const { session } = fixture()
+test('Desktop gives PID 1 a graphics policy and shares one Wayland port for the life of the boot', async () => {
+  const { session, runtime, fs, boots, listeners } = fixture()
+  const policy = { revoke: mock(() => {}) }
+  const display = await runtime.display()
+  display.createGraphicsSession = mock(() => policy)
+  runtime.display = mock(async () => display)
+  runtime.network = mock(runtime.network)
+  fs.createReadRectsPort = mock(fs.createReadRectsPort)
+  const openWayland = mock(openWaylandRuntime)
+  useDesktop(session, { ...desktopBoot, openWayland })
   await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(boots[0]?.options?.graphics).toBe(policy)
+  expect(boots[0]?.extraHandles).toHaveLength(1)
+  expect(listeners.map((listener) => listener.name)).toEqual(['wayland-0', 'waffle-host.sock'])
   const first = session.openWayland()
   const second = session.openWayland()
   expect(second).toBe(first)
+  expect(openWayland.mock.results[0]?.value).toBe(first)
   const port = await first
   expect(await port.createKeymap(new Uint8Array(1))).toBe('mock-keymap-handle')
+  await port.openDisplay()
+  expect(openWayland).toHaveBeenCalledTimes(1)
+  expect(runtime.network).toHaveBeenCalledTimes(1)
+  expect(runtime.display).toHaveBeenCalledTimes(1)
+  expect(display.createGraphicsSession).toHaveBeenCalledTimes(1)
+  expect(fs.createReadRectsPort).toHaveBeenCalledTimes(1)
+  expect(policy.revoke).not.toHaveBeenCalled()
+  const closing = session.close()
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+  await closing
+  expect(listeners.map((listener) => listener.closes)).toEqual([1, 1])
+  expect(policy.revoke).toHaveBeenCalledTimes(1)
+  await expect(port.createKeymap(new Uint8Array(1))).rejects.toThrow('closed')
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+})
+
+test('a missing rectangle port fails Desktop before init and closes the partial listener', async () => {
+  const { session, fs, boots, listeners } = fixture()
+  useDesktop(session)
+  fs.createReadRectsPort = async () => {
+    throw new Error('Rectangle ports unavailable')
+  }
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.message).toContain('Rectangle ports unavailable')
+  expect(boots).toBeEmpty()
+  expect(listeners).toEqual([{ name: 'wayland-0', closes: 1 }])
   await session.close()
+})
+
+test('closing during Desktop graphics setup joins the opener and retires its port without booting init', async () => {
+  const { session, runtime, boots, listeners } = fixture()
+  useDesktop(session)
+  const requested = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const display = runtime.display
+  runtime.display = async () => {
+    requested.resolve()
+    await finish.promise
+    return display()
+  }
+  const opening = session.open()
+  try {
+    await Promise.race([opening, requested.promise])
+    expect(session.state.phase).toBe(Phase.Booting)
+    await expect(session.openWayland()).rejects.toThrow('unavailable')
+  } finally {
+    const closing = session.close()
+    finish.resolve()
+    await Promise.all([opening, closing])
+  }
+  expect(boots).toBeEmpty()
+  expect(listeners).toEqual([{ name: 'wayland-0', closes: 1 }])
+  expect(session.state.phase).toBe(Phase.Closed)
+})
+
+test('a Desktop reset retires the old port and boots a fresh display and window', async () => {
+  const { session, boots, listeners } = fixture()
+  useDesktop(session)
+  await session.open()
+  const first = await session.openWayland()
+  const resetting = session.resetHome()
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+  await resetting
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(await session.openWayland()).not.toBe(first)
+  await expect(first.createKeymap(new Uint8Array(1))).rejects.toThrow('closed')
+  expect(boots).toHaveLength(2)
+  expect(boots[1]?.extraHandles).toHaveLength(1)
+  expect(boots[1]?.options?.graphics).toBeDefined()
+  expect(boots[1]?.options?.graphics).not.toBe(boots[0]?.options?.graphics)
+  expect(listeners.map((listener) => listener.closes)).toEqual([1, 1, 0, 0])
+  await session.close()
+  expect(listeners.map((listener) => listener.closes)).toEqual([1, 1, 1, 1])
 })

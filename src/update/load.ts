@@ -120,7 +120,7 @@ function failedDownloads(error: unknown): readonly Promise<string | undefined>[]
   )
 }
 
-export async function requiredLoad<T>(
+async function watchImport<T>(
   owner: Owner,
   load: () => Promise<T>,
   signal?: AbortSignal,
@@ -136,3 +136,44 @@ export async function requiredLoad<T>(
     throw new FailedLoad(error, within(checked, DEADLINE_MS), checked, () => evidence.close())
   }
 }
+
+/**
+ * The first failed import supplies the message. Any required sibling can still prove an update.
+ * Bound the whole attempt from that first failure, even if a sibling never finishes importing.
+ */
+export async function requiredTogether<const T extends readonly Promise<unknown>[]>(
+  owner: AbortController,
+  loads: T,
+) {
+  try {
+    return await Promise.all(loads)
+  } catch (first) {
+    const proof = Promise.withResolvers<boolean>()
+    const stop = () => {
+      owner.abort()
+      proof.resolve(false)
+    }
+    const checks = loads.map((load) =>
+      load.catch(async (cause: unknown) => {
+        if (cause instanceof FailedLoad && (await cause.late)) proof.resolve(true)
+      }),
+    )
+    void Promise.all(checks).then(() => proof.resolve(false))
+    const late = within(proof.promise, CHECK_LIMIT_MS).finally(stop)
+    if (!(first instanceof FailedLoad))
+      throw new FailedLoad(first, Promise.resolve(false), late, stop)
+    throw new FailedLoad(first.error, Promise.race([first.verified, late]), late, stop)
+  }
+}
+
+/** A kernel failure names the file directly. Only a new build's missing-file response permits reload. */
+function checkRuntimeFile(error: Error & { readonly url: string }, signal: AbortSignal) {
+  const id = documentId()
+  if (!id || signal.aborted || !assetPath(error.url, location.origin)) return
+  const stop = new AbortController()
+  const check = changed(error.url, id, AbortSignal.any([signal, stop.signal]))
+  const late = within(check, CHECK_LIMIT_MS).finally(() => stop.abort())
+  return new FailedLoad(error, within(late, DEADLINE_MS), late, () => stop.abort())
+}
+
+export const requiredLoad = Object.assign(watchImport, { file: checkRuntimeFile })

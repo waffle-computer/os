@@ -1,32 +1,39 @@
 import { computeWorkArea } from './geometry'
-import type { WmWindow } from './model'
-import { moveBefore } from './order'
-import type { OutputState } from './outputs'
-import { WM_SNAPSHOT_VERSION, type WmSnapshotWindow, type WmStateSnapshot } from './snapshot'
 import type { SerializedSplit } from './layout-tiling'
+import type { OutputState, WorkspaceState } from './outputs'
+import {
+  WM_SNAPSHOT_VERSION,
+  type WmSnapshotOutput,
+  type WmSnapshotWindow,
+  type WmStateSnapshot,
+} from './snapshot'
 import type { WmState } from './state'
 
-/** What a later session restores: the windows that have a restore key, and their outputs. */
+/** Only restore keys cross boots. Even empty workspaces keep their identity and position. */
 export function serializeState(state: WmState): WmStateSnapshot {
   const keyOf = (id: string) => state.windows.get(id)?.restoreKey ?? null
   const windows = state.windowsOf(state.windowIds).filter((win) => win.restoreKey !== null)
   return {
     version: WM_SNAPSHOT_VERSION,
-    shell: state.shell,
     outputs: Array.from(state.outputs.values(), (output) => ({
       id: output.id,
       layout: output.layout,
-      tiling: output.tiling.toJSON(keyOf),
+      activeWorkspaceId: output.selected.id,
+      workspaces: output.workspaces.map((space) => ({
+        id: space.id,
+        tiling: space.tiling.toJSON(keyOf),
+      })),
     })),
     windows: windows.map((win) => {
-      const output = state.outputOf(win)
+      const space = state.workspaceOf(win)
       return {
         restoreKey: win.restoreKey!,
         output: win.output,
+        workspaceId: space.id,
         kind: win.kind,
-        rect: output.floating.getRect(win.id) ?? null,
+        rect: space.floating.getRect(win.id) ?? null,
         requested: win.requested,
-        scrollFraction: output.scroll.get(win.id) ?? null,
+        scrollFraction: space.scroll.get(win.id) ?? null,
       }
     }),
     focusOrder: state.recentIds.map(keyOf).filter((key) => key !== null),
@@ -37,43 +44,42 @@ function rankOf(keys: readonly string[]): ReadonlyMap<string, number> {
   return new Map(keys.map((key, rank) => [key, rank]))
 }
 
-/**
- * Placements from a restored snapshot that wait for their windows. Each is applied once, to the
- * first window that shows up with its restore key, until `discard()`.
- */
+/** Each saved placement applies once, to the first window that presents its restore key. */
 export class SessionRestore {
   readonly #state: WmState
-  /** Moves a window to another output. */
-  readonly #relocate: (win: WmWindow, to: OutputState) => void
   readonly #windows = new Map<string, WmSnapshotWindow>()
-  readonly #tiling = new Map<string, SerializedSplit>()
+  readonly #tiling = new Map<WorkspaceState, SerializedSplit>()
   #focusRank: ReadonlyMap<string, number> = new Map()
   #windowRank: ReadonlyMap<string, number> = new Map()
 
-  constructor(state: WmState, relocate: (win: WmWindow, to: OutputState) => void) {
+  constructor(state: WmState) {
     this.#state = state
-    this.#relocate = relocate
   }
 
   get pending(): boolean {
-    return this.#windows.size > 0 || this.#tiling.size > 0
+    return this.#windows.size > 0
   }
 
   install(snapshot: WmStateSnapshot): void {
     this.discard()
     for (const win of snapshot.windows) this.#windows.set(win.restoreKey, win)
-    for (const output of snapshot.outputs) {
-      if (output.tiling) this.#tiling.set(output.id, output.tiling)
-    }
     this.#focusRank = rankOf(snapshot.focusOrder)
     this.#windowRank = rankOf(snapshot.windows.map((win) => win.restoreKey))
-    const state = this.#state
-    state.shell = snapshot.shell
     for (const entry of snapshot.outputs) {
-      const output = state.outputs.get(entry.id)
-      if (output) output.layout = entry.layout
+      const output = this.#state.outputs.get(entry.id)
+      if (output) this.#installOutput(output, entry)
     }
-    for (const id of state.windowIds) this.apply(id)
+    for (const id of this.#state.windowIds) this.apply(id)
+  }
+
+  #installOutput(output: OutputState, saved: WmSnapshotOutput): void {
+    output.restoreWorkspaces(saved, (ids) => {
+      for (const win of this.#state.windowsOf(ids)) this.#state.relocate(win, output)
+    })
+    if (!this.pending) return
+    for (const { id, tiling } of saved.workspaces) {
+      if (tiling) this.#tiling.set(output.workspace(id)!, tiling)
+    }
   }
 
   discard(): void {
@@ -83,69 +89,67 @@ export class SessionRestore {
     this.#windowRank = new Map()
   }
 
-  /** Puts window `id` where the snapshot had it, if one waits for it. */
   apply(id: string): void {
     const state = this.#state
     const win = state.windows.get(id)
-    const placement = win?.restoreKey ? this.#take(win.restoreKey) : undefined
-    if (!win || !placement) return
-    const placed = state.outputs.get(placement.output)
-    if (placed && placed.id !== win.output) this.#relocate(win, placed)
-    const moved = state.windows.get(id)!
-    state.windows.set(id, { ...moved, requested: placement.requested })
-    const output = state.outputOf(moved)
-    const next = this.#follower(placement.restoreKey, output.order)
-    if (next !== undefined) output.order = moveBefore(output.order, id, next)
+    const saved = win?.restoreKey ? this.#windows.get(win.restoreKey) : undefined
+    if (!win || !saved) return
+    this.#windows.delete(saved.restoreKey)
+    const output = state.outputs.get(saved.output) ?? state.outputOf(win)
+    const destination = output.id === saved.output ? output.workspace(saved.workspaceId) : undefined
+    const space = destination ?? output.selected
+    state.workspaceOf(win).leave(id)
+    state.windows.set(id, {
+      ...win,
+      output: output.id,
+      workspaceId: space.id,
+      requested: saved.requested,
+    })
+    space.join(id, saved.requested.minimized, false)
+    space.windowIds = this.#ordered(space.windowIds, this.#windowRank)
+    space.recent = this.#ordered(space.recent, this.#focusRank)
     const work = computeWorkArea(output.viewport)
-    if (placement.rect) output.floating.placeRestored(id, placement.rect, work, moved.constraints)
-    if (placement.scrollFraction !== null) output.scroll.set(id, placement.scrollFraction)
-    this.#applyTiling(output)
+    if (saved.rect) space.floating.placeRestored(id, saved.rect, work, win.constraints)
+    if (saved.scrollFraction !== null) space.scroll.set(id, saved.scrollFraction)
+    this.#applyTiling(output, space)
     this.#applyFocus()
+    if (!this.pending) this.discard()
   }
 
-  #take(restoreKey: string): WmSnapshotWindow | undefined {
-    const placement = this.#windows.get(restoreKey)
-    this.#windows.delete(restoreKey)
-    return placement
+  #rank(id: string, ranks: ReadonlyMap<string, number>): number {
+    const key = this.#state.windows.get(id)?.restoreKey
+    return key ? (ranks.get(key) ?? ranks.size) : ranks.size
   }
 
-  #keyOf(id: string): string | null {
-    return this.#state.windows.get(id)?.restoreKey ?? null
+  #ordered(ids: readonly string[], ranks: ReadonlyMap<string, number>): readonly string[] {
+    return ids.toSorted((a, b) => this.#rank(a, ranks) - this.#rank(b, ranks))
   }
 
-  /** Rebuilds the output's split tree from the pending one, then appends windows it lacks. */
-  #applyTiling(output: OutputState): void {
-    const pending = this.#tiling.get(output.id)
+  /** Never accept a leaf from another workspace or a minimized client. */
+  #applyTiling(output: OutputState, space: WorkspaceState): void {
+    const pending = this.#tiling.get(space)
     if (!pending) return
     const keyToId = new Map<string, string>()
-    for (const { id, restoreKey } of this.#state.windowsOf(output.order)) {
+    const order = space.order
+    for (const { id, restoreKey } of this.#state.windowsOf(order)) {
       if (restoreKey !== null) keyToId.set(restoreKey, id)
     }
-    output.tiling.replaceFromJSON(pending, (key) => keyToId.get(key) ?? null)
-    if (output.tiling.root === null) return
+    space.tiling.replaceFromJSON(pending, (key) => keyToId.get(key) ?? null)
+    if (space.tiling.root === null) return
     const work = computeWorkArea(output.viewport)
-    for (const id of output.order) output.tiling.insert(id, null, work)
+    for (const id of order) space.tiling.insert(id, null, work)
   }
 
-  /** The first of the windows `ids` that the snapshot has after the one `restoreKey` names. */
-  #follower(restoreKey: string, ids: readonly string[]): string | undefined {
-    const rank = this.#windowRank.get(restoreKey) ?? Infinity
-    return ids.find((id) => (this.#windowRank.get(this.#keyOf(id) ?? '') ?? -1) > rank)
-  }
-
-  /**
-   * The window the snapshot had focused last, of those that are back, has keyboard focus. Windows
-   * it does not rank keep their place after the ones it does.
-   */
+  /** Only the front of a selected workspace can recover global keyboard focus. */
   #applyFocus(): void {
-    const state = this.#state
-    const unranked = this.#focusRank.size
-    const rank = (id: string) => this.#focusRank.get(this.#keyOf(id) ?? '') ?? unranked
-    const recent = state.recentIds.toSorted((a, b) => rank(a) - rank(b))
-    for (const output of state.outputs.values()) {
-      output.recent = recent.filter((id) => state.windows.get(id)!.output === output.id)
+    let best = this.#focusRank.size
+    for (const output of this.#state.outputs.values()) {
+      const front = output.recent[0]
+      if (front === undefined) continue
+      const rank = this.#rank(front, this.#focusRank)
+      if (rank >= best) continue
+      best = rank
+      this.#state.activeId = output.id
     }
-    const [front] = recent
-    if (front !== undefined) state.activeId = state.windows.get(front)!.output
   }
 }

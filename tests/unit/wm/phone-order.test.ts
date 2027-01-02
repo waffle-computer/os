@@ -3,13 +3,12 @@ import {
   DEFAULT_VIEWPORT,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowStateKey,
   WmCommandKind,
   type WmCommand,
 } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { addTerminal, type ViewHarness } from './harness'
+import { addTerminal, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 import {
   HANDLE_Y,
   MID_X,
@@ -541,10 +540,7 @@ describe('Phone handle switch', () => {
     wide.engine.frame.flush()
     expect(visible(wide)).toEqual(['t1', 't2', 't3'])
 
-    const console = phone('t1', 't2', 't3')
-    holdHandle(console, { x: MID_X + 100, y: HANDLE_Y })
-    console.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    console.engine.frame.flush()
-    expect(visible(console)).toEqual(['t3'])
+    batch(wide, { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT })
+    expect(visible(wide)).toEqual(['t3'])
   })
 })

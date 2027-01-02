@@ -1,3 +1,4 @@
+import { catalogProgram } from './fixtures/catalog-program'
 import { expect, test } from 'bun:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
@@ -25,28 +26,7 @@ const ARCHIVE = createDeterministicTarGz([MEMBER])
 const SELECTION = ['python', 'btop']
 const TARBALL = 'btop-home-defaults.tgz'
 
-function executable(id: string) {
-  const output = { bytes: id.length, sha256: sha256Hex(id) }
-  const prepared = {
-    revision: 5,
-    output,
-    source: output,
-    profile: 'ordinary' as const,
-    fork: null,
-    functions: [],
-  }
-  const wasm = `${id}.wasm`
-  const program = {
-    id,
-    path: `/usr/bin/${id}`,
-    target: 'wasm32-wasip1-threads',
-    aliases: ['/bin/' + id],
-    wasm,
-    prepared,
-  }
-  const artifact = { filename: wasm, mediaType: 'application/wasm', ...output }
-  return { program, artifact }
-}
+const executable = (id: string) => catalogProgram(id, { bytes: id.length, sha256: sha256Hex(id) })
 
 function archive(name: string, filename: string, mountPath: string, bytes: Uint8Array) {
   const artifact = {
@@ -70,20 +50,20 @@ const python = executable('python')
 const stdlib = archive('stdlib', 'python-stdlib.tgz', '/', Buffer.from('stdlib'))
 const PYTHON: CatalogFamily = {
   name: 'python',
-  programs: [{ ...python.program, argv0: '/cross-build/python.wasm' }],
-  artifacts: [python.artifact, stdlib.artifact],
+  programs: [python.program],
+  artifacts: python.artifacts.concat(stdlib.artifact),
   payloads: [stdlib.payload],
   requires: [],
 }
 
 function fixture(bytes = ARCHIVE) {
-  const { program, artifact: wasm } = executable('btop')
+  const { program, artifacts } = executable('btop')
   const { payload, artifact } = archive('home-defaults', TARBALL, '/etc/skel', bytes)
   const btop = {
     name: 'btop',
     programs: [program],
     payloads: [payload],
-    artifacts: [wasm, artifact],
+    artifacts: artifacts.concat(artifact),
     requires: [],
   }
   const families: CatalogFamily[] = [PYTHON, btop]
@@ -100,6 +80,7 @@ function fixture(bytes = ARCHIVE) {
       waffleHostInterface: HOST_INTERFACE,
     },
     baseFamilies: [],
+    shellFamilies: [],
     families,
   } satisfies ProgramReleaseCatalog
   const requests: string[] = []
@@ -136,7 +117,11 @@ test('only approved text enters the page and stays outside image identity and do
   const payloadContent = Object.fromEntries(
     Object.entries(payloads).map(([key, { url: _url, ...descriptor }]) => [key, descriptor]),
   )
-  const layout = { ...rest, payloads: payloadContent }
+  const units = rest.units.map(({ receipt: { copies, ...prepared }, ...unit }) => {
+    expect(copies).toEqual([])
+    return { ...unit, receipt: prepared }
+  })
+  const layout = { ...rest, units, payloads: payloadContent }
   expect(requests).toEqual([RELEASE_BASE + TARBALL])
   expect(homeDefault).toEqual({ path: PATH, text: TEXT })
   expect(id).toBe(sha256Hex(JSON.stringify(layout)))
@@ -164,7 +149,7 @@ const invalid: [string, (input: Fixture) => void][] = [
     'executable name',
     ({ program, btop }) => {
       program.wasm = 'other.wasm'
-      btop.artifacts[0]!.filename = program.wasm
+      Object.assign(btop.artifacts[0]!, { filename: program.wasm })
     },
   ],
   [

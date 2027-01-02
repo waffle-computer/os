@@ -1,0 +1,59 @@
+/* Inlined with the tokens. POST and the interactive menu use the same action button. */
+.wos-tui-ali,
+.wos-tui-ab,
+.wos-tui-btn {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  box-sizing: border-box;
+  background: transparent;
+  color: var(--theme-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.wos-tui-ab {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ch;
+  text-align: left;
+}
+
+.wos-tui-ab-static {
+  color: inherit;
+  cursor: default;
+}
+
+.wos-tui-ab-hotkey {
+  flex-shrink: 0;
+  color: var(--theme-text);
+}
+
+button.wos-tui-ab:focus-visible {
+  outline: 1px solid var(--theme-focused-foreground);
+  outline-offset: 2px;
+}
+
+button.wos-tui-ab:disabled,
+button.wos-tui-ab:disabled .wos-tui-ab-hotkey {
+  cursor: wait;
+  color: var(--theme-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.wos-tui-ab:enabled:hover {
+    text-decoration: underline;
+  }
+}
+
+@media (any-pointer: coarse), (max-width: 520px) {
+  button.wos-tui-ali,
+  button.wos-tui-ab,
+  button.wos-tui-btn {
+    min-height: var(--theme-touch-target);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}

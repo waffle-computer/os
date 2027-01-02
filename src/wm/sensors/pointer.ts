@@ -2,6 +2,7 @@ import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contr
 import { WmCommandKind, type BeginResizeCommand, type WmCommand } from '../engine/commands'
 import type { Point } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
+import type { ExclusiveInput } from './exclusive-input'
 import { isAction, PART_CLICK, WmPart, type PartHit } from './parts'
 
 /** Activation constraints for window drags (dnd-kit `PointerSensor` style). */
@@ -44,7 +45,7 @@ export const DomPointer = {
 } as const
 
 const LISTENED: readonly string[] = Object.values(PointerDomEvent)
-/** Nothing here cancels a wheel, so the strip scrolls without waiting for this page's scripts. */
+/** This document listener only shields a drag. The free desktop strip claims its own wheel input. */
 const PASSIVE: ReadonlySet<string> = new Set([PointerDomEvent.Wheel])
 
 /** What sensors need from the engine; `WmEngine` satisfies it structurally. */
@@ -106,6 +107,7 @@ export interface PointerWindows {
 }
 
 export interface PointerSensorOptions {
+  readonly exclusive: ExclusiveInput
   readonly engine: SensorEngine
   readonly windows: PointerWindows
   readonly clock: FrameClock
@@ -270,6 +272,7 @@ function distance(from: Point, to: Point): number {
 export class PointerSensor implements EventListenerObject {
   readonly #doc: Document
   readonly #engine: SensorEngine
+  readonly #exclusive: ExclusiveInput
   readonly #windows: PointerWindows
   readonly #clock: FrameClock
   readonly #timers: SensorTimers
@@ -280,12 +283,13 @@ export class PointerSensor implements EventListenerObject {
   #grab: Grab | null = null
   #suppressClickIn: string | null = null
   /** Clicks this binding admitted in capture, keyed by the part that can act on them. */
-  readonly #clicks = new WeakMap<PartHit, MouseEvent>()
+  #clicks = new WeakMap<PartHit, MouseEvent>()
   #disposed = false
 
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#engine = options.engine
+    this.#exclusive = options.exclusive
     this.#windows = options.windows
     this.#clock = options.clock
     this.#timers = options.timers
@@ -307,7 +311,18 @@ export class PointerSensor implements EventListenerObject {
     return gesture?.phase === GesturePhase.Resize
   }
 
+  /** Unlike Escape, a handoff will not see the rest of the press or its click. */
+  suspend(): void {
+    this.#releaseCapture()
+    this.#grab = null
+    this.#tracked = null
+    this.#clicks = new WeakMap()
+    this.cancel()
+    if (this.#pressed !== null) this.#release(this.#pressed, false)
+  }
+
   handleEvent(event: Event): void {
+    if (this.#exclusive.active) return
     switch (event.type) {
       case PointerDomEvent.PointerDown:
         return this.#onDown(event as PointerEvent)
@@ -390,6 +405,7 @@ export class PointerSensor implements EventListenerObject {
     const tracked = this.#tracked
     if (
       this.#disposed ||
+      this.#exclusive.active ||
       this.#locked ||
       !tracked?.down ||
       tracked.hit?.part !== WmPart.Body ||
@@ -747,6 +763,7 @@ export class PointerSensor implements EventListenerObject {
    * comes after Ghostty has read the tap, because the pick can move what is under the finger.
    */
   #onTap(event: PointerEvent): void {
+    if (this.#exclusive.active) return
     const tracked = this.#tracked
     if (!isTouch(event) || tracked?.pointerId !== event.pointerId || !tracked.still) return
     const hit = this.#windows.hit(event.target)
@@ -952,7 +969,7 @@ export class PointerSensor implements EventListenerObject {
     const padding = this.#isPadding(event, hit)
     const grabbed = this.#fromGrab
     if (grabbed) event.stopPropagation()
-    if (chrome || padding || grabbed) event.preventDefault()
+    if (chrome || isAction(hit.part) || padding || grabbed) event.preventDefault()
   }
 
   /** The menu that another button opens would take the pointer away from the window it holds. */

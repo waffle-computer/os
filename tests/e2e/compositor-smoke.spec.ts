@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
-import { command, start } from './console'
-import { isGpuReplayUrl } from './desktop'
+import { command, screen } from './console'
+import { isGpuReplayUrl, openDesktop } from './desktop'
 import { current, test } from './workspace'
 
 test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, and zero GPU replay fetch', async ({
@@ -11,9 +11,10 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
     requestedUrls.push(request.url())
   })
 
-  await start(page)
+  await openDesktop(page)
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
 
-  // Before any Wayland surface maps, neither the display worker nor GPU replay chunk should load.
+  // Desktop opens its display before the first client, but SHM needs no GPU replay.
   expect(requestedUrls.some((url) => isGpuReplayUrl(url))).toBe(false)
 
   const sessionHandle = await current(page)

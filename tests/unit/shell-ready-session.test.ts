@@ -9,6 +9,7 @@ import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-start
 import { HaltReason, Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import { localDisplay } from './fixtures/terminal-display'
 
 const encode = (text: string) => new TextEncoder().encode(text)
 const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
@@ -33,16 +34,17 @@ async function init({ hostHub }: Harness): Promise<MockLocalClient> {
 /** Opens a terminal window; `exited` settles when the session reports its shell gone. */
 async function opened(
   { session, boots }: Harness,
-  peer: MockLocalClient,
+  peer?: MockLocalClient,
   onFailed?: Parameters<Harness['session']['openExtraTerminal']>[1]['onFailed'],
 ) {
   const exited = Promise.withResolvers<void>()
+  const output = localDisplay()
   const port = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: exited.resolve, onFailed },
+    { output, onExited: exited.resolve, onFailed },
   )
-  await peer.readLine() // open-tty
-  return { port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
+  await peer?.readLine() // open-tty
+  return { output, port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
 }
 
 function report(
@@ -197,7 +199,7 @@ test('a failure that arrives after another shell started names no missing file',
   await using shells = await failingShells()
   const shown = Promise.withResolvers<void>()
   const late = await shells.open()
-  late.port.io.output = () => shown.promise
+  late.output.write = () => shown.promise
   try {
     late.tty.pushOutput(encode('still drawing'))
     shells.runtimeError(missing(RuntimeFileFailure.REFUSED))
@@ -212,16 +214,32 @@ test('a failure that arrives after another shell started names no missing file',
   expect(await late.file).toBeUndefined()
 })
 
-test('input that opens at its deadline is no sign of a started shell', async () => {
-  await using shells = await failingShells()
+test('the input deadline reports no shell start and a later init disconnect settles as Ended', async () => {
+  const harness = await booted()
+  const started = mock(() => {})
+  harness.session.onShellStarted = started
   jest.useFakeTimers()
   try {
-    const { port } = await shells.open()
+    // Leave open-tty queued so the clock cannot expire a socket write in flight.
+    const { port, tty, exited } = await opened(harness)
+    const { ready } = port.io
+    const sent = port.io.send(COMMAND)
     jest.advanceTimersByTime(LONG)
-    expect(port.io.readiness).toBe(ShellReadiness.Ready)
-    expect(shells.started).not.toHaveBeenCalled()
+    await sent
+    expect(tty.writes).toEqual([COMMAND])
+    expect(port.io.readiness).toBe(ShellReadiness.Starting)
+    expect(started).not.toHaveBeenCalled()
+
+    const peer = await init(harness)
+    await peer.readLine() // queued open-tty
+    peer.close()
+    expect(await ready).toBe(ShellReadiness.Ended)
+    await exited
+    await port.io.send(COMMAND)
+    expect(tty.writes).toEqual([COMMAND])
   } finally {
     jest.useRealTimers()
+    await halt(harness)
   }
 })
 
@@ -368,28 +386,34 @@ function parking({ fs, options }: Harness) {
 /** Longer than any wait for a prompt. */
 const LONG = 10 * 60_000
 
-test('no shell becomes ready while parked; each has its own wait left afterwards', async () => {
+test('parking pauses the input deadline for each silent shell, including one opened while parked', async () => {
   jest.useFakeTimers()
   const harness = await booted()
-  const peer = await init(harness)
   const setParked = parking(harness)
   try {
-    const before = (await opened(harness, peer)).port.io
+    const before = await opened(harness)
     setParked(true)
-    const during = (await opened(harness, peer)).port.io
-    const shells = [harness.session.console, before, during]
-    const readiness = () => shells.map((shell) => shell.readiness)
+    const during = await opened(harness)
+    const shells = [harness.session.console, before.port.io, during.port.io]
+    const terminals = [harness.boots[0]!.consoleHandle, before.tty, during.tty]
+    const sent = [
+      harness.session.writeInput(COMMAND),
+      before.port.io.send(COMMAND),
+      during.port.io.send(COMMAND),
+    ]
     jest.advanceTimersByTime(LONG)
-    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Starting))
+    await harness.session.writeReply(ANSWER)
+    expect(terminals.map((tty) => tty.writes)).toEqual([[ANSWER], [], []])
 
     setParked(false)
-    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Starting))
     jest.advanceTimersByTime(LONG)
-    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Ready))
+    await Promise.all(sent)
+    expect(terminals.map((tty) => tty.writes)).toEqual([[ANSWER, COMMAND], [COMMAND], [COMMAND]])
+    for (const shell of shells) expect(shell.readiness).toBe(ShellReadiness.Starting)
   } finally {
     jest.useRealTimers()
+    await halt(harness)
   }
-  await halt(harness)
 })
 
 test('a parked session keeps held input for the prompt, and closing it ends the shell', async () => {

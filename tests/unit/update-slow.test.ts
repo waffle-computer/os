@@ -5,28 +5,23 @@ import { AssetLoadError } from '../../src/terminal/asset'
 import { requiredLoad } from '../../src/update/load'
 import { CHECK_LIMIT_MS, DEADLINE_MS } from '../../src/update/verify'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
+import { installPageGlobals } from './fixtures/page-globals'
 
 const origin = 'https://os.example'
 const file = '/assets/ghostty-vt-ejKoQTsH.wasm'
-const original = {
-  document: globalThis.document,
-  window: globalThis.window,
-  location: globalThis.location,
-}
 
 beforeEach(() => {
-  Object.assign(globalThis, {
+  installPageGlobals({
     document: new EventTarget(),
     window: new EventTarget(),
     location: { origin },
   })
-  markBuiltPage(PageLoad.Console, [file])
+  markBuiltPage(PageLoad.TextTerminal, [file])
   jest.useFakeTimers()
 })
 
 afterEach(() => {
   jest.useRealTimers()
-  Object.assign(globalThis, original)
 })
 
 async function settle() {
@@ -47,7 +42,7 @@ async function slowCheck() {
   )
   const error = new AssetLoadError(new Error('HTTP 404'), [Promise.resolve(origin + file)])
   const failure = await requiredLoad(
-    PageLoad.Console,
+    PageLoad.TextTerminal,
     () => Promise.reject(error),
     owner.signal,
   ).catch((cause: unknown) => cause)
@@ -101,4 +96,19 @@ test.each(['owner', 'failure'] as const)('the %s cancels a running check', async
   expect(check?.aborted).toBe(true)
   expect(answers).toEqual({ verified: false, late: false })
   expect(jest.getTimerCount()).toBe(0)
+})
+
+test('a kernel script error needs a confirmed same-origin build change', async () => {
+  using request = spyOn(globalThis, 'fetch')
+  request.mockImplementation(fakeFetch(async (url) => missingFrom(url)))
+  const signal = new AbortController().signal
+  const error = Object.assign(new Error('Missing kernel script'), {
+    url: origin + '/assets/machine-AbCdEf12.js',
+  })
+  const failure = requiredLoad.file(error, signal)
+  expect(failure?.error).toBe(error)
+  expect(await failure?.verified).toBe(true)
+  error.url = 'https://elsewhere.example/assets/machine-AbCdEf12.js'
+  expect(requiredLoad.file(error, signal)).toBeUndefined()
+  expect(request).toHaveBeenCalledTimes(1)
 })

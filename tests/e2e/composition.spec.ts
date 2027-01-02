@@ -10,7 +10,7 @@ import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
 import { runOnceAcrossWorkers } from './warm-coordinator'
 import { SEED_DIR_ENV } from './warm-profile'
-import { typeLikeAMac } from './workspace'
+import { typeLikeAMac } from '../mac-keyboard'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'

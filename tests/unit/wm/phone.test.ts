@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { CardLook, DEFAULT_VIEWPORT, MAIN_OUTPUT, ShellMode, WmCommandKind } from '../../../src/wm'
+import { CardLook, DEFAULT_VIEWPORT, MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 import {
@@ -571,18 +571,16 @@ describe('Phone motion', () => {
 })
 
 describe('Lazy PhoneView construction', () => {
-  test('never constructs PhoneView on desktop Windows or Console Kiosk and disposes cleanly', () => {
-    for (const shell of [ShellMode.Desktop, ShellMode.Console]) {
-      const h = createViews({ shell })
-      h.mount(addTerminal('t1'))
-      expect(find(h, 'wos-home-handle')).toBeNull()
-      expect(find(h, 'wos-overview')).toBeNull()
-      expect(h.views.toggleOverview()).toBe(false)
-      expect(h.views.cardLook).toBe(CardLook.Stacked)
-      h.presentation.abort()
-      h.abort.abort()
-      expect(h.root.children).toEqual([])
-    }
+  test('desktop windows skip PhoneView and dispose cleanly', () => {
+    const h = createViews()
+    h.mount(addTerminal('t1'))
+    expect(find(h, 'wos-home-handle')).toBeNull()
+    expect(find(h, 'wos-overview')).toBeNull()
+    expect(h.views.toggleOverview()).toBe(false)
+    expect(h.views.cardLook).toBe(CardLook.Stacked)
+    h.presentation.abort()
+    h.abort.abort()
+    expect(h.root.children).toEqual([])
   })
 
   test('desktop frames keep enter/exit animations and arrange announcements without PhoneView', () => {

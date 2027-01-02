@@ -126,7 +126,7 @@ for (const failed of [false, true]) {
     const { session, fs } = harness
     await session.open()
     if (failed)
-      fs.flush = async () => {
+      fs.sync = async () => {
         throw new Error('Save failed.')
       }
     await session.close()

@@ -4,8 +4,9 @@ import type { ProcessFiles } from '../../src/session/terminals/login-shell'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
 
-const TITLE = 'Terminal 1'
 const SIZE = { cols: 100, rows: 30 }
 const encode = (text: string) => new TextEncoder().encode(text)
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -54,7 +55,7 @@ afterEach(async () => {
   }
 })
 
-async function boot(processes: Processes = new Map(), title: string | null = TITLE) {
+async function boot(processes: Processes = new Map(), desktop = true) {
   const harness = fixture()
   running.push(harness)
   const { session, fs, boots } = harness
@@ -66,11 +67,15 @@ async function boot(processes: Processes = new Map(), title: string | null = TIT
       path === '/proc' ? files.root(path, options) : root(path, options),
   })
   const printed: string[] = []
-  session.firstWindowTitle = title ?? undefined
-  session.output = (bytes) => void printed.push(decode(bytes))
+  const first = firstDisplay(SIZE)
+  if (desktop) {
+    session.desktop = desktopBoot
+    session.prepareFirstShell = async () => first.display
+  }
+  session.output = { write: (bytes) => void printed.push(decode(bytes)) }
   await session.open()
   const { consoleHandle: console, extraHandles } = boots[0]!
-  return { ...harness, console, tty: extraHandles[0]!, extraHandles, printed }
+  return { ...harness, first, console, tty: extraHandles[0]!, extraHandles, printed }
 }
 type Booted = Awaited<ReturnType<typeof boot>>
 
@@ -111,12 +116,11 @@ async function terminalLines({ hostHub }: Booted) {
 }
 
 /** The first window, as its view opens. */
-function show({ session }: Booted) {
-  const seen: string[] = []
+function show({ session, first: { display, seen } }: Booted) {
   const news: string[] = []
   const exited = Promise.withResolvers<void>()
   const port = session.firstShell!.open(SIZE, {
-    output: (bytes) => void seen.push(decode(bytes)),
+    output: display,
     onFailed: (message) => void news.push(message),
     onExited: () => {
       news.push('exited')
@@ -125,6 +129,27 @@ function show({ session }: Booted) {
   })
   return { port, seen, news, exited: exited.promise }
 }
+
+test('Console gives init one login on /dev/console and reports its exit', async () => {
+  const booted = await boot(new Map(), false)
+  const { console, session, extraHandles, printed } = booted
+  const exited = Promise.withResolvers<void>()
+  session.onPrimaryExited = () => exited.resolve()
+  const { peer, tty } = await init(booted)
+  expect(tty).toBe('/dev/console')
+  expect(extraHandles).toBeEmpty()
+  expect(session.firstShell).toBeUndefined()
+  const primary = { ...console, slavePath: tty }
+  report(peer, 'tty-started', primary)
+  console.pushOutput(encode(PROMPT))
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await session.writeInput(encode('exit\r'))
+  expect(console.writes.map(decode)).toEqual(['exit\r'])
+  expect(printed).toEqual([PROMPT])
+  report(peer, 'tty-exited', primary, { pid: 7, status: 0 })
+  await exited.promise
+  expect(console.drained).toBe(true)
+})
 
 test('init gets a terminal of its own for the first window, and the console only prints', async () => {
   const booted = await boot()
@@ -152,8 +177,17 @@ test('a window that is there first has its size before the shell starts', async 
   const { peer } = await init(booted)
   const { port, seen } = show(booted)
   expect(booted.tty.resizes.at(-1)).toEqual(SIZE)
+  const query = '\x1b[6n'
+  const reply = encode('\x1b[1;1R')
+  booted.console.pushOutput(encode(query))
+  await until(() => seen.includes(query))
+  await booted.first.answer(reply)
+  expect(booted.console.writes).toEqual([reply])
+  expect(booted.tty.writes).toBeEmpty()
   report(peer, 'tty-started', booted.tty)
   await port
+  expect(booted.first.answer(reply)).toBeUndefined()
+  expect(seen).toBeEmpty()
   booted.tty.pushOutput(encode(PROMPT))
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ready)
   expect(seen).toEqual([PROMPT])
@@ -170,7 +204,10 @@ test('closing the first window or leaving its shell ends only that shell', async
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ended)
   expect(JSON.parse((await peer.readLine())!)).toMatchObject({ event: 'close-tty' })
 
-  const next = await booted.session.openExtraTerminal(SIZE, { output() {}, onExited() {} })
+  const next = await booted.session.openExtraTerminal(SIZE, {
+    output: localDisplay(),
+    onExited() {},
+  })
   expect(next).not.toBeNull()
   expect(booted.session.state.phase).toBe(Phase.Ready)
   const replacement = booted.extraHandles[1]!
@@ -192,7 +229,7 @@ test('status omits the grid until only one window remains', async () => {
   tty.pushOutput(encode(PROMPT))
   expect(await first.io.ready).toBe(ShellReadiness.Ready)
   const size = { cols: 115, rows: 32 }
-  const second = (await session.openExtraTerminal(size, { output() {}, onExited() {} }))!
+  const second = (await session.openExtraTerminal(size, { output: localDisplay(), onExited() {} }))!
   const extra = booted.extraHandles[1]!
   report(peer, 'tty-started', extra, { pid: 8 })
   extra.pushOutput(encode(PROMPT))
@@ -207,7 +244,7 @@ test('status omits the grid until only one window remains', async () => {
 })
 
 test('status uses the live console grid', async () => {
-  const booted = await boot(new Map(), null)
+  const booted = await boot(new Map(), false)
   booted.session.resize(93, 26)
   expect(await terminalLines(booted)).toEqual(['Terminal: 93x26'])
 })
@@ -259,7 +296,9 @@ test('the window takes the console when init gave up, with all it printed', asyn
   expect(console.writes.map(decode)).toEqual(['ls\r'])
   expect(await terminalLines(booted)).toEqual(['Terminal: 100x30'])
   expect(session.terminalOpenError).toContain('Reboot')
-  expect(await session.openExtraTerminal(SIZE, { output() {}, onExited() {} })).toBeNull()
+  expect(
+    await session.openExtraTerminal(SIZE, { output: localDisplay(), onExited() {} }),
+  ).toBeNull()
 
   // Only the process list tells when that shell ends.
   expect(news).toEqual([])
@@ -350,7 +389,7 @@ test('a terminal whose shell init reported ends with that shell when init is gon
 
   const other = Promise.withResolvers<void>()
   const next = await booted.session.openExtraTerminal(SIZE, {
-    output() {},
+    output: localDisplay(),
     onExited: other.resolve,
   })
   processes.set(9, { terminal: 0x8802 })
@@ -371,7 +410,7 @@ test('a system that halts is not taken for shells that exited', async () => {
   for (const [mode, terminal] of Object.entries({ Desktop: ON_WINDOW, Console: ON_CONSOLE })) {
     const desktop = terminal === ON_WINDOW
     const processes: Processes = new Map([[7, { terminal }]])
-    const booted = await boot(processes, desktop ? TITLE : null)
+    const booted = await boot(processes, desktop)
     const { boots, console, session, tty } = booted
     const news: string[] = []
     session.onPrimaryExited = () => void news.push('power off')
@@ -408,6 +447,7 @@ test('a window closed before its shell prompted counts as ended, wherever that s
 test('a terminal that breaks before init reports on it ends the wait for its prompt', async () => {
   const booted = await boot()
   const { port, news, exited } = show(booted)
+  expect(booted.tty.resizes[0]).toEqual(SIZE)
   booted.tty.failOutput(new Error('out of memory'))
   expect(await booted.session.firstShell!.ready).toBe(ShellReadiness.Ended)
   await port
@@ -415,16 +455,17 @@ test('a terminal that breaks before init reports on it ends the wait for its pro
   expect(news).toEqual(['out of memory', 'exited'])
 })
 
-test('a window that takes the console gets the newest part of what it printed', async () => {
+test('a window that takes the console has parsed its whole prefix before the handoff', async () => {
   const booted = await boot(new Map([[7, { terminal: ON_CONSOLE }]]))
   for (let line = 0; line < 100; line++) booted.console.pushOutput(new Uint8Array(1024).fill(line))
   booted.console.pushOutput(encode('newest'))
   await until(() => booted.printed.at(-1) === 'newest')
+  await until(() => booted.first.seen.at(-1) === 'newest')
+  const all = booted.printed.join('')
+  expect(all.length).toBe(100 * 1024 + 'newest'.length)
+  expect(booted.first.seen.join('')).toBe(all)
   await giveUp(booted)
   const { port, seen } = show(booted)
   await port
-  await until(() => seen.at(-1) === 'newest')
-  const text = seen.join('')
-  expect(text.length).toBeGreaterThanOrEqual(64 * 1024)
-  expect(text.length).toBeLessThan(66 * 1024)
+  expect(seen.join('')).toBe(all)
 })

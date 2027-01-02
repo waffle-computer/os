@@ -69,9 +69,16 @@ export async function names(root: RootedFilesystem, path: string) {
   return result
 }
 
+const UNSAVED = 'Storage did not confirm a durable save.'
+
 export async function sync(root: RootedFilesystem) {
-  if ((await root.sync()).kind !== DURABLE)
-    throw new Error('Storage did not confirm a durable save.')
+  if ((await root.sync()).kind !== DURABLE) throw new Error(UNSAVED)
+}
+
+/** Only the OPFS root is durable. Memory mounts return volatile barriers in the same call. */
+export async function checkpoint(fs: RuntimeFilesystem) {
+  const receipts = await fs.sync()
+  if (!receipts.some((receipt) => receipt.kind === DURABLE)) throw new Error(UNSAVED)
 }
 
 export async function write(

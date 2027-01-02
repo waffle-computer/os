@@ -1,12 +1,5 @@
 import type { PendingFile, PendingIdentity, RootedFilesystem } from '@waffle-os/runtime'
-import {
-  BOOT_CRITICAL_FAMILIES,
-  imagePath,
-  Link,
-  type Image,
-  type Manifest,
-  type Unit,
-} from './catalog'
+import { BOOT_CRITICAL_FAMILIES, imagePath, type Image, type Manifest, type Unit } from './catalog'
 import { DURABLE, Kind, owned, stat } from './disk'
 
 export interface Target {
@@ -58,7 +51,7 @@ export function requestedProgram(
 function hasUnhydratedPayload(unit: Unit, image: Image, record: Manifest): boolean {
   return unit.payloads.some((key) => {
     const expected = image.payloads[key]?.sha256
-    return !expected || record.payloads?.[key] !== expected
+    return !expected || record.payloads[key] !== expected
   })
 }
 
@@ -84,12 +77,11 @@ export async function pendingPrograms(
     if (result.status === 'rejected') throw result.reason
     const unit = image.units[index]!
     const entry = result.value
-    const hardLinks = unit.links.filter((link) => link.kind === Link.Hard).length
     if (
       !entry ||
       !owned(entry, Kind.File, unit.file.mode) ||
       entry.size !== BigInt(unit.file.bytes) ||
-      entry.nlink < BigInt(1 + hardLinks) ||
+      entry.nlink < BigInt(1 + unit.links.length) ||
       (entry.pending && BOOT_CRITICAL_FAMILIES.includes(unit.family)) ||
       (!entry.pending && hasUnhydratedPayload(unit, image, record))
     ) {

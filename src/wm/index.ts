@@ -19,10 +19,12 @@ export {
   utf8BytesToUtf16Offset,
   XkbModBit,
   type Affine2D,
+  type HeldModifiers,
   type HitTestableSurface,
   type HitTestResult,
   type KeyEventLike,
   type KeyForwardResultValue,
+  type KeyPress,
   type ModifierMasks,
   type TextInputCommit,
 } from './input'
@@ -37,23 +39,21 @@ export {
   type KeypadTypes,
   type LayoutGroupValue,
 } from './keyboard-layout'
-export { NO_CHARACTER_KEY, isCharacter } from './option-key'
+export { NO_CHARACTER_KEY, isCharacter } from '../option-key'
 export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
 export {
   ARRANGE_ENTRIES,
   ArrangeAction,
+  requiresWindowLayout,
   WM_CATALOGUE,
-  WmKeyContext,
   WmShortcut,
   type ArrangeActionValue,
   type ArrangeEntry,
   type CatalogueEntry,
-  type WmKeyContextValue,
   type WmShortcutValue,
 } from './sensors/catalogue'
 export {
   Keymap,
-  SHELL_KEY_CONTEXT,
   withShortcut,
   type HostedKeys,
   type KeyScope,

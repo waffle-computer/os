@@ -53,7 +53,7 @@ for (const [name, end] of CLOSES) {
 
   test(`a failed flush during a ${name} reports saveError and never claims the disk is saved`, async () => {
     const harness = fixture()
-    harness.fs.flush = async () => {
+    harness.fs.sync = async () => {
       throw new Error('disk full')
     }
     await harness.session.open()
@@ -64,10 +64,29 @@ for (const [name, end] of CLOSES) {
   })
 }
 
+test('a guest crash reports the kernel error, saves the disk and allows a fresh boot', async () => {
+  const harness = fixture()
+  const { session, boots, events } = harness
+  await session.open()
+  const closed = closedState(harness)
+  boots[0]!.rejectOutcome(new Error('guest worker stopped'))
+  await closed
+  expect(session.state).toMatchObject({
+    haltReason: HaltReason.InitExited,
+    message: 'Kernel panic: guest worker stopped',
+    synced: true,
+  })
+  expect(events.slice(-2)).toEqual(['flush', 'dispose'])
+  await session.open()
+  expect(session.state).toMatchObject({ phase: Phase.Ready, bootId: 2 })
+  expect(session.state.message).toBeUndefined()
+  await session.close()
+})
+
 test('checkpoint returns concrete success/error result during live session and clears saveError on retry', async () => {
   const { session, fs } = fixture()
-  const origFlush = fs.flush
-  fs.flush = async () => {
+  const origFlush = fs.sync
+  fs.sync = async () => {
     throw new Error('quota')
   }
   await session.open()
@@ -76,7 +95,7 @@ test('checkpoint returns concrete success/error result during live session and c
   if (!failed.ok) expect(failed.error).toContain('quota')
   expect(session.state.saveError).toContain('quota')
 
-  fs.flush = origFlush
+  fs.sync = origFlush
   const succeeded = await session.checkpoint()
   expect(succeeded).toEqual({ ok: true })
   expect(session.state.saveError).toBeUndefined()
@@ -221,13 +240,13 @@ test('bootId stays constant across checkpoint, increments on reboot, and close e
   const firstBootId = session.state.bootId
   expect(firstBootId).toBe(1)
 
-  const origFlush = fs.flush
-  fs.flush = async () => {
+  const origFlush = fs.sync
+  fs.sync = async () => {
     throw new Error('transient flush error')
   }
   expect((await session.checkpoint()).ok).toBe(false)
   expect(session.state.bootId).toBe(firstBootId)
-  fs.flush = origFlush
+  fs.sync = origFlush
   expect((await session.checkpoint()).ok).toBe(true)
   expect(session.state.bootId).toBe(firstBootId)
 
@@ -258,17 +277,17 @@ test('reset treats an empty-message forceStop rejection as a shutdown failure', 
 
 test('successful final flush on session.close clears prior saveError without emitting Ready', async () => {
   const { session, fs } = fixture()
-  const origFlush = fs.flush
+  const origFlush = fs.sync
   await session.open()
 
-  fs.flush = async () => {
+  fs.sync = async () => {
     throw new Error('temporary disk stall')
   }
   const failed = await session.checkpoint()
   expect(failed.ok).toBe(false)
   expect(session.state.saveError).toContain('temporary disk stall')
 
-  fs.flush = origFlush
+  fs.sync = origFlush
   let readyDuringClose = 0
   session.onChange = (state) => {
     if (state.phase === Phase.Ready) readyDuringClose++
@@ -278,4 +297,15 @@ test('successful final flush on session.close clears prior saveError without emi
   expect(session.state.phase).toBe(Phase.Closed)
   expect(session.state.synced).toBe(true)
   expect(session.state.saveError).toBeUndefined()
+})
+
+test('a checkpoint needs the OPFS receipt even when memory mounts also synced', async () => {
+  const { fs, session } = fixture()
+  await session.open()
+  const ram = { kind: 'volatile', throughMutation: 1n } as const
+  fs.sync = async () => [ram]
+  expect(await session.checkpoint()).toMatchObject({ ok: false })
+  fs.sync = async () => [ram, { kind: 'durable', commit: 1n, throughMutation: 1n, volume: '1' }]
+  expect(await session.checkpoint()).toEqual({ ok: true })
+  await session.close()
 })

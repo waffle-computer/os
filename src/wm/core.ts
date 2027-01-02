@@ -7,7 +7,6 @@ export {
   LayoutMode,
   NO_CONFIGURE,
   ResizeEdge,
-  ShellMode,
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
@@ -15,7 +14,6 @@ export {
   type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
-  type ShellModeValue,
   type ViewportMetrics,
   type WindowConstraints,
   type WindowKindValue,
@@ -49,7 +47,13 @@ export {
   type WmCommandKindValue,
 } from './engine/commands'
 export { WmEngine, WmReentryError, type EngineInit, type WmEffectsPort } from './engine/engine'
-export { windowLabel, type OutputView, type WindowView, type WmFrame } from './engine/frame'
+export {
+  windowLabel,
+  type OutputView,
+  type WindowView,
+  type WorkspaceView,
+  type WmFrame,
+} from './engine/frame'
 export {
   clampSizeToConstraints,
   computeWorkArea,
@@ -85,5 +89,6 @@ export {
   type SplitNode,
 } from './engine/layout-tiling'
 export { MAIN_OUTPUT, Presentation, type PresentationValue, type WmWindow } from './engine/model'
+export { DEFAULT_WORKSPACE } from './engine/outputs'
 export { BatchedOutput, type FrameClock, type OutputStore } from './engine/output'
 export { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './engine/snapshot'

@@ -1,6 +1,7 @@
 /** Window order: the ids of windows, each once. */
 
 export function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true
   return a.length === b.length && a.every((id, index) => b[index] === id)
 }
 

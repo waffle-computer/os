@@ -5,6 +5,7 @@ import {
   type ConfigureSerial,
   type WindowStateFlagValue,
 } from '../contract'
+import type { WindowView } from './frame'
 import type { Size } from './geometry'
 import { contentSize } from './layout-fill'
 import type { Placement, WmWindow } from './model'
@@ -25,20 +26,14 @@ interface LastConfigure {
   readonly width: number
   readonly height: number
   readonly statesKey: string
+  readonly baseStates: readonly WindowStateFlagValue[]
   readonly serial: ConfigureSerial
-}
-
-/** What a configure says about its window besides the size. */
-export interface ConfigureContext {
-  readonly focused: boolean
-  readonly resizing: boolean
-  readonly titleBarHeightPx: number
 }
 
 function statesFor(
   win: WmWindow,
   base: readonly WindowStateFlagValue[],
-  { focused, resizing }: ConfigureContext,
+  { focused, interacting }: WindowView,
 ): WindowStateFlagValue[] {
   const states = base.slice()
   if (focused) states.push(WindowStateFlag.Activated)
@@ -48,7 +43,7 @@ function statesFor(
   if (win.requested.fullscreen && !states.includes(WindowStateFlag.Fullscreen)) {
     states.push(WindowStateFlag.Fullscreen)
   }
-  if (resizing) states.push(WindowStateFlag.Resizing)
+  if (interacting) states.push(WindowStateFlag.Resizing)
   return states
 }
 
@@ -64,15 +59,19 @@ export class Configures {
     return staged
   }
 
-  /** The configure that `win` needs to fill `placement`, or `null` when its client has it. */
-  next(win: WmWindow, placement: Placement, context: ConfigureContext): WindowConfigure | null {
+  /** A hidden window keeps its last size and tile flags when losing activation. */
+  next(win: WmWindow, placement: Placement | undefined, view: WindowView): WindowConfigure | null {
     if (win.kind !== WindowKind.Wayland) return null
-    const states = statesFor(win, placement.baseStates, context)
-    const size = contentSize(placement.requestedFrame ?? placement.rect, context.titleBarHeightPx)
+    const prev = this.#last.get(win.id)
+    const baseStates = placement?.baseStates ?? prev?.baseStates ?? []
+    const states = statesFor(win, baseStates, view)
+    const size =
+      !placement && prev
+        ? prev
+        : contentSize(placement?.requestedFrame ?? view.rect, view.titleBarHeightPx)
     const width = Math.max(0, Math.round(size.width))
     const height = Math.max(0, Math.round(size.height))
     const statesKey = states.toSorted((a, b) => a - b).join(',')
-    const prev = this.#last.get(win.id)
     const force = win.pendingStateReply
     const same =
       prev !== undefined &&
@@ -81,7 +80,7 @@ export class Configures {
       prev.statesKey === statesKey
     if (same && !force) return null
     const serial = ++this.#serial as ConfigureSerial
-    this.#last.set(win.id, { width, height, statesKey, serial })
+    this.#last.set(win.id, { width, height, statesKey, baseStates, serial })
     return { id: win.id, size: { width, height }, states, force, serial }
   }
 

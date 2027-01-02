@@ -427,7 +427,7 @@ test.each([false, true])(
     ])
     h.views.unregisterMount('old', asElement(stale))
     const layer = h.root.children[0]!
-    // The scrolling stylesheet would animate a non-instant scroll past the handoff.
+    // A smooth scroll would continue past the handoff.
     const scroll = layer.scrollTo.bind(layer)
     layer.scrollTo = (options) => {
       if (options.behavior === 'instant') scroll(options)

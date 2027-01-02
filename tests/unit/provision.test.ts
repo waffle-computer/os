@@ -177,7 +177,10 @@ test('pre-prompt payload-bearing serve() downloads only the unit and its payload
     const status = await ctx.app.session.status()
     expect(status).toMatchObject({ installed: 1, pending: held.length, failed: 0 })
     const osPy = await rooted(await ctx.app.disk, async (root) =>
-      decode((await root.readFile(`${imagePath(status.generation)}/Lib/os.py`)).bytes),
+      decode(
+        (await root.readFile(`${imagePath(status.generation)}/usr/local/lib/python3.15/os.py`))
+          .bytes,
+      ),
     )
     expect(osPy).toContain('posix')
   } finally {
@@ -240,7 +243,10 @@ test('pre-prompt lazy-path payload materialization downloads only the owning uni
   const held = ['grep'].concat(UNRELATED)
   const ctx = await openDeferredProvision([PYTHON].concat(held), { held, stdlib: true })
   try {
-    await ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
+    await ctx.app.lazyCalls[0]!.materialize(
+      '/usr/local/lib/python3.15/os.py',
+      new AbortController().signal,
+    )
     await flushTurns()
 
     expect(ctx.fetches.started.toSorted()).toEqual([PYTHON, PYTHON_STDLIB_KEY].toSorted())
@@ -277,7 +283,10 @@ test('reopening creates a fresh attempt whose background provisioning stays gate
 async function startPythonDemandAcrossReadiness(
   ctx: Awaited<ReturnType<typeof openDeferredProvision>>,
 ): Promise<{ readonly read: Promise<void> }> {
-  const read = ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
+  const read = ctx.app.lazyCalls[0]!.materialize(
+    '/usr/local/lib/python3.15/os.py',
+    new AbortController().signal,
+  )
   await ctx.fetches.waitStarted(PYTHON_STDLIB_KEY)
   ctx.app.boots[0]!.consoleHandle.pushOutput(PROMPT)
   expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
@@ -347,7 +356,10 @@ test('cancelled pre-prompt request whose fetch stays held never stalls an unrela
     await expect(catInstall).rejects.toThrow()
 
     // `cat` fetch is still held; demanding python's payload must still complete immediately.
-    await ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
+    await ctx.app.lazyCalls[0]!.materialize(
+      '/usr/local/lib/python3.15/os.py',
+      new AbortController().signal,
+    )
     expect(await ctx.app.session.status()).toMatchObject({ installed: 1, pending: 1, failed: 0 })
   } finally {
     await ctx.close()

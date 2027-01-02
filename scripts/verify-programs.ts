@@ -9,6 +9,8 @@ import {
   fetchVerifiedBytes,
   fetchVerifiedCatalog,
   GZIP_MEDIA_TYPE,
+  forkFiles,
+  WASM_MEDIA_TYPE,
   HOST_INTERFACE,
   RELEASE_BASE,
   RELEASE_TAG,
@@ -17,8 +19,8 @@ import {
 } from './release-pin.ts'
 
 const RUNTIME_OVERRIDE = {
-  version: '0.0.211',
-  sha256: 'be288517febe0421129865bff7929ac90ef760454849edd514241a664d5d45f2',
+  version: '0.0.215',
+  sha256: 'ee063657619186fd868e04c3dd852857ba104b07919a1b0d15cc020ccb1e3502',
 } as const
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'
@@ -140,7 +142,14 @@ for (const unit of image.units) {
     typeof url === 'string' && url.startsWith(RELEASE_BASE) && url.endsWith('.wasm'),
     `Invalid unit URL: ${url}`,
   )
-  probes.push(verifyLiveHead(url, unit.file.bytes, 'application/wasm'))
+  probes.push(verifyLiveHead(url, unit.file.bytes, WASM_MEDIA_TYPE))
+}
+for (const family of families) {
+  for (const program of family.programs) {
+    for (const file of forkFiles(family, program)) {
+      probes.push(verifyLiveHead(RELEASE_BASE + file.filename, file.bytes, WASM_MEDIA_TYPE))
+    }
+  }
 }
 await Promise.all(probes)
 

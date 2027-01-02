@@ -1,6 +1,7 @@
+import { SystemLoad } from '../../src/session/load'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import {
   createServer,
   request as forward,
@@ -11,7 +12,8 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PageLoad } from '../../scripts/update-contract'
-import { loaderAssets, networkDependency, requiredAssets, wafflifyLoader } from '../required-assets'
+import { loaderAssets, networkDependency, requiredAssets } from '../required-assets'
+import { bootStyle, entry } from './boot-assets'
 import { listen } from './local-server'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
@@ -51,7 +53,7 @@ export const Scenario = {
   Gateway: 'gateway',
   Interrupted: 'interrupted',
   Evaluate: 'evaluate',
-  /** The desktop's code throws, after a link to the target failed and another one loaded it. */
+  /** The shared page throws, after a link to the target failed and another one loaded it. */
   Recovered: 'recovered',
   /** The same without the last link: the target loaded once and then failed. */
   LostAgain: 'lost-again',
@@ -81,41 +83,69 @@ const HEAD = 'HEAD'
 const REQUEST_CAP_MS = 90_000
 /** Files whose names the bundler picks. Every other target is found by the name of its file. */
 export const Target = {
-  Wafflify: 'wafflify',
+  PageStyle: 'page style',
+  SharedDependency: 'shared dependency',
+  Canvas: 'canvas renderer',
+  DesktopRenderer: 'Desktop-only renderer',
+  MenuStyle: 'menu style',
+  Network: 'network',
   NetworkDependency: 'network dependency',
   Emulator: 'emulator',
   Bridge: 'bridge',
   /** The emulator and its bridge. */
   Wasm: 'wasm',
-  /** Every renderer. Which one opens depends on the browser. */
-  Renderers: 'renderers',
+  /** Desktop tries another backend if a renderer fails. */
+  DesktopRenderers: 'Desktop renderers',
 } as const
 
 function assets(root: string, name: string): readonly string[] {
   if (name === Target.Wasm) return [asset(root, Target.Emulator), asset(root, Target.Bridge)]
-  if (name !== Target.Renderers) return [asset(root, name)]
-  const files = requiredAssets(join(root, 'a/dist'), PageLoad.Console)
+  if (name !== Target.DesktopRenderers) return [asset(root, name)]
+  const files = requiredAssets(join(root, 'a/dist'), PageLoad.DesktopTerminal)
   return files.filter((path) => path.endsWith('.js'))
 }
 
+/** The bundler can name a shared terminal chunk after any of its modules. */
+function sharedDependency(dist: string): string {
+  const session = requiredAssets(dist, PageLoad.Session)
+  const firmware = requiredAssets(dist, PageLoad.Bootloader)
+  const shell = requiredAssets(dist, PageLoad.Page).concat(requiredAssets(dist, PageLoad.Console))
+  const shared = shell.find(
+    (path) => path.endsWith('.js') && session.includes(path) && !firmware.includes(path),
+  )
+  assert(shared, 'No shared session dependency')
+  return shared
+}
+
 function asset(root: string, name: string) {
+  const dist = join(root, 'a/dist')
   if (name === Target.Emulator) return consoleWasm(root, 'ghostty-vt')
   if (name === Target.Bridge) return consoleWasm(root, 'bridge')
-  if (name === Target.Wafflify) return wafflifyLoader(join(root, 'a/dist'))
-  if (name === Target.NetworkDependency) return networkDependency(join(root, 'a/dist'))
-  const ext = name === 'style' ? 'css' : 'js'
-  const stem = name === 'style' ? 'mode' : name
+  if (name === Target.Network) return entry(SystemLoad.Network, dist)
+  if (name === Target.NetworkDependency) return networkDependency(dist)
+  if (name === Target.SharedDependency) return sharedDependency(dist)
+  if (name === Target.PageStyle) return bootStyle(PageLoad.Page, dist)
+  if (name === Target.MenuStyle) return bootStyle(PageLoad.Bootloader, dist)
+  if (name === Target.Canvas) return entry(PageLoad.TextTerminal, dist)
+  if (name === Target.DesktopRenderer) {
+    const text = requiredAssets(dist, PageLoad.TextTerminal)
+    const file = requiredAssets(dist, PageLoad.DesktopTerminal).find(
+      (path) => path.endsWith('.js') && !text.includes(path),
+    )
+    assert(file, 'No Desktop-only renderer')
+    return file
+  }
+  const owner = Object.values(PageLoad).find((value) => value === name)
+  if (owner) return entry(owner, dist)
   const files = readdirSync(join(root, 'a/dist/assets'))
-  const matches = files.filter((file) =>
-    new RegExp('^' + stem + '-[\\w-]{8}\\.' + ext + '$').test(file),
-  )
+  const matches = files.filter((file) => new RegExp('^' + name + '-[\\w-]{8}\\.js$').test(file))
   assert.equal(matches.length, 1, name)
   return PREFIX + matches[0]
 }
 
 /** The console's Wasm files, which the page downloads while it imports the session. */
 function consoleWasm(root: string, stem: string) {
-  const files = requiredAssets(join(root, 'a/dist'), PageLoad.Console)
+  const files = requiredAssets(join(root, 'a/dist'), PageLoad.TextTerminal)
   const file = files.find((path) => path.startsWith(`${PREFIX}${stem}-`) && path.endsWith('.wasm'))
   assert(file, stem)
   return file
@@ -206,15 +236,17 @@ export async function switchSite(
     const unchanged = targets.filter((path) => next.includes(path.slice(PREFIX.length)))
     assert.deepEqual(unchanged, [], 'Unchanged test targets')
   }
-  const network = asset(root, 'runtime')
+  const network = asset(root, Target.Network)
   const emulator = consoleWasm(root, 'ghostty-vt')
   const consoleFirst = scenario === Scenario.ConsoleFirst
-  const kept = consoleFirst ? requiredAssets(join(root, 'a/dist'), PageLoad.Console) : []
+  const dist = join(root, 'a/dist')
+  const terminal = requiredAssets(dist, PageLoad.TextTerminal)
   const slowSession = scenario === Scenario.SlowSession
   const slowCheck = slowSession || scenario === Scenario.SlowCheck
   const relinked = scenario === Scenario.Recovered || scenario === Scenario.LostAgain
-  const desktop = asset(root, 'desktop')
+  const page = entry(PageLoad.Page, dist)
   const isolated =
+    consoleFirst ||
     relinked ||
     slowCheck ||
     scenario === Scenario.Isolated ||
@@ -242,7 +274,7 @@ export async function switchSite(
   function editFor(path: string, document: boolean, before: boolean) {
     if (scenario === Scenario.Evaluate && path === network && before) return evaluate(target)
     if (scenario === Scenario.Ignore && document && before) return preload(target)
-    if (!relinked || path !== desktop || documents !== 1) return
+    if (!relinked || path !== page || documents !== 1) return
     return relink(target, scenario === Scenario.Recovered)
   }
   async function serve(request: IncomingMessage, response: ServerResponse) {
@@ -262,7 +294,7 @@ export async function switchSite(
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.
-    const isolate = documents === 1 && (isolated || kept.includes(path))
+    const isolate = documents === 1 && isolated
     const useOld =
       cut ||
       emulatorFails ||
@@ -299,14 +331,17 @@ export async function switchSite(
     void serve(request, response).catch(() => response.destroy())
   })
   const { origin, close } = await listen(server)
-  const html = readFileSync(join(root, 'a/dist/index.html'), 'utf8')
-  const required = html.match(/name="waffle-required-network" content="([^"]+)"/)?.[1]?.split(' ')
+  const required = requiredAssets(dist, SystemLoad.Network)
   return {
     origin,
     target,
     targets,
-    loader: loaderAssets(join(root, 'a/dist'), target),
-    console: requiredAssets(join(root, 'a/dist'), PageLoad.Console),
+    loader: loaderAssets(dist, target),
+    // A speculative download can reach us before the page has even selected its target.
+    expireAfterMount:
+      (scenario === Scenario.Expire || scenario === Scenario.Stale) &&
+      (name === PageLoad.Session || name === Target.Emulator),
+    terminal,
     requests,
     required,
     network,

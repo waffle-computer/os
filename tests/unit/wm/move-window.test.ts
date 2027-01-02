@@ -8,7 +8,15 @@ import {
 } from '../../../src/wm'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import { FakeDocument, type FakeElement } from './fake-dom'
-import { addTerminal, addWayland, clearLog, createViews, fakeFooter } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  clearLog,
+  createViews,
+  fakeFooter,
+  windowLevel,
+  windowTop,
+} from './harness'
 
 const SECOND = 'second'
 const MARKER = 'marker'
@@ -159,6 +167,8 @@ test('two round trips replace only the marker and keep the exact foreground fram
     expect(frame.windows.get(MARKER)?.rect).toEqual(first.rect)
     expect(frame.windows.get(CONTROL)).toBe(before.windows.get(CONTROL))
     expect(h.frameOf(CONTROL)).toBe(foreground)
+    expect(windowTop(a.layer)).toBe(windowLevel(foreground))
+    expect(windowTop(b.layer)).toBe(1)
     expect(control.registration.current()).toBe(true)
     expect(engine.focusedId).toBe(CONTROL)
     expect(a.doc.activeElement).toBe(control.mount as unknown as FakeElement)

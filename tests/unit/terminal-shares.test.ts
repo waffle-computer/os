@@ -1,4 +1,5 @@
 import { PowerAction } from '@waffle-os/runtime'
+import * as workspaces from '@waffle-os/runtime/workspaces'
 import {
   PresenceRole,
   type GrantFollower,
@@ -7,6 +8,7 @@ import {
 } from '@waffle-os/runtime/workspaces'
 import { afterEach, expect, mock, spyOn, test } from 'bun:test'
 import { HostControlServer, LifecycleEvent } from '../../src/session/host-control'
+import type { DesktopBoot } from '../../src/session/session'
 import type { TerminalIo } from '../../src/session/terminal-io'
 import {
   createMockBootedTerminal,
@@ -14,7 +16,9 @@ import {
   joining,
   type MockBootedTerminalHandle,
 } from './fixture'
+import { desktopBoot } from './fixtures/desktop-boot'
 import { encode, geometry, replay, reply } from './fixtures/terminal-view'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
 
 afterEach(() => mock.restore())
 
@@ -44,9 +48,14 @@ function lease() {
   }
 }
 
-async function leader(early = true) {
+async function leader(early = true, desktop?: DesktopBoot) {
   const app = fixture()
   const { session, boots } = app
+  const screen = firstDisplay()
+  if (desktop) {
+    session.desktop = desktop
+    session.prepareFirstShell = async () => screen.display
+  }
   const { presence, opened } = await joining(app)
   const bind = spyOn(HostControlServer, 'bind')
   const first = lease()
@@ -61,11 +70,11 @@ async function leader(early = true) {
   const started = ({ slavePath: tty, generation }: MockBootedTerminalHandle) =>
     report({ event: LifecycleEvent.TtyStarted, tty, generation, pid: 4 })
   const boot = boots[0]!
-  return { ...app, presence, first, session, boot, started, report }
+  return { ...app, presence, first, session, boot, started, report, screen }
 }
 
 const empty = { console: null, extras: [] }
-const open = { output: () => {}, onExited: () => {} }
+const open = { output: localDisplay(), onExited: () => {} }
 
 for (const early of [true, false]) {
   test(`lease ${early ? 'before' : 'after'} Ready publishes only ready shells and serves again on resume`, async () => {
@@ -109,6 +118,32 @@ for (const early of [true, false]) {
   })
 }
 
+test('Desktop shares its first login window under its title and keeps the system console private', async () => {
+  const { session, first, boot, started, screen } = await leader(true, desktopBoot)
+  try {
+    const login = session.firstShell!
+    const tty = boot.extraHandles[0]!
+    const opening = login.open(geometry, { ...open, output: screen.display })
+    started(tty)
+    await opening
+    const printed = Promise.withResolvers<void>()
+    session.output = { write: () => printed.resolve() }
+    boot.consoleHandle.pushOutput(replay)
+    await printed.promise
+    expect(first.current()).toBeEmpty()
+    tty.pushOutput(replay)
+    await login.ready
+    const grants = first.current()
+    expect(grants).toHaveLength(1)
+    const { terminal, writable } = grants[0]!
+    expect(writable).toBe(true)
+    expect(terminal.title).toBe(desktopBoot.firstWindowTitle)
+    expect(first.published.at(-1)).toEqual({ console: null, extras: [terminal.id] })
+  } finally {
+    await session.close()
+  }
+})
+
 test('extras need successful send, init and prompt in any order, retaining opening order', async () => {
   const { first, session, started, boot } = await leader()
   const one = await session.openExtraTerminal(geometry, { ...open, title: 'Terminal 1' })
@@ -139,6 +174,61 @@ test('extras need successful send, init and prompt in any order, retaining openi
   await session.close()
 })
 
+test('an extra keeps its grant and published ID past local EOF until the final answer is queued', async () => {
+  const { session, first, boot, started, report } = await leader()
+  const queued = Promise.withResolvers<void>()
+  const exited = Promise.withResolvers<void>()
+  const seen: Uint8Array[] = []
+  // Keep the runtime's local stream and EOF. Model a viewer still waiting for its final answer.
+  const share = workspaces.shareTerminal
+  spyOn(workspaces, 'shareTerminal').mockImplementationOnce((tty, options) => {
+    const terminal = share(tty, options)
+    return { ...terminal, settled: terminal.settled.then(() => queued.promise) }
+  })
+  try {
+    boot.consoleHandle.pushOutput(replay)
+    await session.console.ready
+    const port = await session.openExtraTerminal(geometry, {
+      output: localDisplay((bytes) => void seen.push(bytes)),
+      onExited: exited.resolve,
+    })
+    const tty = boot.extraHandles[0]!
+    started(tty)
+    tty.pushOutput(replay)
+    await port!.io.ready
+    const grants = first.current()
+    const primary = grants[0]!
+    const extra = grants[1]!
+    const console = primary.terminal.id
+    const both = { console, extras: [extra.terminal.id] }
+    expect(first.published.at(-1)).toEqual(both)
+    const publications = first.published.length
+    const last = encode('last extra line')
+    tty.pushOutput(last)
+    report({
+      event: LifecycleEvent.TtyExited,
+      tty: tty.slavePath,
+      generation: tty.generation,
+      pid: 4,
+      status: 0,
+    })
+    await exited.promise
+    expect(seen).toEqual([replay, last])
+    expect(first.current()).toEqual([primary, extra])
+    expect(first.published).toHaveLength(publications)
+    queued.resolve()
+    await extra.terminal.settled
+    expect(first.current()).toEqual([primary])
+    expect(first.published.slice(publications)).toEqual([{ console, extras: [] }])
+    const input = encode('echo alive\r')
+    await session.writeInput(input)
+    expect(boot.consoleHandle.writes).toEqual([input])
+  } finally {
+    queued.resolve()
+    await session.close()
+  }
+})
+
 function delayedOpen() {
   const sending = Promise.withResolvers<void>()
   const result = Promise.withResolvers<boolean>()
@@ -158,10 +248,10 @@ test('a query is answered once before open returns, with partial reply writes an
     ...open,
     title: 'Terminal 1',
     bindReply: (answer) => bindings.push(answer),
-    output: async () => {
+    output: localDisplay(async () => {
       await bindings.at(-1)!(reply)
       answered.resolve()
-    },
+    }),
   })
   await hold.sending
   const tty = boot.extraHandles[0]!
@@ -245,7 +335,7 @@ test('an output rejection before the opener resolves owns retirement through lat
   const events: string[] = []
   const opening = session.openExtraTerminal(geometry, {
     bindReply: (answer) => events.push(answer ? 'bound' : 'cleared'),
-    output: () => Promise.reject(new Error('reader failed')),
+    output: localDisplay(() => Promise.reject(new Error('reader failed'))),
     onFailed: (reason) => events.push(reason),
     onExited: () => {
       events.push('exit')

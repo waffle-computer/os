@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { fitViewport } from '../../src/ui/viewport'
-import { FormFactor } from '../../src/wm'
 import { FakeDocument, FakeElement, FakeEvent, FakeWindow } from './wm/fake-dom'
 import { ManualClock } from './wm/harness'
 
@@ -24,7 +23,6 @@ function phone() {
   const stage = doc.createElement('div')
   const touchKeys = doc.createElement('div')
   const input = doc.createElement('textarea')
-  main.dataset.formFactor = FormFactor.Mobile
   main.style.top = '8px'
   main.style.maxHeight = '800px'
   touchKeys.style.setProperty(TRAVEL, '3px')
@@ -46,7 +44,12 @@ test('abort cancels keyboard travel and queued focus fitting on the owning docum
   const { doc, view, clock, viewport, elements, main, stage, touchKeys, input } = phone()
   const binding = new AbortController()
   const fits: string[] = []
-  fitViewport(elements, () => fits.push(main.style.maxHeight!), binding.signal)
+  fitViewport(
+    elements,
+    () => fits.push(main.style.maxHeight!),
+    () => true,
+    binding.signal,
+  )
   expect(fits).toEqual(['480px'])
   expect(main.style.top).toBe('12px')
   expect(stage.style.getPropertyValue(TRAVEL)).toBe('320px')
@@ -68,7 +71,12 @@ test('abort cancels keyboard travel and queued focus fitting on the owning docum
 
   const next = new AbortController()
   viewport.height = 460
-  fitViewport(elements, () => fits.push(main.style.maxHeight!), next.signal)
+  fitViewport(
+    elements,
+    () => fits.push(main.style.maxHeight!),
+    () => true,
+    next.signal,
+  )
   input.blur()
   input.dispatchEvent(new FakeEvent('focusout'))
   clock.tick()
@@ -84,9 +92,14 @@ test('a fit that detaches its binding cannot start travel or overwrite the next 
   const replace = () => {
     first.abort()
     viewport.height = 400
-    fitViewport(elements, () => {}, next.signal)
+    fitViewport(
+      elements,
+      () => {},
+      () => true,
+      next.signal,
+    )
   }
-  fitViewport(elements, replace, first.signal)
+  fitViewport(elements, replace, () => true, first.signal)
   expect(main.style.maxHeight).toBe('400px')
   expect(stage.style.getPropertyValue(TRAVEL)).toBe('400px')
   expect(clock.pending).toBe(1)
@@ -99,7 +112,12 @@ test('the resize fallback follows only the bound window until abort', () => {
   Object.assign(view, { visualViewport: null })
   const binding = new AbortController()
   let fits = 0
-  fitViewport(elements, () => fits++, binding.signal)
+  fitViewport(
+    elements,
+    () => fits++,
+    () => true,
+    binding.signal,
+  )
   view.dispatchEvent(new FakeEvent('resize'))
   binding.abort()
   view.dispatchEvent(new FakeEvent('resize'))
@@ -119,7 +137,12 @@ test('skips main.clientHeight reads when no keyboard is open and keeps delta whe
   input.blur()
   const binding = new AbortController()
   let fits = 0
-  fitViewport(elements, () => fits++, binding.signal)
+  fitViewport(
+    elements,
+    () => fits++,
+    () => true,
+    binding.signal,
+  )
   expect(fits).toBe(1)
   expect(heightReads).toBe(0)
 
@@ -132,5 +155,29 @@ test('skips main.clientHeight reads when no keyboard is open and keeps delta whe
   expect(fits).toBe(3)
   expect(heightReads).toBe(2)
   expect(stage.style.getPropertyValue(TRAVEL)).toBe('320px')
+  binding.abort()
+})
+
+test('fitting stays active when the stage stops using mobile keyboard travel', () => {
+  const { main, stage, viewport, elements, clock } = phone()
+  const binding = new AbortController()
+  let mobile = false
+  fitViewport(
+    elements,
+    () => {},
+    () => mobile,
+    binding.signal,
+  )
+  expect(main.style.maxHeight).toBe('480px')
+  expect(clock.pending).toBe(0)
+  mobile = true
+  viewport.height = 400
+  viewport.dispatchEvent(new FakeEvent('resize'))
+  expect(stage.style.getPropertyValue(TRAVEL)).toBe('80px')
+  mobile = false
+  clock.tick()
+  expect(stage.style.getPropertyValue(TRAVEL)).toBe('')
+  expect(clock.pending).toBe(0)
+  expect(main.style.maxHeight).toBe('400px')
   binding.abort()
 })

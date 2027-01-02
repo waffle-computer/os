@@ -6,13 +6,12 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   Refusal,
-  ShellMode,
   WmCommandKind,
   type ArrangeCommand,
   type DirectionValue,
   type WmCommand,
 } from '../../../src/wm'
-import { addTerminal, createEngine, type EngineHarness } from './harness'
+import { addTerminal, createEngine, MOBILE_VIEWPORT, type EngineHarness } from './harness'
 
 function open(...ids: string[]): EngineHarness {
   const h = createEngine()
@@ -189,10 +188,13 @@ describe('Windows of two outputs', () => {
     expect(outputOf(unused).recentIds).toEqual(['a', 'c', 'b', 'z', 'y', 'x'])
   })
 
-  test('Console mode presents one window on each, and steps through the ones with focus', () => {
+  test('single-app outputs each show one window as focus wraps on the active output', () => {
     const h = two()
     focus(h, 'b')
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
+    h.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
+      { kind: WmCommandKind.SetViewport, output: SIDE, viewport: MOBILE_VIEWPORT },
+    ])
     const shown = () =>
       h.engine.windowIds.filter((id) => h.engine.frame.get().windows.get(id)!.visible)
     expect(shown()).toEqual(['b', 'z'])
@@ -200,8 +202,8 @@ describe('Windows of two outputs', () => {
     expect(h.engine.focusedId).toBe('c')
     expect(shown()).toEqual(['c', 'z'])
     h.engine.run([{ kind: WmCommandKind.FocusAdjacent, delta: 1 }])
-    expect(h.engine.frame.get().consoleFocused).toBe(true)
-    expect(shown()).toEqual([])
+    expect(h.engine.focusedId).toBe('a')
+    expect(shown()).toEqual(['a', 'z'])
   })
 
   test('a snapshot brings back which window each had in front, and which had focus', () => {

@@ -140,7 +140,7 @@ export async function fetchPayload(
         path,
         mode: Mode.Data,
         bytes: bytes.length,
-        sha256: await digest(bytes),
+        sha256: descriptor.approvedMember?.sha256 ?? (await digest(bytes)),
         payload: descriptor.key,
       })
     }

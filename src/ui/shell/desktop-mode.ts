@@ -11,6 +11,7 @@ import {
   type LayerEntry,
   type WindowView,
 } from '../../wm'
+import { PowerMode } from '../stage'
 import type { SecondaryDesktopDocument } from '../desktop-document'
 import { DesktopWindows, type DesktopChoices } from './desktop-windows'
 import type { DesktopOutput } from './outputs'
@@ -22,7 +23,6 @@ import {
   LOCAL_BOOT,
   localBoot,
   mayTakeFocus,
-  PowerMode,
   sharedTerminals,
   STOPPED,
   type ShellUi,
@@ -300,12 +300,6 @@ export class DesktopUi implements ShellUi {
     return true
   }
 
-  focusCleared(): void {}
-
-  consoleInFront(): boolean {
-    return !this.#availability.live
-  }
-
   setPendingClipboard(pending: boolean): void {
     this.#pending = pending && !this.#availability.following
     this.#render()
@@ -334,7 +328,7 @@ export class DesktopUi implements ShellUi {
     const newTerminalAvailable = this.#canOpenTerminal()
     return {
       secondaryName: secondary?.name,
-      destinations: choices?.current(id),
+      destinations: choices?.current(wm.engine.focusedId === null ? undefined : id),
       dragHint: choices?.hint,
       ...this.#availability,
       readiness: this.#readiness,

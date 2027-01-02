@@ -11,6 +11,8 @@ export interface WmParts {
   readonly inputRoots?: readonly HTMLElement[]
   /** Accept shortcuts on the unfocused page itself. Off for embedded hosts. */
   readonly pageKeys?: boolean
+  /** A presentation can opt out of window motion. System reduced motion always wins. */
+  readonly animate?: () => boolean
   /** The screen under the output, which a phone's cards show under their window. */
   readonly footer: CardFooter
 }

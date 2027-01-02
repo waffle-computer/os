@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  DEFAULT_WORKSPACE,
   LayoutMode,
   MAIN_OUTPUT,
   parseSnapshot,
-  ShellMode,
   SplitAxis,
   WindowKind,
   WindowStateKey,
@@ -108,14 +108,20 @@ describe('WM snapshot', () => {
 })
 
 describe('parseSnapshot on untrusted input', () => {
+  const output = <T>(tiling: T) => ({
+    id: MAIN_OUTPUT,
+    layout: LayoutMode.Tiling,
+    activeWorkspaceId: DEFAULT_WORKSPACE,
+    workspaces: [{ id: DEFAULT_WORKSPACE, tiling }],
+  })
   const valid = {
     version: WM_SNAPSHOT_VERSION,
-    shell: ShellMode.Desktop,
-    outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Floating, tiling: null }],
+    outputs: [{ ...output(null), layout: LayoutMode.Floating }],
     windows: [
       {
         restoreKey: 'term:1',
         output: MAIN_OUTPUT,
+        workspaceId: DEFAULT_WORKSPACE,
         kind: WindowKind.Terminal,
         rect: { x: 10, y: 20, width: 300, height: 200 },
         requested: { maximized: false, fullscreen: false, minimized: false },
@@ -134,7 +140,6 @@ describe('parseSnapshot on untrusted input', () => {
       [],
       {},
       { ...valid, version: WM_SNAPSHOT_VERSION + 1 },
-      { ...valid, shell: 'kiosk' },
     ]
     for (const input of rejected) expect(parseSnapshot(input)).toBeNull()
   })
@@ -149,9 +154,9 @@ describe('parseSnapshot on untrusted input', () => {
           extra: 'ignored',
           outputs: [
             ...valid.outputs,
-            { id: MAIN_OUTPUT, layout: LayoutMode.Tiling, tiling: null },
-            { id: 'bad', layout: 'spiral', tiling: null },
-            { id: '', layout: LayoutMode.Floating, tiling: null },
+            output(null),
+            { ...output(null), id: 'bad', layout: 'spiral' },
+            { ...output(null), id: '' },
           ],
           windows: [
             win,
@@ -184,10 +189,38 @@ describe('parseSnapshot on untrusted input', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 
-  test('ignores a field that an older page saved, whatever it holds', () => {
-    const valid = arrange().engine.serialize()
+  test('validates workspace identities and membership, bounds empty workspaces and repairs selection', () => {
+    const win = valid.windows[0]!
+    const workspace = { id: 'safe', tiling: null }
+    const saved = {
+      ...output(null),
+      activeWorkspaceId: 'missing',
+      workspaces: [null, { id: '' }, workspace, workspace, { id: 'k'.repeat(257) }],
+    }
+    const parsed = parseSnapshot({
+      ...valid,
+      outputs: [saved],
+      windows: [win, { ...win, restoreKey: 'term:2', workspaceId: 'safe' }],
+    })!
+    expect(parsed.outputs[0]!.workspaces).toEqual([workspace])
+    expect(parsed.outputs[0]!.activeWorkspaceId).toBe('safe')
+    expect(parsed.windows.map((entry) => entry.restoreKey)).toEqual(['term:2'])
+    const workspaces = Array.from({ length: 1000 }, (_, id) => ({ id: String(id), tiling: null }))
+    const many = parseSnapshot({ ...valid, outputs: [{ ...saved, workspaces }] })!
+    expect(many.outputs[0]!.workspaces).toHaveLength(64)
+  })
+
+  test('restore ignores shell preferences and keeps desktop windows visible', () => {
+    const saved = arrange().engine.serialize()
+    expect(saved).not.toHaveProperty('shell')
+    const snapshot = { ...saved, shell: 'console' }
     for (const consoleOpen of [true, false, null, 'open'])
-      expect(parseSnapshot({ ...valid, consoleOpen })).toEqual(valid)
+      expect(parseSnapshot({ ...snapshot, consoleOpen })).toEqual(saved)
+    const { engine } = createEngine()
+    engine.run([{ kind: WmCommandKind.Restore, snapshot }])
+    engine.run(populate('b-'))
+    expect(engine.serialize()).toEqual(saved)
+    for (const win of engine.frame.get().windows.values()) expect(win.visible).toBe(true)
   })
 
   test('bounds list sizes and split-tree depth', () => {
@@ -199,10 +232,10 @@ describe('parseSnapshot on untrusted input', () => {
     const parsed = parseSnapshot({
       ...valid,
       windows: many,
-      outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Tiling, tiling: deep }],
+      outputs: [output(deep)],
     })
     expect(parsed!.windows.length).toBe(256)
-    expect(parsed!.outputs[0]!.tiling).toBeNull()
+    expect(parsed!.outputs[0]!.workspaces[0]!.tiling).toBeNull()
   })
 
   test('rejects split trees that repeat a leaf or exceed the window limit', () => {
@@ -221,8 +254,8 @@ describe('parseSnapshot on untrusted input', () => {
     const tilingOf = (tiling: unknown) =>
       parseSnapshot({
         ...valid,
-        outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Tiling, tiling }],
-      })!.outputs[0]!.tiling
+        outputs: [output(tiling)],
+      })!.outputs[0]!.workspaces[0]!.tiling
 
     expect(tilingOf(split({ leaf: 'term:1' }, { leaf: 'term:1' }))).toBeNull()
     expect(
@@ -245,16 +278,12 @@ describe('parseSnapshot on untrusted input', () => {
         snapshot: {
           ...valid,
           outputs: [
-            {
-              id: MAIN_OUTPUT,
-              layout: LayoutMode.Tiling,
-              tiling: {
-                axis: 'horizontal',
-                ratio: 0.5,
-                first: { leaf: 'term:1' },
-                second: { leaf: 'term:1' },
-              },
-            },
+            output({
+              axis: SplitAxis.Horizontal,
+              ratio: 0.5,
+              first: { leaf: 'term:1' },
+              second: { leaf: 'term:1' },
+            }),
           ],
         },
       },

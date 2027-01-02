@@ -48,12 +48,12 @@ function park({ fs, options }: Harness, parked: boolean) {
 function holdNextFlush({ fs }: Harness) {
   const entered = Promise.withResolvers<void>()
   const held = Promise.withResolvers<void>()
-  const flush = fs.flush
-  fs.flush = async () => {
-    fs.flush = flush
+  const flush = fs.sync
+  fs.sync = async () => {
+    fs.sync = flush
     entered.resolve()
     await held.promise
-    await flush()
+    return flush()
   }
   return { entered: entered.promise, release: held.resolve }
 }
@@ -110,10 +110,10 @@ test('an older successful save cannot cover a failed preflight, and retry is exp
   const held = holdNextFlush(harness)
   const older = session.checkpoint()
   await held.entered
-  const flush = fs.flush
+  const flush = fs.sync
   const reason = 'Quota exhausted during preflight'
-  fs.flush = async () => {
-    fs.flush = flush
+  fs.sync = async () => {
+    fs.sync = flush
     events.push(reason)
     throw new Error(reason)
   }
@@ -141,15 +141,15 @@ test('the last flush sees the shutdown write after the console drains, then disp
   const path = 'home/user/last-write'
   const content = 'written after preflight'
   const snapshots: { text?: string; drained: boolean }[] = []
-  const flush = fs.flush
-  fs.flush = async () => {
+  const flush = fs.sync
+  fs.sync = async () => {
     const drained = boots[0]!.consoleHandle.drained
     const text = await rooted(disk, async (root) => {
       if (await stat(root, path)) return decode((await root.readFile(path)).bytes)
       return undefined
     })
     snapshots.push({ text, drained })
-    await flush()
+    return flush()
   }
   session.onStopping = () =>
     rooted(disk, (root) =>
@@ -343,7 +343,7 @@ function rejectStopping({ session }: Harness, error: Error) {
 
 function rejectFinalFlush({ session, fs }: Harness, error: Error) {
   session.onStopping = async () => {
-    fs.flush = async () => {
+    fs.sync = async () => {
       throw error
     }
   }

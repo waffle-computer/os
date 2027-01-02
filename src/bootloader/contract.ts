@@ -1,18 +1,13 @@
-import type { ObserveLoad } from '../session/load'
-import type { ResetOutcome, State } from '../session/state'
-import type { ShellModeValue } from '../wm/core'
+import { FailedLoad, type ObserveLoad } from '../session/load'
+import { describe, type ResetOutcome, type State } from '../session/state'
+import type { ClipboardLike } from '../clipboard'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
+
+export type { ClipboardLike }
 
 export const BOOT_QUERY_PARAM = 'boot'
 export const BOOT_MENU_VALUE = 'menu'
-export const POST_REVEAL_MS = 120
 export const PROBE_TIMEOUT_MS = 2_000
-
-export const BootTrigger = {
-  Query: 'query',
-  Interrupt: 'interrupt',
-  Panic: 'panic',
-} as const
-export type BootTriggerValue = (typeof BootTrigger)[keyof typeof BootTrigger]
 
 export const BootState = {
   Post: 'post',
@@ -28,8 +23,8 @@ export const BootView = {
 export type BootViewValue = (typeof BootView)[keyof typeof BootView]
 
 export const BootTarget = {
-  Desktop: 'desktop',
-  Console: 'console',
+  Desktop: ShellMode.Desktop,
+  Console: ShellMode.Console,
   Diagnostics: 'diagnostics',
   Reset: 'reset',
 } as const
@@ -75,7 +70,7 @@ export type ProbeGroupValue = (typeof ProbeGroup)[keyof typeof ProbeGroup]
 export const BootDataset = {
   State: 'bootState',
   View: 'bootView',
-  Visible: 'bootVisible',
+  Trigger: 'bootTrigger',
   Interrupt: 'bootInterrupt',
   Selected: 'selected',
   Busy: 'bootBusy',
@@ -146,15 +141,12 @@ export interface DiagnosticsReport {
   readonly sections: readonly DiagnosticSection[]
 }
 
-export interface ClipboardLike {
-  writeText(text: string): Promise<void>
-}
-
 export interface BootMenuOptions {
   readonly root: HTMLElement
   readonly defaultMode: ShellModeValue
   readonly firmware: FirmwareInfo
-  readonly trigger: BootTriggerValue
+  /** While the default target loads, interaction takes ownership of the selection. */
+  readonly interrupt?: () => void
   readonly onBoot: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
   readonly onStaleLoad?: (detail: string) => void
   readonly loadSession?: (signal?: AbortSignal) => Promise<BootSession>
@@ -170,15 +162,44 @@ export interface BootMenuHandle {
   readonly dispose: () => void
 }
 
+/** Only the failure still on screen may turn into a reload offer after the first deadline. */
+export function bootFailure(signal: AbortSignal, onStaleLoad?: BootMenuOptions['onStaleLoad']) {
+  let current: FailedLoad | undefined
+
+  function clear(): void {
+    current?.stop()
+    current = undefined
+  }
+  signal.addEventListener('abort', clear, { once: true })
+
+  async function report(cause: unknown, show: (error: unknown) => void): Promise<void> {
+    if (signal.aborted) {
+      if (cause instanceof FailedLoad) cause.stop()
+      return
+    }
+    if (!(cause instanceof FailedLoad)) return show(cause)
+    if (!onStaleLoad) {
+      cause.stop()
+      return show(cause.error)
+    }
+    current = cause
+    const finish = (updated: boolean) => {
+      if (current !== cause) return
+      clear()
+      if (updated) onStaleLoad(describe(cause.error))
+    }
+    if (await cause.verified) return finish(true)
+    if (current !== cause) return
+    show(cause.error)
+    void cause.late.then(finish)
+  }
+
+  return { report, clear }
+}
+
 /** Format the runtime version and host ABI metadata badge text. */
 export function formatFirmwareMeta(firmware: FirmwareInfo): string {
   return `v${firmware.runtimeVersion} · ABI ${firmware.hostInterface}`
-}
-
-/** Format an unknown thrown value into a concise single-line message. */
-export function errorText(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  return String(error)
 }
 
 /** Strip `boot` and either clear `shell` (when persisted) or pin `shell=<mode>` when blocked. */

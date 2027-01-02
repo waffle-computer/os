@@ -12,8 +12,21 @@
     }
   ],
   "oxlint": {
+    "jsPlugins": ["eslint-plugin-solid"],
+    "settings": { "solid": { "version": 2 } },
     "rules": {
-      "max-depth": ["error", 3]
+      "max-depth": ["error", 3],
+      "solid/imports": "error",
+      "solid/no-accessor-as-prop": "error",
+      "solid/no-boolean-enumerated-attribute": "error",
+      "solid/no-destructure": "error",
+      "solid/no-single-arg-create-effect": "error",
+      "solid/no-store-mutation-outside-setter": "error",
+      "solid/no-unknown-namespaces": "error",
+      "solid/no-unused-signal": "error",
+      "solid/no-write-in-pure-computation": "error",
+      "solid/prefer-for": "error",
+      "solid/removed-api": "error"
     },
     "overrides": [
       {
@@ -180,6 +193,54 @@
                     "@ghostty-webgpu/**",
                     "../../*",
                     "../../**"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/wm/index.ts", "src/wm/input.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../*",
+                    "../**",
+                    "!../option-key"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/wm/sensors/shortcuts.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../../*",
+                    "../../**",
+                    "!../../shortcuts"
                   ],
                   "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
                 }

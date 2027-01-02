@@ -5,7 +5,6 @@ import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowKind,
   WindowStateKey,
   WM_CATALOGUE,
@@ -137,25 +136,14 @@ describe('KeyboardRouter', () => {
     expect(repeat.defaultPrevented).toBe(true)
   })
 
-  test('Console mode keeps only focus and close chords', () => {
-    const h = withWindows()
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    const layoutChord = press(h, { ...CHORD, code: 'Space', key: ' ' })
-    expect(layoutChord.down.defaultPrevented).toBe(false)
-    expect(h.engine.layoutOf(MAIN_OUTPUT)).toBe(LayoutMode.Floating)
-    const newTerminal = press(h, { ...CHORD, code: 'Enter', key: 'Enter' })
-    expect(newTerminal.down.defaultPrevented).toBe(false)
-    expect(h.newTerminals).toBe(0)
-    const fullscreen = press(h, { ...CHORD, code: 'KeyF', key: 'F' })
-    expect(fullscreen.down.defaultPrevented).toBe(false)
-    expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(false)
-    // From the last-opened window, the next target is the console, then windows in open order.
-    const steps = Array.from({ length: 4 }, () => {
+  test('the next-window chord wraps in open order on a phone', () => {
+    const h = withWindows({ viewport: MOBILE_VIEWPORT })
+    const steps = Array.from({ length: 3 }, () => {
       const focusNext = press(h, { ...CHORD, code: 'KeyL', key: 'L' })
       expect(focusNext.down.defaultPrevented).toBe(true)
       return h.engine.focusedId
     })
-    expect(steps).toEqual([null, 'term-1', 'term-2', 'wl-1'])
+    expect(steps).toEqual(['term-1', 'term-2', 'wl-1'])
   })
 
   test('Desktop mode chords toggle full screen', () => {
@@ -235,6 +223,15 @@ describe('KeyboardRouter', () => {
     // With nothing open, Escape belongs to the client.
     press(h, { key: 'Escape', code: 'Escape' })
     expect(log.downs).toEqual(['Escape'])
+  })
+
+  test('an Escape whose release a Mac hid under Command does not take the next one', () => {
+    const { h, log } = withClient(layer('popup-chain:1', LayerKind.PopupChain, true))
+    key(h, 'keydown', { key: 'Escape', code: 'Escape', metaKey: true })
+    expect(h.engine.layers).toEqual([])
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(log.downs).toEqual(['Escape'])
+    expect(log.ups).toEqual(['Escape'])
   })
 
   test('Escape during a page Pointer Lock dismisses no layer and goes on to the client', () => {

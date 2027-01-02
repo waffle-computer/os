@@ -1,6 +1,7 @@
+import { WORKSPACE } from '../../src/session/storage'
 import { expect, test } from 'bun:test'
 import { OwnerLossReason, VfsError, VfsErrorCode, type OwnerLoss } from '@waffle-os/runtime'
-import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
+import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { Mode } from '../../src/session/catalog'
 import { encode, rooted, write } from '../../src/session/disk'
 import { Phase, Remedy, type State } from '../../src/session/state'
@@ -10,7 +11,7 @@ type Harness = ReturnType<typeof fixture>
 
 const OPFS_VFS = 'waffle-vfs-opfs'
 const CLEARED = "The browser's data for this site was cleared."
-const GONE = 'OPFS volume waffle-disks-1/waffle-os was removed'
+const GONE = `OPFS volume ${WORKSPACE}.abc was removed`
 const RELOAD_ADVICE = 'Reload the page to open the workspace again.'
 
 /** What the runtime's presence ends with in a page from before a clear. */
@@ -20,7 +21,7 @@ const broken = () =>
     detail: {
       name: 'InvalidStateError',
       message: 'the state had changed',
-      file: 'waffle-disks',
+      file: WORKSPACE,
     },
   })
 
@@ -95,7 +96,7 @@ test('a fresh start shows progress at once and reloads once, however often it is
   expect(count(harness, RELOAD)).toBe(1)
   expect(harness.boots).toHaveLength(1)
   expect(harness.options).toHaveLength(1)
-  expect(harness.events).not.toContain('erase waffle-os')
+  expect(harness.events).not.toContain(`erase ${WORKSPACE}`)
 })
 
 for (const start of ['open', 'startFresh'] as const) {
@@ -163,7 +164,7 @@ test('Retry after two failed starts rejoins presence and keeps saved files', asy
   expect(presences.map(({ left }) => left)).toEqual([true, true, false])
   expect(options).toHaveLength(3)
   expect(events).not.toContain(RELOAD)
-  expect(events).not.toContain('erase waffle-os')
+  expect(events).not.toContain(`erase ${WORKSPACE}`)
   const saved = await rooted(storage, (root) => root.readFile(path))
   expect(saved.bytes).toEqual(bytes)
   await session.close()
@@ -289,7 +290,7 @@ test('a page that learns while it waits to start that it is outdated offers the 
   const opened = harness.session.open()
   await idle()
   const presence = harness.presences.at(-1)!
-  presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  presence.set({ role: PresenceRole.Joining })
   presence.end(outdated())
   await opened
   expect(harness.session.state).toMatchObject({

@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { appearanceOptions } from '../consumers/appearance'
 import { rendered, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openTerminalWindow, windowFrame } from './desktop'

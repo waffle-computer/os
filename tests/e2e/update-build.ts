@@ -24,19 +24,18 @@ function liveImports(): Plugin {
       if (match) return `import {value} from "${SHARED}"; export const label = value + "${match}"`
     },
     transform(code, id) {
-      if (!id.endsWith('/src/ui/page-host.ts')) return
-      const anchor = 'bindLiveConfirmations(session, this.#bar)'
+      if (!id.endsWith('/src/ui/desktop-stage.ts')) return
+      const anchor = 'const generation = ++this.#compositorGeneration'
       assert.equal(code.split(anchor).length, 2)
       const imports = LIVE.map(
         (name) => `
         window.addEventListener("${name}", async () => {
-          const generation = this.#compositorGeneration
           try {
             await requiredLoad("${name}", () => import("${name}"))
           } catch (failure) {
             await this.#liveFailure(session, generation, failure)
           }
-        }, {once:true})`,
+        }, {once:true, signal:this.page.signal})`,
       )
       return code.replace(anchor, [anchor].concat(imports).join(';'))
     },

@@ -5,7 +5,7 @@ import { capped, pageLocks } from './settle'
 import { BOOT_TIMEOUT_MS, confirmBar, isWarmContext, sessionState } from './workspace'
 
 /** The site's own files, unlike packages, load in every boot. */
-const PACKAGE_ASSET_GLOB = /(?:\.tgz|(?<!(?:ghostty-vt|wafflify)-\*)\.wasm)$/
+const PACKAGE_ASSET_GLOB = /(?:\.tgz|(?<!ghostty-vt-\*)\.wasm)$/
 
 const READ_TIMEOUT_MS = 2_000
 interface PackageRequest {
@@ -14,35 +14,7 @@ interface PackageRequest {
 }
 
 const packages = new WeakMap<Page, PackageRequest[]>()
-const FILESYSTEM_TRACE = 'bootFilesystem'
-
-/** Keep only the stage and request header. Worker messages can carry entire files. */
-function traceFilesystem(key: string) {
-  const filesystem = 'waffle-fs'
-  const startup = 'startup-stage'
-  const trace: { stage?: string; latest?: unknown } = {}
-  Reflect.set(window, key, trace)
-  function observe(worker: Worker) {
-    worker.addEventListener('message', ({ data }) => {
-      if (data?.type === startup) trace.stage = data.stage
-    })
-    worker.postMessage = new Proxy(worker.postMessage, {
-      apply(post, target, args) {
-        const { type, method, id } = args[0]
-        trace.latest = { type, method, id }
-        return Reflect.apply(post, target, args)
-      },
-    })
-  }
-  window.Worker = class extends Worker {
-    constructor(url: string | URL, options?: WorkerOptions) {
-      super(url, options)
-      if (options?.name === filesystem) observe(this)
-    }
-  }
-}
-
-async function watchBoot(page: Page) {
+function watchBoot(page: Page) {
   if (packages.has(page)) return
   const requests: PackageRequest[] = []
   packages.set(page, requests)
@@ -52,19 +24,34 @@ async function watchBoot(page: Page) {
     if (url.startsWith(RELEASE_BASE))
       requests.push({ ms: Date.now() - start, file: url.slice(RELEASE_BASE.length) })
   })
-  await page.addInitScript(traceFilesystem, FILESYSTEM_TRACE)
 }
 
 async function attachBoot(page: Page, glob: string) {
   const read = (work: Promise<unknown>) => capped(work, READ_TIMEOUT_MS, 'No answer').catch(String)
-  const [session, locks, filesystem] = await Promise.all([
-    read(sessionState(page)),
-    read(pageLocks(page)),
-    read(page.evaluate((key) => Reflect.get(window, key), FILESYSTEM_TRACE)),
-  ])
-  const body = JSON.stringify({ glob, session, locks, filesystem, packages: packages.get(page) })
+  const [session, locks] = await Promise.all([read(sessionState(page)), read(pageLocks(page))])
+  const body = JSON.stringify({ glob, session, locks, packages: packages.get(page) })
   await test.info().attach('boot.json', { contentType: 'application/json', body })
   return body
+}
+
+/**
+ * Delay the imported module while letting its request finish. WebKit can wait for
+ * outstanding script downloads before settling fonts or taking a screenshot.
+ */
+export async function holdModule(page: Page, glob: string) {
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const name = 'holdBootModule'
+  await page.exposeFunction(name, () => {
+    started.resolve()
+    return gate.promise
+  })
+  await page.route(glob, async (route) => {
+    const response = await route.fetch()
+    const body = `await globalThis.${name}();\n${await response.text()}`
+    await route.fulfill({ response, body })
+  })
+  return { started: started.promise, release: gate.resolve }
 }
 
 /** Signal the first request before holding it and all later matches until release. */
@@ -74,7 +61,7 @@ export async function holdAsset(page: Page, glob: string) {
       `holdAsset(${JSON.stringify(glob)}) requires test.use({ workspaceProfile: WorkspaceProfile.Cold }) so the package is not already installed in OPFS.`,
     )
   }
-  await watchBoot(page)
+  watchBoot(page)
   const first = Promise.withResolvers<string>()
   const gate = Promise.withResolvers<void>()
   await page.route(glob, async (route) => {

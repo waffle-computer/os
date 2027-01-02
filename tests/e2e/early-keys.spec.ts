@@ -3,8 +3,16 @@ import { WM_CATALOGUE } from '../../src/wm'
 import { ctrlLetters } from '../ctrl-letters'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
-import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
+import {
+  type Around,
+  aroundOpens,
+  BOOT_PACKAGE,
+  openWithoutTerminal,
+  softEdit,
+  softType,
+} from './early'
 import { holdAsset } from './held-asset'
+import { shellOptions } from './shell-options'
 import { current, loaded, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
@@ -177,7 +185,8 @@ const pressAll = (page: Page, keys: readonly Press[]) =>
         const press = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
         if (target.dispatchEvent(press) && types(init)) insert(init.key)
         target.dispatchEvent(new KeyboardEvent('keyup', { ...init, bubbles: true }))
-        insert(mark)
+        if (document.activeElement !== target || !insert(mark))
+          throw new Error(`Could not mark the input after ${JSON.stringify(init)}`)
         return press.defaultPrevented
       })
     },
@@ -200,27 +209,43 @@ async function typeAll(page: Page) {
 }
 
 /**
- * Keeps what the next terminal window sends its shell, in place of sending it. The shell's output
- * is dropped too, so nothing changes how the terminal encodes keys.
+ * Record the window's encoded input. Hold the real shell's output until both samples
+ * use the same keyboard modes, then let the pending write reach the original display.
  */
+function recordInput(wrap: (use: Around) => void) {
+  const release = Promise.withResolvers<void>()
+  const record = { sent: '', release: () => release.resolve() }
+  wrap(async (open, geometry, callbacks) => {
+    const display = callbacks.output
+    const write = display.write
+    display.write = async (bytes) => {
+      await release.promise
+      display.write = write
+      return write.call(display, bytes)
+    }
+    const port = await open(geometry, callbacks)
+    const decoder = new TextDecoder()
+    const send = (bytes: Uint8Array) => {
+      record.sent += decoder.decode(bytes, { stream: true })
+      return Promise.resolve()
+    }
+    if (!port) return null
+    const original = port.io.send
+    port.io.send = send
+    record.release = () => {
+      port.io.send = original
+      release.resolve()
+    }
+    return port
+  })
+  return record
+}
+
 async function recordTerminal(page: Page) {
   const around = await aroundOpens(await current(page))
-  const record = await around.evaluateHandle((wrap) => {
-    const record = { sent: '' }
-    wrap(async (open, geometry, callbacks) => {
-      const port = await open(geometry, { ...callbacks, output: () => {} })
-      const decoder = new TextDecoder()
-      const send = (bytes: Uint8Array) => {
-        record.sent += decoder.decode(bytes, { stream: true })
-        return Promise.resolve()
-      }
-      if (port) Object.assign(port.io, { send })
-      return port
-    })
-    return record
-  })
+  const record = await around.evaluateHandle(recordInput)
   /** What was sent up to `END`, and forgets it. */
-  return async () => {
+  async function take() {
     const sent = () => record.evaluate((r) => r.sent)
     await expect.poll(sent, { timeout: 60_000 }).toContain(END)
     return record.evaluate((r) => {
@@ -228,6 +253,13 @@ async function recordTerminal(page: Page) {
       r.sent = ''
       return sent
     })
+  }
+  return {
+    take,
+    [Symbol.asyncDispose]: async () => {
+      await record.evaluate((r) => r.release())
+      await record.dispose()
+    },
   }
 }
 
@@ -254,19 +286,21 @@ async function typeTwice<T>(page: Page, labels: readonly string[], type: () => P
   const keptEarly = await type()
   wasm.release()
   await loaded(page)
-  const sent = await recordTerminal(page)
+  await using record = await recordTerminal(page)
   boot.release()
-  const early = inputs(await sent(), labels)
+  const early = inputs(await record.take(), labels)
 
   const input = windowFrame(page, FIRST_TERMINAL).locator('textarea')
   await expect(input).toHaveCount(1)
   await input.focus()
   const keptLive = await type()
-  const live = inputs(await sent(), labels)
+  const live = inputs(await record.take(), labels)
   return { early, live, keptEarly, keptLive }
 }
 
 test('keys and pastes before there is a terminal send what they send in one', async ({ page }) => {
+  // Use the stock Desktop so the command bar and workspace shortcuts don't take terminal keys.
+  await shellOptions(page, '', '{}')
   const { early, live, keptEarly, keptLive } = await typeTwice(page, LABELS, () => typeAll(page))
   expect(live).toHaveLength(COMPARED)
   expect(early).toEqual(live)

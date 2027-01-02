@@ -9,7 +9,8 @@ import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { Mode } from '../../src/session/catalog'
 import { encode, rooted } from '../../src/session/disk'
 
-export const mounts = ['dev', 'proc', 'run', 'tmp']
+export const mounts = ['dev', 'proc', 'run']
+export const initialEntries = mounts.concat('etc', 'home', 'tmp', 'work').toSorted()
 
 async function writeFile(
   root: RootedFilesystem,
@@ -35,8 +36,11 @@ async function writeFile(
 // two differences here. The browser checks the real mounts, ownership and guest edits.
 export async function homeDisk() {
   const disk = await createTestFilesystem({ storage: 'disk' })
+  let lost = false
   const fs: Pick<RuntimeFilesystem, 'root' | 'ownershipLost' | 'mkdirp' | 'writeFile'> = {
-    ownershipLost: false,
+    get ownershipLost() {
+      return lost
+    },
     async root(path, options) {
       const root = await disk.root(path, options)
       const read = root.stat.bind(root)
@@ -55,8 +59,15 @@ export async function homeDisk() {
       rooted(disk, (root) => writeFile(root, path, content, options)),
   }
   try {
-    for (const mount of mounts) await fs.mkdirp('/' + mount)
-    return { fs: fs as RuntimeFilesystem, dispose: disk.dispose }
+    for (const name of initialEntries) await fs.mkdirp('/' + name)
+    await fs.mkdirp('/home/user')
+    return {
+      fs: fs as RuntimeFilesystem,
+      dispose: disk.dispose,
+      lose: () => {
+        lost = true
+      },
+    }
   } catch (error) {
     await disk.dispose()
     throw error

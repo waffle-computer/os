@@ -1,11 +1,8 @@
 import { readdirSync } from 'node:fs'
-import { expect, type BrowserContext, type Page, type Route } from '@playwright/test'
-import { ShellMode } from '../../src/wm'
+import { expect, type Page, type Route } from '@playwright/test'
 import { NOTICE } from '../../src/ui/recovery'
 import { command, runShellCapture, shellPid, submit } from './console'
-import { navigate } from './navigation'
 import {
-  BOOT_TIMEOUT_MS,
   closeSession,
   confirmBar,
   current,
@@ -13,7 +10,6 @@ import {
   open,
   ready,
   screen,
-  shellUrl,
   test,
   TOTAL_PROGRAMS,
   watchDownload,
@@ -22,8 +18,8 @@ import {
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
-const HTTP_NOT_FOUND = 404
 const HTTP_UNAVAILABLE = 503
+const FLUSH_FAILURE = 'injected flush failure'
 
 /**
  * Boot the next runtime through the session's runtime factory with a filesystem whose first flush
@@ -31,17 +27,17 @@ const HTTP_UNAVAILABLE = 503
  * failure goes in through a proxy around the runtime the factory returns.
  */
 async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof current>>) {
-  await session.evaluate((s) => {
+  await session.evaluate((s, failure) => {
     const { platform } = s
     type Runtime = ReturnType<typeof platform.createRuntime>
-    type Flush = Runtime['filesystem']['flush']
+    type Flush = Runtime['filesystem']['sync']
     let failOnce = true
     const failFirst =
       (flush: Flush): Flush =>
-      async (path) => {
-        if (!failOnce) return flush(path)
+      async () => {
+        if (!failOnce) return flush()
         failOnce = false
-        throw new Error('injected flush failure')
+        throw new Error(failure)
       }
     const forward = <T extends object>(target: T, prop: PropertyKey): unknown => {
       const value: unknown = Reflect.get(target, prop, target)
@@ -49,9 +45,9 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
     }
     const wrapRuntime = (runtime: Runtime): Runtime => {
       const { filesystem } = runtime
-      const flush = failFirst((path) => filesystem.flush(path))
+      const flush = failFirst(() => filesystem.sync())
       const failing = new Proxy({} as typeof filesystem, {
-        get: (_target, prop) => (prop === 'flush' ? flush : forward(filesystem, prop)),
+        get: (_target, prop) => (prop === 'sync' ? flush : forward(filesystem, prop)),
         set: (_target, prop, value) => Reflect.set(filesystem, prop, value),
       })
       return new Proxy({} as Runtime, {
@@ -63,7 +59,7 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
       platform.createRuntime = create
       return wrapRuntime(create(options))
     }
-  })
+  }, FLUSH_FAILURE)
 }
 
 test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS boot lines', async ({
@@ -131,20 +127,28 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
   await command(page, 'save', 'Synced /home/user to OPFS')
   await command(page, 'sync')
 
-  // Verify filesystem flush failure sets visible saveError and retry clears it during live shell.
+  // The guest redirects stderr. The host reports the failed save outside the PTY.
   await failNextRuntimeFlushOnce(session)
   await closeSession(page)
   await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
   await ready(page)
   const saveFail = await runShellCapture(page, 'save')
+  const message = `Could not save. ${FLUSH_FAILURE}`
   expect(saveFail.code).toBe(1)
-  expect(saveFail.stderr).toContain('injected flush failure')
-  expect(await session.evaluate((s) => s.state.saveError)).toContain('injected flush failure')
-  await expect.poll(() => screen(page)).toContain('injected flush failure')
+  expect(saveFail.stderr).toContain(message)
+  expect(await session.evaluate((s) => s.state.saveError)).toBe(message)
+  const notice = confirmBar(page, NOTICE)
+  await expect(notice.getByText(message, { exact: true })).toBeVisible()
+  expect(await screen(page)).not.toContain(FLUSH_FAILURE)
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(notice).toBeHidden()
+  expect(await session.evaluate((s) => s.state.saveError)).toBe(message)
+
   const saveRetry = await runShellCapture(page, 'save')
   expect(saveRetry.code).toBe(0)
   expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
   expect(await session.evaluate((s) => s.state.saveError)).toBeUndefined()
+  await expect(notice).toBeHidden()
 })
 
 async function hold(page: Page, pattern: string) {
@@ -290,6 +294,7 @@ test.describe('warm power transitions', () => {
   }) => {
     test.setTimeout(180_000)
     await open(page)
+    const terminal = page.locator('#terminal textarea')
     await command(page, 'touch saved')
 
     // Piped stdin (`echo y | reset`) and pressing global Enter MUST NOT confirm host reset!
@@ -307,6 +312,7 @@ test.describe('warm power transitions', () => {
     await submit(page, 'reboot')
     await expect.poll(() => screen(page)).not.toContain('touch saved')
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
 
     // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
@@ -315,13 +321,16 @@ test.describe('warm power transitions', () => {
     await expect(confirmBar(page, 'halted')).toContainText('System halted (CPU stopped).')
     await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
 
     // Poweroff enters halted state and boots again on Enter.
     await submit(page, 'poweroff')
     await halted(page)
+    await expect(confirmBar(page, 'halted')).toBeFocused()
     await page.keyboard.press('Enter')
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
   })
 })
@@ -338,144 +347,20 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
 })
 
-const DownloadAnswer = { Real: 'real', Drop: 'drop', Missing: 'missing' } as const
-type DownloadAnswer = (typeof DownloadAnswer)[keyof typeof DownloadAnswer]
-
-/** Answers the download that the first fork of every boot needs. */
-async function routeForkDownload(context: BrowserContext) {
-  const download = {
-    /** Taken by one request each. */
-    next: [] as DownloadAnswer[],
-    /** For every request after those. */
-    answer: DownloadAnswer.Real as DownloadAnswer,
-    asked: 0,
-    failed: 0,
-    /** Requests wait for this before they get their answer. */
-    held: Promise.resolve(),
-  }
-  // Chromium cannot start intercepting while the guest's Workers run, so route before the boot.
-  await context.route('**/wafflify-*.wasm', async (route) => {
-    download.asked++
-    await download.held
-    const answer = download.next.shift() ?? download.answer
-    if (answer === DownloadAnswer.Real) return route.continue()
-    download.failed++
-    if (answer === DownloadAnswer.Missing) return route.fulfill({ status: HTTP_NOT_FOUND })
-    return route.abort()
+test('the first external command retries a dropped Bash fork file and the next command reuses it', async ({
+  page,
+  context,
+}) => {
+  const requests: string[] = []
+  await context.route('**/bash.fork.wasm?*', (route) => {
+    requests.push(route.request().url())
+    return requests.length === 1 ? route.abort() : route.continue()
   })
-  return download
-}
-
-/** Desktop with Terminal 1 on its way, while the download waits for `refuse`. */
-async function holdForkDownload(context: BrowserContext, page: Page) {
-  const download = await routeForkDownload(context)
-  const hold = Promise.withResolvers<void>()
-  download.held = hold.promise
-  download.answer = DownloadAnswer.Missing
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
-  const windows = page.locator('.wos-win')
-  await expect(windows).toHaveCount(1, { timeout: BOOT_TIMEOUT_MS })
-  return { download, windows, refuse: hold.resolve }
-}
-
-const CONNECTION_ADVICE = 'The shell could not start. Check your connection and try again.'
-const RELOAD_ADVICE =
-  'The shell could not start. The site did not send a file it needs. Reload the page.'
-const NEW_TERMINAL = 'Alt+Shift+Enter'
-
-test('a shell whose runtime download fails says so, and Retry starts it with the files kept', async ({
-  context,
-  page,
-}) => {
-  test.setTimeout(180_000)
-  const download = await routeForkDownload(context)
-  await open(page, '/')
-  await command(page, 'echo kept > note && sync && echo saved', 'saved')
-  download.answer = DownloadAnswer.Drop
-  await page.reload()
-  const banner = page.getByRole('alertdialog')
-  await expect(banner.locator('.wos-confirm-title')).toHaveText(CONNECTION_ADVICE, {
-    timeout: BOOT_TIMEOUT_MS,
-  })
-  // The runtime asks once more by itself.
-  expect(download.failed).toBe(2)
-  download.answer = DownloadAnswer.Real
-  await banner.getByRole('button', { name: 'Retry', exact: true }).click()
-  await ready(page)
-  await command(page, 'cat note', 'kept')
-})
-
-test('one dropped runtime download delays the shell and nothing else', async ({
-  context,
-  page,
-}) => {
-  test.setTimeout(180_000)
-  const download = await routeForkDownload(context)
-  download.next = [DownloadAnswer.Drop]
-  await open(page, '/')
-  expect(download.failed).toBe(1)
-  await expect(page.getByRole('alertdialog')).toHaveCount(0)
-  expect(await screen(page)).not.toContain('could not start')
-  await command(page, 'echo healed', 'healed')
-})
-
-test('a runtime download the site refuses asks for a reload', async ({ context, page }) => {
-  test.setTimeout(180_000)
-  const { download, windows, refuse } = await holdForkDownload(context, page)
-  await page.keyboard.press(NEW_TERMINAL)
-  await expect(windows).toHaveCount(2)
-  refuse()
-
-  const title = confirmBar(page, NOTICE).locator('.wos-confirm-title')
-  await expect(title).toHaveText(RELOAD_ADVICE)
-  await expect(windows).toHaveCount(0)
-  await expect(page.locator('.wos-desktop-hint')).toContainText('Shell ended')
-
-  await confirmBar(page, NOTICE).getByRole('button', { name: 'Dismiss' }).click()
-  await expect(title).toHaveCount(0)
-  await page.keyboard.press(NEW_TERMINAL)
-  await expect(title).toHaveText(RELOAD_ADVICE)
-  await expect(windows).toHaveCount(0)
-
-  download.answer = DownloadAnswer.Real
-  await page.reload()
-  await ready(page)
-  await command(page, 'echo back', 'back')
-})
-
-test('a refused download is reported for the next terminal when Terminal 1 was closed', async ({
-  context,
-  page,
-}) => {
-  test.setTimeout(180_000)
-  const { windows, refuse } = await holdForkDownload(context, page)
-  await windows.locator('.wos-win-close').click()
-  await expect(windows).toHaveCount(0)
-  refuse()
-  await page.keyboard.press(NEW_TERMINAL)
-  await expect(confirmBar(page, NOTICE).locator('.wos-confirm-title')).toHaveText(RELOAD_ADVICE)
-})
-
-test('the advice goes away when the next shell gets its download', async ({ context, page }) => {
-  test.setTimeout(180_000)
-  const { download, windows, refuse } = await holdForkDownload(context, page)
-  refuse()
-  const notice = confirmBar(page, NOTICE)
-  const title = notice.locator('.wos-confirm-title')
-  await expect(title).toHaveText(RELOAD_ADVICE)
-  await expect(windows).toHaveCount(0)
-
-  const second = Promise.withResolvers<void>()
-  download.held = second.promise
-  download.answer = DownloadAnswer.Real
-  const { asked } = download
-  await page.keyboard.press(NEW_TERMINAL)
-  await expect.poll(() => download.asked).toBe(asked + 1)
-  // A shell on its way has not shown yet that it can start.
-  await expect(title).toHaveText(RELOAD_ADVICE)
-  await expect(title).toBeVisible()
-  second.resolve()
-  await expect(notice).toHaveCount(0)
-  await ready(page)
-  await command(page, 'echo healed', 'healed')
+  await open(page)
+  await command(page, '/bin/echo first', 'first')
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toMatch(/bash\.fork\.wasm\?sha256=[a-f0-9]{64}$/)
+  expect(requests[1]).toBe(requests[0])
+  await command(page, '/bin/echo again', 'again')
+  expect(requests).toHaveLength(2)
 })

@@ -7,20 +7,27 @@ import {
   type WindowStateSet,
 } from '../contract'
 import { SplitAxis, type SerializedSplit, type SplitAxisValue } from './layout-tiling'
-import { ShellMode, type ShellModeValue } from './model'
+import { KEY_LENGTH_LIMIT, WORKSPACE_LIMIT } from './outputs'
 
-export const WM_SNAPSHOT_VERSION = 1
+export const WM_SNAPSHOT_VERSION = 2
+
+export interface WmSnapshotWorkspace {
+  readonly id: string
+  /** Leaves are restore keys. */
+  readonly tiling: SerializedSplit | null
+}
 
 export interface WmSnapshotOutput {
   readonly id: string
   readonly layout: LayoutModeValue
-  /** Leaves are restore keys. */
-  readonly tiling: SerializedSplit | null
+  readonly activeWorkspaceId: string
+  readonly workspaces: readonly WmSnapshotWorkspace[]
 }
 
 export interface WmSnapshotWindow {
   readonly restoreKey: string
   readonly output: string
+  readonly workspaceId: string
   readonly kind: WindowKindValue
   /** Floating rect, output-relative CSS px. */
   readonly rect: WindowRect | null
@@ -31,7 +38,6 @@ export interface WmSnapshotWindow {
 /** JSON-safe WM state for session restore. Restore matches windows by `restoreKey`. */
 export interface WmStateSnapshot {
   readonly version: typeof WM_SNAPSHOT_VERSION
-  readonly shell: ShellModeValue
   readonly outputs: readonly WmSnapshotOutput[]
   readonly windows: readonly WmSnapshotWindow[]
   /** Restore keys, most recently focused first. */
@@ -43,7 +49,6 @@ const WINDOW_LIMIT = 256
 const SnapshotLimit = {
   Outputs: 16,
   Windows: WINDOW_LIMIT,
-  KeyLength: 256,
   SplitDepth: 32,
   /** A full binary tree over at most `Windows` leaves. */
   SplitNodes: 2 * WINDOW_LIMIT - 1,
@@ -52,7 +57,6 @@ const SnapshotLimit = {
   MaxScrollFraction: 1,
 } as const
 
-const SHELL_MODES: readonly string[] = Object.values(ShellMode)
 const LAYOUT_MODES: readonly string[] = Object.values(LayoutMode)
 const WINDOW_KINDS: readonly string[] = Object.values(WindowKind)
 const SPLIT_AXES: readonly string[] = Object.values(SplitAxis)
@@ -66,7 +70,7 @@ function fields(value: unknown): Fields | null {
 
 function key(value: unknown): string | null {
   if (typeof value !== 'string' || value.length === 0) return null
-  return value.length <= SnapshotLimit.KeyLength ? value : null
+  return value.length <= KEY_LENGTH_LIMIT ? value : null
 }
 
 function oneOf<T extends string>(value: unknown, domain: readonly string[]): T | null {
@@ -108,7 +112,7 @@ function parseRequested(value: unknown): WindowStateSet | null {
   return { maximized, fullscreen, minimized }
 }
 
-/** Shared across one tree: every leaf key once, and a bounded number of nodes. */
+/** Shared across one output: every leaf key once, and a bounded number of nodes. */
 interface SplitBudget {
   readonly leaves: Set<string>
   nodes: number
@@ -139,9 +143,12 @@ function parseSplitNode(
   return { axis, ratio, first, second }
 }
 
-/** A split tree, or `null` when any node is invalid, a leaf repeats, or it is too large. */
-function parseSplit(value: unknown): SerializedSplit | null {
-  return parseSplitNode(value, 0, { leaves: new Set(), nodes: 0 })
+function parseWorkspace(value: unknown, budget: SplitBudget): WmSnapshotWorkspace | null {
+  const raw = fields(value)
+  const id = key(raw?.id)
+  if (!raw || id === null) return null
+  const tiling = raw.tiling === null ? null : parseSplitNode(raw.tiling, 0, budget)
+  return { id, tiling }
 }
 
 function parseOutput(value: unknown): WmSnapshotOutput | null {
@@ -150,7 +157,17 @@ function parseOutput(value: unknown): WmSnapshotOutput | null {
   const id = key(raw.id)
   const layout = oneOf<LayoutModeValue>(raw.layout, LAYOUT_MODES)
   if (id === null || layout === null) return null
-  return { id, layout, tiling: raw.tiling === null ? null : parseSplit(raw.tiling) }
+  const budget = { leaves: new Set<string>(), nodes: 0 }
+  const workspaces = uniqueBy(
+    list(raw.workspaces, WORKSPACE_LIMIT)
+      .map((entry) => parseWorkspace(entry, budget))
+      .filter(present),
+    (space) => space.id,
+  )
+  const first = workspaces[0]
+  if (!first) return null
+  const selected = workspaces.find((space) => space.id === raw.activeWorkspaceId) ?? first
+  return { id, layout, activeWorkspaceId: selected.id, workspaces }
 }
 
 function parseWindow(value: unknown): WmSnapshotWindow | null {
@@ -158,15 +175,25 @@ function parseWindow(value: unknown): WmSnapshotWindow | null {
   if (!raw) return null
   const restoreKey = key(raw.restoreKey)
   const output = key(raw.output)
+  const workspaceId = key(raw.workspaceId)
   const kind = oneOf<WindowKindValue>(raw.kind, WINDOW_KINDS)
   const requested = parseRequested(raw.requested)
-  if (restoreKey === null || output === null || kind === null || requested === null) return null
+  if (restoreKey === null || output === null || workspaceId === null) return null
+  if (kind === null || requested === null) return null
   const scrollFraction = finite(
     raw.scrollFraction,
     SnapshotLimit.MinScrollFraction,
     SnapshotLimit.MaxScrollFraction,
   )
-  return { restoreKey, output, kind, rect: parseRect(raw.rect), requested, scrollFraction }
+  return {
+    restoreKey,
+    output,
+    workspaceId,
+    kind,
+    rect: parseRect(raw.rect),
+    requested,
+    scrollFraction,
+  }
 }
 
 function present<T>(value: T | null): value is T {
@@ -190,14 +217,18 @@ function uniqueBy<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
 export function parseSnapshot(input: unknown): WmStateSnapshot | null {
   const raw = fields(input)
   if (!raw || raw.version !== WM_SNAPSHOT_VERSION) return null
-  const shell = oneOf<ShellModeValue>(raw.shell, SHELL_MODES)
-  if (shell === null) return null
   const outputs = uniqueBy(
     list(raw.outputs, SnapshotLimit.Outputs).map(parseOutput).filter(present),
     (output) => output.id,
   )
+  const spaces = new Map(
+    outputs.map((output) => [output.id, new Set(output.workspaces.map((space) => space.id))]),
+  )
   const windows = uniqueBy(
-    list(raw.windows, SnapshotLimit.Windows).map(parseWindow).filter(present),
+    list(raw.windows, SnapshotLimit.Windows)
+      .map(parseWindow)
+      .filter(present)
+      .filter((win) => spaces.get(win.output)?.has(win.workspaceId)),
     (win) => win.restoreKey,
   )
   const focusOrder = uniqueBy(
@@ -206,7 +237,6 @@ export function parseSnapshot(input: unknown): WmStateSnapshot | null {
   )
   return {
     version: WM_SNAPSHOT_VERSION,
-    shell,
     outputs,
     windows,
     focusOrder,

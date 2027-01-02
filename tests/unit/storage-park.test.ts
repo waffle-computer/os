@@ -68,7 +68,7 @@ function disposeLikeRuntime(harness: Harness, endParkedWaits: () => void = () =>
   harness.runtime.dispose = async () => {
     endParkedWaits()
     harness.fs.state = { status: 'disposed' }
-    harness.fs.flush = async () => {
+    harness.fs.sync = async () => {
       harness.events.push('flush')
       throw new Error('The filesystem was disposed')
     }
@@ -87,10 +87,11 @@ function holdFlushUntilDisposed(harness: Harness) {
   // The flush may reach the gate only after the disposal ended it.
   void gate.promise.catch(() => {})
   disposeLikeRuntime(harness, () => gate.reject(new Error('ECANCELED: parked waits ended')))
-  harness.fs.flush = async () => {
+  harness.fs.sync = async () => {
     harness.events.push('flush')
     reached.resolve()
     await gate.promise
+    return []
   }
   return reached.promise
 }
@@ -110,10 +111,12 @@ function flushes(harness: Harness) {
 async function holdCloseFlush(harness: Harness) {
   const reached = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  harness.fs.flush = async () => {
-    harness.events.push('flush')
+  const sync = harness.fs.sync
+  harness.fs.sync = async () => {
+    const saved = sync()
     reached.resolve()
     await release.promise
+    return saved
   }
   harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
   await reached.promise

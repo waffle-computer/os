@@ -1,9 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cacheControl } from './scripts/preview-server.ts'
-import { HOST_INTERFACE, RELEASE_TAG, SELECTED_FAMILIES } from './scripts/release-pin.ts'
+import { HOST_INTERFACE, RELEASE_TAG } from './scripts/release-pin.ts'
+import { GHOSTTY_PACKAGE, terminalFormat } from './scripts/terminal-format.ts'
 import { updateRecovery } from './scripts/update.ts'
-import { programImage } from './scripts/program-assets.ts'
+import { familyCount, programImage } from './scripts/program-assets.ts'
+import { checkSources, WorkerGraph } from './scripts/console-graph.ts'
+import { workerBundles, devEntries } from './scripts/worker-bundles.ts'
+import solid from '@solidjs/vite-plugin'
+import tailwind from '@tailwindcss/vite'
 import { waffle } from '@waffle-os/runtime/vite'
 import { defineConfig, type Connect, type Plugin } from 'vite'
 
@@ -11,9 +16,28 @@ const HTTP_ERROR = 400
 const CACHE_CONTROL = 'Cache-Control'
 const FIRMWARE_MODULE = 'virtual:waffle-firmware'
 const RUNTIME_PACKAGE = '@waffle-os/runtime'
-const GHOSTTY_PACKAGE = 'ghostty-webgpu'
-const TOKENS_FILE = 'src/tokens.css'
-const TOKENS_MARKER = '<!--wos-tokens-->'
+const INLINE_STYLES = {
+  'wos-tokens': 'src/tokens.css',
+  'wos-actions': 'src/bootloader/wos/critical-actions.css',
+  'wos-page': 'src/bootloader/wos/critical-page.css',
+} as const
+const NON_PAGE = /\/(?:tests|desktop-preview|node_modules\/(?:react|react-dom|vue|svelte))\//
+const workers = new WorkerGraph()
+
+/** The two Desktop imports run in parallel. Only the presentation may reach Solid. */
+function checkPageImports(): Plugin {
+  return {
+    name: 'check-page-imports',
+    generateBundle() {
+      const modules = Array.from(this.getModuleIds())
+      const entry = modules.find((id) => id.endsWith('/src/main.ts'))
+      if (!entry) return
+      const unexpected = modules.find((id) => NON_PAGE.test(id))
+      if (unexpected) this.error('Unexpected page dependency: ' + unexpected)
+      checkSources(entry, (id) => this.getModuleInfo(id))
+    },
+  }
+}
 
 function readJsonVersion(path: string): string | undefined {
   try {
@@ -43,32 +67,35 @@ function firmwareInfo(): Plugin {
     resolveId(id) {
       if (id === FIRMWARE_MODULE) return '\0' + FIRMWARE_MODULE
     },
-    load(id) {
+    async load(id) {
       if (id !== '\0' + FIRMWARE_MODULE) return
       const payload = {
         runtimeVersion: installedVersion(RUNTIME_PACKAGE),
         ghosttyVersion: installedVersion(GHOSTTY_PACKAGE),
         releaseTag: RELEASE_TAG,
         hostInterface: HOST_INTERFACE,
-        familyCount: SELECTED_FAMILIES.length,
+        familyCount: await familyCount(),
       }
       return `export default Object.freeze(${JSON.stringify(payload)})`
     },
   }
 }
 
-function inlineTokens(): Plugin {
-  return {
-    name: 'waffle-inline-tokens',
-    transformIndexHtml: {
-      order: 'pre',
-      handler(html) {
-        if (!html.includes(TOKENS_MARKER)) return html
-        const css = readFileSync(TOKENS_FILE, 'utf8').trim()
-        return html.replace(TOKENS_MARKER, () => `<style id="wos-tokens">\n${css}\n    </style>`)
-      },
+const inlineStyles: Plugin = {
+  name: 'waffle-inline-styles',
+  transformIndexHtml: {
+    order: 'pre',
+    handler(html) {
+      let page = html
+      for (const [id, file] of Object.entries(INLINE_STYLES)) {
+        page = page.replace(`<!--${id}-->`, () => {
+          const css = readFileSync(file, 'utf8').trim()
+          return `<style id="${id}">\n${css}\n    </style>`
+        })
+      }
+      return page
     },
-  }
+  },
 }
 
 const previewCache: Connect.NextHandleFunction = (request, response, next) => {
@@ -83,26 +110,19 @@ const previewCache: Connect.NextHandleFunction = (request, response, next) => {
 }
 
 export default defineConfig({
+  define: { __WAFFLE_TERMINAL_FORMAT__: JSON.stringify(terminalFormat()) },
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
+  worker: { plugins: () => [workerBundles((bundle) => workers.record(bundle))] },
   plugins: [
-    waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
-    inlineTokens(),
+    waffle({ excludeOptimizeDeps: [GHOSTTY_PACKAGE] }),
+    devEntries(),
+    solid({ diagnostics: false }),
+    tailwind(),
+    inlineStyles,
     firmwareInfo(),
     programImage(),
-    updateRecovery(),
-    {
-      name: 'check-page-imports',
-      generateBundle() {
-        const modules = Array.from(this.getModuleIds())
-        if (!modules.some((id) => id.endsWith('/src/main.ts'))) return
-        const unexpected = modules.find((id) =>
-          /\/tests\/consumers\/|\/node_modules\/(?:@solidjs|solid-js|react|react-dom|vue|svelte)\//.test(
-            id,
-          ),
-        )
-        if (unexpected) this.error(`Unexpected page dependency: ${unexpected}`)
-      },
-    },
+    updateRecovery(workers),
+    checkPageImports(),
     {
       name: 'waffle-site-servers',
       config(_, { isPreview }) {

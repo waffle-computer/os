@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
+  DEFAULT_WORKSPACE,
   LayoutMode,
   MAIN_OUTPUT,
-  ShellMode,
   WindowStateFlag,
   WmCommandKind,
   type WmFrame,
@@ -95,6 +95,34 @@ describe('stationary cold Wayland admission', () => {
     expect(a.engine.frame.get()).toEqual(b.engine.frame.get())
     expect(a.engine.serialize()).toEqual(b.engine.serialize())
     expect(a.serials).toEqual(b.serials)
+  })
+
+  test('a staged admission touches only its selected workspace and expires when that changes', () => {
+    const { engine } = createEngine()
+    const create = { kind: WmCommandKind.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'next' }
+    const select = {
+      kind: WmCommandKind.SelectWorkspace,
+      output: MAIN_OUTPUT,
+      workspaceId: DEFAULT_WORKSPACE,
+    }
+    engine.run([addTerminal('hidden', { restoreKey: 'hidden' }), create])
+    engine.frame.flush()
+    const hidden = engine.frame.get().windows.get('hidden')
+    const snapshot = engine.serialize()
+    const stale = engine.prepareCold(CONTROL)!
+    expect(engine.serialize()).toEqual(snapshot)
+    expect(stale.frame.windows.get('hidden')).toBe(hidden)
+    engine.run([select])
+    engine.frame.flush()
+    expect(stale.current()).toBe(false)
+    expect(engine.focusedId).toBe('hidden')
+    const fresh = engine.prepareCold(CONTROL)!
+    fresh.commit()
+    const output = engine.frame.get().outputs.get(MAIN_OUTPUT)!
+    expect(output.workspaces).toEqual([
+      { id: DEFAULT_WORKSPACE, windowIds: ['hidden', CONTROL.id] },
+      { id: 'next', windowIds: [] },
+    ])
   })
 
   test('a failed placement or missing installed callback restores the parked mount', async () => {
@@ -223,7 +251,7 @@ describe('stationary cold Wayland admission', () => {
       engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
     engine.frame.flush()
     const before = engine.serialize()
-    expect(before.outputs[0]?.tiling).not.toBeNull()
+    expect(before.outputs[0]!.workspaces[0]!.tiling).not.toBeNull()
     expect(engine.prepareCold(CONTROL)).toBeNull()
     expect(engine.serialize()).toEqual(before)
   })
@@ -263,18 +291,16 @@ describe('stationary cold Wayland admission', () => {
     expect(engine.prepareCold({ ...CONTROL, output: 'other' })).toBeNull()
   })
 
-  test('committing a prepared cold window preserves disabled console availability', () => {
+  test('focus steps on an empty desktop keep a prepared window valid', () => {
     const { engine } = createEngine()
     const prepared = engine.prepareCold(CONTROL)!
-    engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available: false }])
+    const step = { kind: WmCommandKind.FocusAdjacent, delta: 1 } as const
+    engine.run([step])
     expect(prepared.current()).toBe(true)
     prepared.commit()
-    engine.run([
-      { kind: WmCommandKind.SetShell, shell: ShellMode.Console },
-      { kind: WmCommandKind.FocusAdjacent, delta: 1 },
-    ])
+    engine.run([step])
     engine.frame.flush()
-    expect(engine.frame.get().consoleFocused).toBe(false)
+    expect(engine.frame.get().keysVisible).toBe(false)
     expect(engine.focusedId).toBe(CONTROL.id)
   })
 

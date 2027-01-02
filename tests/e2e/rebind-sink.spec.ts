@@ -1,5 +1,7 @@
 import { expect, type Page } from '@playwright/test'
-import { LayoutMode } from '../../src/wm'
+import type { ShellWm } from '../../src/ui'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode, WmCommandKind } from '../../src/wm'
 import { closeWaylandWindow, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   expectNoWaylandLeaks,
@@ -9,8 +11,10 @@ import {
   windowFrame,
   type DesktopModuleApi,
 } from './desktop'
+import { closeButton, openSystemMenu, systemButton, systemItem } from './desktop-controls'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { HARDWARE_GPU_TAG } from './gpu-mode'
+import { shellOptions } from './shell-options'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 
@@ -143,12 +147,13 @@ function windowCanvasSelector(windowId: string): string {
 }
 
 async function openSecondDesktop(main: Page): Promise<Page> {
-  await main.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  await main.bringToFront()
+  await openSystemMenu(main)
   const [second] = await Promise.all([
     main.waitForEvent('popup'),
-    main.getByRole('menuitem', { name: 'Open desktop' }).click(),
+    systemItem(main, 'Open desktop').click(),
   ])
-  await expect(second.getByRole('toolbar', { name: 'Desktop' })).toBeVisible()
+  await expect(systemButton(second)).toBeVisible()
   return second
 }
 
@@ -227,6 +232,14 @@ async function moveWindow(
   expect(await tryMoveWindow(desktop, windowId, outputId)).toBe(true)
 }
 
+async function moveFromMenu(page: Page, destination: string) {
+  await page.bringToFront()
+  const menu = await openSystemMenu(page)
+  await expect(systemItem(page, 'Move terminal to ' + destination)).toHaveCount(0)
+  await systemItem(page, 'Move window to ' + destination).click()
+  await expect(menu).toBeHidden()
+}
+
 async function verifyCrossDesktopRoundTrip(
   page: Page,
   desktop: DesktopHandle,
@@ -261,6 +274,13 @@ async function verifyCrossDesktopRoundTrip(
   await moveWindow(desktop, windowId, MAIN_OUTPUT)
   await expectWaylandColor(page, windowId, surfaceId, expectedRgb, second)
   expect(await page.locator(CANVAS_SELECTOR).first().getAttribute('data-rebind-tag')).toBeNull()
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(expectedGpuBindings)
+
+  // The production menu must move the same live guest, including from the secondary document.
+  await moveFromMenu(page, 'Desktop 2')
+  await expectWaylandColor(second, windowId, surfaceId, expectedRgb, page)
+  await moveFromMenu(second, 'Main desktop')
+  await expectWaylandColor(page, windowId, surfaceId, expectedRgb, second)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(expectedGpuBindings)
 
   // Move A -> B again, then abruptly close B -> automatic recovery back to Main with pixels intact.
@@ -316,9 +336,14 @@ async function verifyMixedSameDesktopRecovery(
 
   // Move BOTH live SHM and GPU windows onto the SAME secondary desktop, then close B abruptly.
   const second = await openSecondDesktop(page)
-  const secondTiling = second.locator(`.wos-top-layout[data-layout="${LayoutMode.Tiling}"]`)
-  await secondTiling.click()
-  await expect(secondTiling).toHaveAttribute('aria-pressed', 'true')
+  await second.bringToFront()
+  const layer = second.locator('.wos-wm')
+  await expect(layer).toHaveAttribute('data-wm-mode', LayoutMode.Floating)
+  for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling]) {
+    await second.keyboard.press('Alt+Shift+Space')
+    await expect(layer).toHaveAttribute('data-wm-mode', mode)
+  }
+  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', LayoutMode.Tiling)
   await moveWindow(desktop, shmWindowId, SECOND_OUTPUT)
   await moveWindow(desktop, gpuWindowId, SECOND_OUTPUT)
   await expect(page.locator(CANVAS_SELECTOR)).toHaveCount(0)
@@ -332,9 +357,9 @@ async function verifyMixedSameDesktopRecovery(
   await expectWaylandColor(page, gpuWindowId, gpuSurfaceId, GPU_GREEN)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(1)
 
-  await windowFrame(page, gpuWindowId).locator('.wayland-close').click()
+  await closeButton(windowFrame(page, gpuWindowId)).click()
   await expect.poll(() => screen(page)).toContain('gpu-ended')
-  await windowFrame(page, shmWindowId).locator('.wayland-close').click()
+  await closeButton(windowFrame(page, shmWindowId)).click()
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])
 }
@@ -349,6 +374,57 @@ test('Wayland SHM window survives A -> B -> A and abrupt B.close() via DisplaySu
   await submit(page, './shm-rebind')
   await verifyCrossDesktopRoundTrip(page, desktop, SHM_RED, 0)
 
+  await closeWaylandWindow(page)
+  await expectNoWaylandLeaks(page, desktop)
+  expect(pageErrors).toEqual([])
+})
+
+test('Wayland Move keeps keyboard focus through a title change and transfers on Enter', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  // Drive a title-only frame while the guest has yielded its keyboard to the menu.
+  await shellOptions(
+    page,
+    '',
+    (presentation) => `{ presentation: {
+      ...${presentation},
+      mount(ctx) {
+        ctx.main.testWindows = ctx.wm
+        return ${presentation}.mount(ctx)
+      }
+    } }`,
+    ShellMode.Desktop,
+    1,
+  )
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
+  const { windowId, surfaceId } = await launchShmWindow(page, '/home/user/shm-menu')
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+  const second = await openSecondDesktop(page)
+  await page.bringToFront()
+  const menu = await openSystemMenu(page)
+  const move = systemItem(page, 'Move window to Desktop 2')
+  await systemItem(page, 'Show Desktop 2').focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(move).toBeFocused()
+  const held = await move.elementHandle()
+  const title = 'Renamed guest'
+  await page.locator('main.waffle-desktop').evaluate(
+    (main, update) => {
+      const { engine } = (main as HTMLElement & { testWindows: ShellWm }).testWindows
+      engine.run([update])
+      engine.frame.flush()
+    },
+    { kind: WmCommandKind.UpdateWindow, id: windowId, title } as const,
+  )
+  await expect(windowFrame(page, windowId).locator('.window-title')).toHaveText(title)
+  expect(await move.evaluate((node, original) => node === original, held)).toBe(true)
+  await expect(move).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  await expectWaylandColor(second, windowId, surfaceId, SHM_RED, page)
+  await second.close()
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
   await closeWaylandWindow(page)
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])
@@ -408,7 +484,7 @@ async function runGpuRoundTrip(page: Page, binPath: string): Promise<void> {
   await expect.poll(() => screen(page)).toContain('published')
   await verifyCrossDesktopRoundTrip(page, desktop, GPU_GREEN, 1)
 
-  await page.locator('.wayland-window .wayland-close').first().click()
+  await closeButton(page.locator('.wayland-window')).click()
   await expect.poll(() => screen(page)).toContain('gpu-ended')
   await expectNoWaylandLeaks(page, desktop)
   expect(pageErrors).toEqual([])

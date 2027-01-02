@@ -1,9 +1,11 @@
 import { Controls } from './controls'
 import type { LauncherBuilder, LauncherModel } from './parts'
-import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
+import { MENU_ITEM_TAB_INDEX, menuKeys } from './menu-navigation'
 import { LayerKind, type CardLookValue, type LayerEntry, type LayoutModeValue } from '../../wm'
 import { bindModeLayer, localBoot } from './ui'
 import type { ShellWm } from './wm'
+
+export { LauncherCommand } from './menu-navigation'
 
 export const LAUNCHER_LAYER = 'launcher'
 
@@ -26,28 +28,9 @@ export const LauncherItem = {
   PowerOff: 'power-off',
 } as const
 
-/** Moves between the launcher's enabled items. */
-export const LauncherCommand = {
-  Next: 'launcher.next',
-  Prev: 'launcher.prev',
-  First: 'launcher.first',
-  Last: 'launcher.last',
-} as const
-
-type LauncherCommandValue = (typeof LauncherCommand)[keyof typeof LauncherCommand]
-
-const LAUNCHER_CONTEXT = 'Launcher'
-
-const LAUNCHER_KEYMAP: readonly KeymapEntry[] = [
-  { keys: 'ArrowDown', command: LauncherCommand.Next, context: LAUNCHER_CONTEXT },
-  { keys: 'ArrowUp', command: LauncherCommand.Prev, context: LAUNCHER_CONTEXT },
-  { keys: 'Home', command: LauncherCommand.First, context: LAUNCHER_CONTEXT },
-  { keys: 'End', command: LauncherCommand.Last, context: LAUNCHER_CONTEXT },
-]
-
 function menuItem(button: HTMLButtonElement) {
   const { tabIndex } = button
-  button.tabIndex = -1
+  button.tabIndex = MENU_ITEM_TAB_INDEX
   return () => {
     button.tabIndex = tabIndex
   }
@@ -183,7 +166,11 @@ export class Launcher {
     const element = refs.slot
     element.hidden = true
     element.tabIndex = -1
-    this.#bindKeys(element, signal)
+    this.#wm.keys.scope(
+      element,
+      menuKeys(() => (this.open ? refs.enabled() : [])),
+      signal,
+    )
     this.#wm.views.registerLayerElement(LAUNCHER_LAYER, element, signal)
     const item = (
       button: HTMLButtonElement,
@@ -232,41 +219,5 @@ export class Launcher {
     this.hide()
     if (this.#signal.aborted || !this.#actions.active()) return
     if (!available || available(this.#model)) action()
-  }
-
-  /** Arrow keys, Home and End move between items while a bound button has focus. */
-  #bindKeys(menu: HTMLElement, signal: AbortSignal): void {
-    const { keys } = this.#wm
-    const move =
-      (command: LauncherCommandValue): CommandHandler<KeyboardEvent> =>
-      (event) =>
-        this.#move(command, event.source?.target ?? null)
-    keys.scope(
-      menu,
-      {
-        bindings: LAUNCHER_KEYMAP,
-        context: LAUNCHER_CONTEXT,
-        commands: Object.fromEntries(
-          Object.values(LauncherCommand).map((command) => [command, move(command)]),
-        ),
-      },
-      signal,
-    )
-  }
-
-  #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
-    if (!this.open || !this.#items) return false
-    const items = this.#items.enabled()
-    const index = items.indexOf(target as HTMLButtonElement)
-    if (index < 0) return false
-    items[this.#target(command, index, items.length)]?.focus()
-    return true
-  }
-
-  #target(command: LauncherCommandValue, index: number, count: number): number {
-    if (command === LauncherCommand.Next) return (index + 1) % count
-    if (command === LauncherCommand.Prev) return (index - 1 + count) % count
-    if (command === LauncherCommand.First) return 0
-    return count - 1
   }
 }

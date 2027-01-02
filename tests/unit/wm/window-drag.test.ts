@@ -1353,6 +1353,70 @@ describe('Dragging a tile', () => {
 })
 
 describe('Dragging a floating window', () => {
+  test('shows a target only near an edge, then places the window once on release', () => {
+    const h = createViews({ layout: LayoutMode.Floating })
+    h.mount(addTerminal('c1'))
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(4, 300)
+    h.clock.tick()
+    expect(hint(h)!.style).toMatchObject({ translate: '0px 0px', width: '640px', height: '720px' })
+    move(400, 300)
+    h.clock.tick()
+    expect(hint(h)).toBeNull()
+    expect(outline(h)).toBeNull()
+    move(WIDTH - 3, 2)
+    h.clock.tick()
+    expect(hint(h)!.style).toMatchObject({
+      translate: '640px 0px',
+      width: '640px',
+      height: '360px',
+    })
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(h.log.reports).toEqual([])
+    up(WIDTH - 3, 2)
+    expect(hint(h)).toBeNull()
+    expect(rectOf(h, 'c1')).toEqual({ x: 640, y: 0, width: 640, height: 360 })
+    expect(h.log.reports).toHaveLength(1)
+    expect(h.log.reports[0]!.command).toMatchObject({
+      to: { kind: DestinationKind.Region, region: Region.TopRightQuarter },
+    })
+  })
+
+  test('a new size limit updates the hint even when the held window stays the same size', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(WIDTH - 3, 300)
+    h.clock.tick()
+    expect(hint(h)!.style.width).toBe('640px')
+    h.engine.run([
+      { kind: WmCommandKind.UpdateWindow, id: 'c1', contentConstraints: { maxWidth: 520 } },
+    ])
+    h.engine.frame.flush()
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(hint(h)!.style).toMatchObject({ translate: '760px 0px', width: '520px' })
+    up(WIDTH - 3, 300)
+    expect(h.log.configures.at(-1)).toMatchObject({ id: 'c1', width: 520 })
+  })
+
+  test('pointer cancellation clears the snap target and ignores a late release', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const before = rectOf(h, 'c1')
+    const { move, up } = take(h, 'c1')
+    move(2, 4)
+    h.clock.tick()
+    expect(hint(h)).not.toBeNull()
+    h.doc.body.dispatchEvent(pointer('pointercancel', 2, 4))
+    expect(hint(h)).toBeNull()
+    expect(outline(h)).toBeNull()
+    up(2, 4)
+    h.clock.tick()
+    expect(h.held).toBeNull()
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+
   test('keeps its size, with no outline or hint, and moves once', () => {
     const h = open(LayoutMode.Floating, ['c1', 'c2'])
     const start = rectOf(h, 'c1')!
@@ -1563,6 +1627,31 @@ describe('The motion of a drag', () => {
     expect(c1.classList.contains('is-landing')).toBe(false)
   })
 
+  test('an earlier sibling can take the next drag while the previous window lands', () => {
+    const h = animated(LayoutMode.Floating, ['c1', 'c2'])
+    const next = h.frameOf('c1')
+    const previous = h.frameOf('c2')
+    const first = take(h, 'c2')
+    first.move(2, 300)
+    first.up(2, 300)
+    const [landing] = running(previous)
+    const second = take(h, 'c1')
+    second.move(2, 300)
+    h.clock.tick()
+    const siblings = layerOf(h).children
+    expect(siblings.indexOf(next)).toBeLessThan(siblings.indexOf(previous))
+    expect(previous.classList.contains('is-landing')).toBe(true)
+    expect(previous.classList.contains('is-held')).toBe(false)
+    expect(next.classList.contains('is-held')).toBe(true)
+    expect(hint(h)).not.toBeNull()
+    landing!.finish()
+    expect(previous.classList.contains('is-landing')).toBe(false)
+    expect(h.held).toBe('c1')
+    expect(hint(h)).not.toBeNull()
+    second.up(2, 300)
+    expect(hint(h)).toBeNull()
+  })
+
   test('a window that lands can be taken again', () => {
     const h = animated(LayoutMode.Scrolling)
     const first = take(h, 'c1')
@@ -1577,6 +1666,26 @@ describe('The motion of a drag', () => {
     expect(c1.classList.contains('is-landing')).toBe(false)
   })
 
+  test('a held column hidden by a workspace switch releases without a landing slide', () => {
+    const h = animated(LayoutMode.Scrolling, ['c1', 'c2', 'c3'])
+    const first = h.frameOf('c1')
+    const { move, up } = take(h, 'c1')
+    move(700, 300)
+    h.clock.tick()
+    expect(h.held).toBe('c1')
+    h.engine.run([
+      { kind: WmCommandKind.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'other' },
+    ])
+    h.engine.frame.flush()
+    expect(h.held).toBeNull()
+    expect(first.hidden).toBe(true)
+    expect(first.classList.contains('is-held')).toBe(false)
+    expect(first.classList.contains('is-landing')).toBe(false)
+    expect(running(first)).toHaveLength(0)
+    up(700, 300)
+    expect(h.log.reports).toEqual([])
+  })
+
   test('one that closes while it is held fades where it is', () => {
     const h = animated(LayoutMode.Scrolling, ['c1', 'c2'])
     const { move } = take(h, 'c1')
@@ -1587,6 +1696,9 @@ describe('The motion of a drag', () => {
     h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }])
     h.engine.frame.flush()
     expect(c1.style.transform).toBe(transform!)
+    expect(c1.classList.contains('is-held')).toBe(true)
+    expect(c1.classList.contains('is-leaving')).toBe(true)
+    expect(h.held).toBeNull()
     expect(running(c1).at(-1)!.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }])
   })
 

@@ -3,7 +3,7 @@ import { RELEASE_ORIGIN } from '../../scripts/release-pin'
 import { Mode, type HomeDefault } from '../../src/session/catalog'
 import { Kind } from '../../src/session/disk'
 import { HOME } from '../../src/session/storage'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { runShellCapture, submit } from './console'
 import { navigate } from './navigation'
 import {
@@ -84,13 +84,14 @@ test('a fresh home gets one private, guest-editable profile without downloading 
   page.context().on('request', (request) => {
     const url = new URL(request.url())
     if (url.origin === RELEASE_ORIGIN || /home-defaults|btop\.conf/.test(url.pathname))
-      requests.push(url.href)
+      requests.push(url.origin + url.pathname)
   })
   await open(page)
   const owner = await current(page)
   const allowed = await owner.evaluate(({ platform: { image } }) =>
     Object.values(image.urls).concat(
       Object.values(image.payloads).map((descriptor) => descriptor.url),
+      image.units.flatMap((unit) => unit.receipt.copies ?? []),
     ),
   )
   expect(requests.length).toBeGreaterThan(0)
@@ -101,6 +102,15 @@ test('a fresh home gets one private, guest-editable profile without downloading 
     directory,
     { ...GUEST, kind: Kind.File, mode: 0o600 },
   ])
+  const tree = await runShellCapture(page, 'find /home -print')
+  expect(tree.code).toBe(0)
+  expect(tree.stderr).toBe('')
+  // Interactive Bash can save its first command at the next prompt.
+  const paths = tree.stdout
+    .trimEnd()
+    .split('\n')
+    .filter((name) => name !== `${HOME}/.bash_history`)
+  expect(paths).toEqual(['/home', HOME].concat(PROFILE_TREE.paths.map((path) => `${HOME}/${path}`)))
   const edit = `command -v btop && cat ${PROFILE.path} && echo edited > ${PROFILE.path}`
   expect(await runShellCapture(page, edit)).toEqual({
     code: 0,

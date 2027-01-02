@@ -183,6 +183,7 @@ export function createHostHarness(
   )
   const desktop = options.hasDesktop
     ? new Desktop(engine, clock, stage, {
+        client: () => hostRef.current?.keyboard ?? null,
         layoutApplied: () => hostRef.current?.handleLayoutReported(),
         windowHeld: (id) => hostRef.current?.handleWindowHeld(id),
       })

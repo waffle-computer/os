@@ -11,11 +11,12 @@ import {
 } from './console'
 import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
+import { waylandWindow } from './wayland-window'
 import { confirmBar, test } from './workspace'
 
 const RUNTIME_HOST_CHUNK = /\/assets\/runtime-host-[\w-]{8}\.js$/
 const STATIONARY_CHUNK = /\/assets\/host-crossing-[\w-]{8}\.js$/
-const COMPOSITOR_WORKER_CHUNK = /\/assets\/worker-[\w-]{8}\.js$/
+const COMPOSITOR_WORKER_CHUNK = /\/assets\/compositor-worker-[\w-]{8}\.js$/
 
 function trackRequests(page: Page) {
   const urls: string[] = []
@@ -51,9 +52,8 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   await installBinary(page, '/home/user/wl-shm', goodWasm)
   await submit(page, './wl-shm')
 
-  const win = page.locator('.wayland-window').first()
+  const win = waylandWindow(page, 'waffle-wat-shm')
   await expect(win).toBeVisible()
-  await expect(win.locator('.wayland-title')).toHaveText('waffle-wat-shm')
 
   // First Wayland client lazily loads the compositor runtime and worker, never stationary.
   expect(requests.fetched(RUNTIME_HOST_CHUNK)).toBe(true)
@@ -124,9 +124,8 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
 
   // Run 1: animate live frames, then close via xdg_toplevel.close button.
   await submit(page, './weston-simple-shm')
-  const win = page.locator('.wayland-window').first()
+  const win = waylandWindow(page, 'simple-shm')
   await expect(win).toBeVisible()
-  await expect(win.locator('.wayland-title')).toHaveText('simple-shm')
 
   await expect
     .poll(async () => (await canvasDigest(page, '.wayland-window .wayland-canvas')).nonBlack)

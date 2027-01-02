@@ -5,6 +5,7 @@ import {
   type CardLookValue,
   type LayoutModeValue,
 } from '../../wm'
+import { CARD_LOOK_LABELS, CARD_LOOKS_TITLE } from './card-look'
 import { LauncherItem } from './launcher'
 import type { LauncherBuilder, LauncherModel } from './parts'
 
@@ -13,14 +14,6 @@ const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Scrolling]: 'Scrolling columns',
   [LayoutMode.Tiling]: 'Tiled windows',
 }
-
-const CARD_LOOK_LABELS: Readonly<Record<CardLookValue, string>> = {
-  [CardLook.Stacked]: 'Stacked',
-  [CardLook.SideBySide]: 'Side by side',
-  [CardLook.Overlap]: 'Overlapping',
-}
-
-const CARD_LOOKS_TITLE = 'Window picker'
 
 function markChoice<T>(buttons: Map<T, HTMLButtonElement>, selected: T) {
   for (const [value, button] of buttons)

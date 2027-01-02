@@ -1,12 +1,15 @@
-import { test, expect } from 'bun:test'
+import { test, expect, mock } from 'bun:test'
 import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { imagePath, STAMP } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
+import { messageForOutcome } from '../../src/session/guest-shutdown'
 import { DEFAULT_INIT_TOML } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
 import { HaltReason, Phase } from '../../src/session/state'
-import { checkContext } from '../../src/session/storage'
+import { checkContext, WORKSPACE } from '../../src/session/storage'
 import { fixture, support } from './fixture'
+import { useDesktop } from './fixtures/desktop-boot'
+import { geometry } from './fixtures/terminal-view'
 
 test('only isolated secure top-level pages may start', () => {
   expect(() => checkContext(false, true, true)).toThrow('secure')
@@ -38,7 +41,7 @@ test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () 
   expect(session.attached).toBe(true)
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
-    name: 'waffle-os',
+    name: WORKSPACE,
     onBusy: 'wait',
   })
   // Waiting for the lock leaves no reload grace for the runtime to read.
@@ -56,6 +59,71 @@ test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () 
   await session.close()
   expect(events.slice(-2)).toEqual(['flush', 'dispose'])
   expect(session.state.phase).toBe(Phase.Closed)
+})
+
+test('Console boots with only host control and console geometry when graphics are unavailable', async () => {
+  const { session, fs, runtime, listeners, boots } = fixture()
+  const forbidden = mock(() => {
+    throw new Error('Console must not use graphics')
+  })
+  runtime.network = mock(runtime.network)
+  runtime.display = forbidden
+  fs.createReadRectsPort = forbidden
+  session.resize(geometry.cols, geometry.rows)
+  await session.open()
+  try {
+    expect(session.state.phase).toBe(Phase.Ready)
+    expect(boots[0]?.options).toStrictEqual({ console: geometry })
+    expect(boots[0]?.extraHandles).toBeEmpty()
+    expect(session.canRequestTerminal).toBe(true)
+    await expect(session.openWayland()).rejects.toThrow('unavailable')
+    expect(listeners).toEqual([{ name: 'waffle-host.sock', closes: 0 }])
+    expect(runtime.network).toHaveBeenCalledTimes(1)
+    expect(await fs.stat('/run/user')).toBeUndefined()
+    expect(forbidden).not.toHaveBeenCalled()
+  } finally {
+    await session.close()
+  }
+  expect(listeners[0]?.closes).toBe(1)
+})
+
+test('switching the same installed image restores and removes only the Desktop environment', async () => {
+  const { session, disk, runtime, boots } = fixture()
+  const fs = await disk
+  const environment = () =>
+    rooted(fs, async (root) => {
+      const config = decode((await root.readFile('etc/init.toml')).bytes)
+      const { env } = Bun.TOML.parse(config) as { env: Record<string, string> }
+      return env
+    })
+  await session.open()
+  const { generation } = await session.status()
+  const consoleEnv = await environment()
+  expect(consoleEnv).not.toHaveProperty('WAYLAND_DISPLAY')
+  expect(consoleEnv).not.toHaveProperty('XDG_RUNTIME_DIR')
+  await session.close()
+
+  useDesktop(session)
+  await session.open()
+  expect((await session.status()).generation).toBe(generation)
+  expect(await environment()).toEqual({
+    ...consoleEnv,
+    WAYLAND_DISPLAY: 'wayland-0',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+  })
+  await session.close()
+
+  session.desktop = undefined
+  session.prepareFirstShell = undefined
+  Reflect.deleteProperty(runtime, 'display')
+  Reflect.deleteProperty(runtime.filesystem, 'createReadRectsPort')
+  await session.open()
+  expect((await session.status()).generation).toBe(generation)
+  expect(await environment()).toEqual(consoleEnv)
+  expect(boots.at(-1)?.options).not.toHaveProperty('graphics')
+  expect(session.firstShell).toBeUndefined()
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+  await session.close()
 })
 
 test('boot.result maps power actions and init exit into exact halt reasons', async () => {
@@ -201,13 +269,14 @@ test.each(Object.values(RejectionTiming))(
 
     const { session, runtime, events } = fixture(
       undefined,
-      async (_runtime, _image, _signal, _pinned, _mayInit, onReady) => {
+      async (_runtime, _image, _signal, { onFilesystemReady }) => {
         expect(networkStarted).toBe(false)
-        onReady?.()
+        onFilesystemReady()
         networkStartedBeforePrepareSettled = networkStarted
         return prepareGate.promise
       },
     )
+    useDesktop(session)
     runtime.network = () => {
       networkStarted = true
       return networkGate.promise
@@ -256,8 +325,8 @@ test('prepareImage failure aborts overlapped observeLoad warmup signal cleanly',
   let warmupSignal: AbortSignal | undefined
   const { session } = fixture(
     undefined,
-    async (_runtime, _image, _signal, _pinned, _mayInit, onReady) => {
-      onReady?.()
+    async (_runtime, _image, _signal, { onFilesystemReady }) => {
+      onFilesystemReady()
       throw new Error('prepare failed first')
     },
   )
@@ -306,4 +375,36 @@ test('network warmup waits for filesystem.ready() before starting during openWor
     readyGate.resolve()
     await session.close()
   }
+})
+
+test('the desktop reports why PID 1 could not start', () => {
+  const message = messageForOutcome({
+    kind: BootOutcomeKind.INIT_EXITED,
+    exit: { kind: 'start-failed', code: 8, status: null, error: 'ENOEXEC' },
+  })
+  expect(message).toContain('/sbin/init')
+  expect(message).toContain('ENOEXEC')
+})
+
+test('a refused Desktop display closes Wayland before retrying the full boot', async () => {
+  const { session, runtime, events, boots, listeners } = fixture()
+  useDesktop(session)
+  const display = runtime.display
+  runtime.display = async () => {
+    throw new Error('Display unavailable')
+  }
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.message).toContain('Display unavailable')
+  expect(boots).toHaveLength(0)
+  expect(listeners).toEqual([{ name: 'wayland-0', closes: 1 }])
+  expect(events.at(-1)).toBe('dispose')
+  await expect(session.openWayland()).rejects.toThrow('unavailable')
+  runtime.display = display
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(boots[0]?.options?.graphics).toBeDefined()
+  expect(session.firstShell).toBeDefined()
+  await session.close()
+  expect(listeners.map((listener) => listener.closes)).toEqual([1, 1, 1])
 })

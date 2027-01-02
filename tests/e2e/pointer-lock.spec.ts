@@ -1,11 +1,12 @@
 import { expect, type Page } from '@playwright/test'
-import { installBinary, screen, start, submit } from './console'
+import { installBinary, screen, submit } from './console'
 import { FIRST_TERMINAL, openDesktop } from './desktop'
 import {
   buildPointerLockGuestWasm,
   POINTER_LOCK_TITLE,
   PointerLockMarker,
 } from './pointer-lock-guest'
+import { waylandWindow } from './wayland-window'
 import { test } from './workspace'
 
 const CANVAS = '.wayland-window .wayland-canvas'
@@ -52,10 +53,11 @@ test.beforeEach(async ({ page, browserName }) => {
 })
 
 async function launchGuest(page: Page) {
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
   await installBinary(page, GUEST_PATH, await buildPointerLockGuestWasm())
   await submit(page, './wl-lock')
-  const win = page.locator('.wayland-window').first()
-  await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
+  const win = waylandWindow(page, POINTER_LOCK_TITLE)
+  await expect(win).toBeVisible()
   // The window maps before the guest asks for the lock; click only once the lock exists.
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Ready)
   // Measure the surface once its opening transform has finished.
@@ -66,7 +68,7 @@ async function launchGuest(page: Page) {
 }
 
 async function closeGuest(page: Page) {
-  // A presented client has no title bar; the close chord sends it xdg_toplevel.close.
+  // The close chord sends xdg_toplevel.close to the focused client.
   await page.keyboard.press('Alt+Shift+Q')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
@@ -149,7 +151,7 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
     browserName === 'webkit',
     'headless WebKit rejects requestPointerLock (WrongDocumentError); covered by the denial test',
   )
-  await start(page)
+  await openDesktop(page)
   const { center } = await launchGuest(page)
 
   // The click supplies the user activation Pointer Lock needs and focuses the window.
@@ -186,7 +188,7 @@ test('a pointer that leaves the surface while Pointer Lock is being acquired is 
   browserName,
 }) => {
   test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
-  await start(page)
+  await openDesktop(page)
   const { center, box } = await launchGuest(page)
   const grantLock = await clickWithHeldLock(page, center)
   await page.mouse.move(box.x + box.width + OUTSIDE_SURFACE_PX, center.y)
@@ -211,7 +213,7 @@ test('Escape wins over a Pointer Lock that the browser grants after it', async (
   browserName,
 }) => {
   test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
-  await start(page)
+  await openDesktop(page)
   const { center } = await launchGuest(page)
   const grantLock = await clickWithHeldLock(page, center)
   await page.keyboard.press('Escape')
@@ -247,7 +249,7 @@ test('a denied Pointer Lock leaves the client unlocked and the session usable', 
   browserName,
 }) => {
   test.skip(browserName !== 'webkit', 'only headless WebKit denies Pointer Lock')
-  await start(page)
+  await openDesktop(page)
   const { center } = await launchGuest(page)
   await page.mouse.click(center.x, center.y)
   await page.mouse.move(center.x + 5, center.y + 5)

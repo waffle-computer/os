@@ -1,6 +1,9 @@
-import { expect } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/shell-mode'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
+import { TERMINAL_WASM } from './early'
 import { navigate } from './navigation'
-import { current, halted, ready, reset, test } from './workspace'
+import { current, halted, ready, reset, shellUrl, test } from './workspace'
 import { command, launched, paste, screen, start, submit } from './console'
 
 test('Ghostty drives real bash on a PTY', async ({ page }) => {
@@ -85,12 +88,9 @@ async function countBrightPixels(data: string) {
   return bright
 }
 
-test('without WebGPU the fallback paints the terminal and accepts commands', async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }))
-  await start(page)
+async function expectPaintedTerminal(page: Page, terminal: Locator) {
   await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeHidden()
   await command(page, 'pwd', '/home/user')
-  const terminal = page.locator('#terminal')
   await expect(terminal).toBeVisible()
   // Check the rendered greeting and output, independently of Ghostty's VT buffer.
   await expect
@@ -99,16 +99,29 @@ test('without WebGPU the fallback paints the terminal and accepts commands', asy
       return page.evaluate(countBrightPixels, image.toString('base64'))
     })
     .toBeGreaterThan(500)
+}
+
+test('Console paints the terminal and accepts commands without WebGPU', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }))
+  await start(page)
+  await expectPaintedTerminal(page, page.locator('#terminal'))
+})
+
+test('without WebGPU the fallback paints the terminal and accepts commands', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }))
+  await openDesktop(page)
+  const terminal = windowFrame(page, FIRST_TERMINAL).locator('.wos-terminal-mount')
+  await expectPaintedTerminal(page, terminal)
 })
 
 test('Enter retries a terminal panic and clears the fallback', async ({ page }) => {
-  const emulator = '**/ghostty-vt-*.wasm'
-  await page.route(emulator, (route) => route.fulfill({ status: 503 }))
-  await navigate(page, '/')
+  await page.route(TERMINAL_WASM, (route) => route.fulfill({ status: 503 }))
+  await navigate(page, shellUrl('/', ShellMode.Console))
   await expect(page.locator('#panic')).toContainText('Kernel panic')
   await expect(page.locator('#panic')).toBeVisible()
-  await page.unroute(emulator)
+  await page.unroute(TERMINAL_WASM)
   await page.keyboard.press('Enter')
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect(page.locator('main')).toHaveAttribute('data-shell', ShellMode.Console)
   await expect(page.locator('#panic')).toBeHidden()
 })

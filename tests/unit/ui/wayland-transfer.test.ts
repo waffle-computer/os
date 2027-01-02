@@ -7,7 +7,7 @@ import {
 } from '../../../src/compositor/worker-protocol'
 import { ShellWm } from '../../../src/ui/shell/wm'
 import { WaylandTransfers } from '../../../src/ui/wayland-transfer'
-import { MAIN_OUTPUT, ShellMode, type WmParts } from '../../../src/wm'
+import { MAIN_OUTPUT, type WmParts } from '../../../src/wm'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import { FakeDocument, FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { keyEvent, System } from '../wm/keyboards'
@@ -49,7 +49,6 @@ function setupTransferEnv() {
   const noop = () => {}
   const wm = new ShellWm(
     mainStage as unknown as HTMLElement,
-    ShellMode.Desktop,
     {
       configure: noop,
       focusChanged: noop,

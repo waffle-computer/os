@@ -1,3 +1,4 @@
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import {
   BootOutcomeKind,
   type BootedSystem,
@@ -20,6 +21,7 @@ import {
   RuntimeStartupStage,
   type RuntimeSupport,
   type SharedFilesystemState,
+  type SyncResult,
   VfsError,
   VfsErrorCode,
 } from '@waffle-os/runtime'
@@ -35,6 +37,7 @@ import {
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
+import { TEXT_FORMAT } from './fixtures/terminal-display'
 import { runtimePage } from './fixtures/runtime-owner'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
@@ -477,7 +480,7 @@ export function fixture(
   image: Image = {
     units: [],
     id: '0'.repeat(64),
-    host: 8,
+    host: HOST_INTERFACE,
     release: 'test',
     urls: {},
     payloads: {},
@@ -498,6 +501,7 @@ export function fixture(
   }[] = []
   let hostHub: MockLocalListenerHub | undefined
   const hostHubs: MockLocalListenerHub[] = []
+  const listeners: { name: string; closes: number }[] = []
   let nextPts = 1
   let nextGen = 1
   const presences: FakePresence[] = []
@@ -592,11 +596,9 @@ export function fixture(
         },
       }
     },
-    async flush() {
+    async sync(): Promise<readonly SyncResult[]> {
       events.push('flush')
-    },
-    async drain() {
-      events.push('drain')
+      return (await disk).sync()
     },
     async chmod(_path: string, _mode: number) {},
     async writeFile(_path: string, _data: Uint8Array | string, _opts?: { mode?: number }) {},
@@ -662,6 +664,8 @@ export function fixture(
       return {
         async listenLocal(opts: { directory: number; name: string }) {
           const mock = createMockLocalListener()
+          const listener = { name: opts.name, closes: 0 }
+          listeners.push(listener)
           if (opts.name === HOST_SOCKET_NAME) {
             hostHub = mock.hub
             hostHubs.push(mock.hub)
@@ -672,6 +676,7 @@ export function fixture(
               return 'mock-keymap-handle'
             },
             async close() {
+              listener.closes++
               mock.close()
             },
           }
@@ -699,6 +704,7 @@ export function fixture(
   const page = runtimePage(runtime as unknown as Runtime)
   const platform: ConstructorParameters<typeof Session>[0] = {
     image,
+    terminalFormat: TEXT_FORMAT,
     runtimeAvailability: page.read,
     createRuntime(config) {
       const claimed = page.create()
@@ -752,6 +758,7 @@ export function fixture(
       return hostHub
     },
     hostHubs,
+    listeners,
     presences,
     presenceControl,
   }
@@ -771,9 +778,11 @@ export async function joining(harness: ReturnType<typeof fixture>) {
 export async function exitGuestHoldingFlush({ fs, boots }: ReturnType<typeof fixture>) {
   const flushing = Promise.withResolvers<void>()
   const flushed = Promise.withResolvers<void>()
-  fs.flush = async () => {
+  const sync = fs.sync
+  fs.sync = async () => {
     flushing.resolve()
     await flushed.promise
+    return sync()
   }
   boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
   await flushing.promise

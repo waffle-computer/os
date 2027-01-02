@@ -1,3 +1,4 @@
+import { WORKSPACE } from '../../src/session/storage'
 import { expect, test } from 'bun:test'
 import { siteData } from '../../src/session/site-data'
 import { Phase } from '../../src/session/state'
@@ -68,7 +69,7 @@ test('denied localStorage does not block startup or bypass the running lock', as
   expect(session.state.phase).toBe(Phase.Ready)
   expect(options).toHaveLength(1)
   expect(options[0]!.filesystem).toMatchObject({
-    name: 'waffle-os',
+    name: WORKSPACE,
     storage: 'opfs',
     onBusy: 'wait',
   })

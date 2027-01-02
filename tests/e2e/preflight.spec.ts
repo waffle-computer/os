@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { navigate } from './navigation'
+import { DENIED, failOpens } from './opfs-failures'
 import {
   confirmBar,
   expectNoHostPrompt,
@@ -58,22 +59,13 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
   page,
   context,
 }) => {
-  const opfs = '**/opfs-io-worker-*.js'
-  await context.route(opfs, async (route) => {
-    const response = await route.fetch()
-    const deny =
-      'navigator.storage.getDirectory = async () => { throw new DOMException("OPFS blocked", "NotAllowedError") }'
-    await route.fulfill({
-      response,
-      headers: { ...response.headers(), 'cache-control': 'no-store' },
-      body: deny + ';\n' + (await response.text()),
-    })
-  })
+  const opens = await failOpens(context, 1, DENIED)
   await navigate(page, '/')
-  await expect(page.getByRole('status')).toContainText('OPFS blocked')
+  await expect(page.getByRole('status')).toContainText(DENIED.message)
   await expect(page.getByRole('status')).toContainText('storage enabled')
-  await expectRetryBanner(page, 'OPFS blocked')
-  await context.unroute(opfs)
+  await expectRetryBanner(page, DENIED.message)
+  expect(opens()).toBe(1)
   await page.keyboard.press('Enter')
   await ready(page)
+  expect(opens()).toBe(2)
 })

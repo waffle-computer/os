@@ -19,7 +19,6 @@ import {
   type LayerEntry,
   type PlaceCommand,
   type LayoutModeValue,
-  type ShellModeValue,
   type ViewportMetrics,
   type WindowStateFlagValue,
   type WmCommand,
@@ -112,7 +111,6 @@ export interface EngineHarness {
 export interface EngineHarnessInit {
   readonly viewport?: ViewportMetrics
   readonly layout?: LayoutModeValue
-  readonly shell?: ShellModeValue
 }
 
 export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
@@ -158,7 +156,7 @@ export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
         note('arranged')
       },
     },
-    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout, shell: init.shell },
+    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout },
   )
   Object.assign(harness, { engine })
   return harness
@@ -193,6 +191,16 @@ export function commitSize(h: EngineHarness, id: string, width: number, height: 
 
 export function rectOf(harness: EngineHarness, id: string) {
   return harness.engine.frame.get().windows.get(id)?.rect
+}
+
+/** The rank the frame uses outside a drag or the phone's card strip. */
+export function windowLevel(frame: FakeElement): number {
+  return Number.parseInt(frame.style.getPropertyValue('--wos-window-level'), 10)
+}
+
+/** The highest rank reserved below this output's overlays. */
+export function windowTop(layer: FakeElement): number {
+  return Number.parseInt(layer.style.getPropertyValue('--wos-window-top'), 10)
 }
 
 /** Puts the corner of a floating window at (`x`, `y`). */

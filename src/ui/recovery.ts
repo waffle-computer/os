@@ -1,8 +1,8 @@
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import { CHECKING_UPDATE, RELOAD, UPDATED } from '../update/panic'
 import type { Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
-import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
-import { describe, sentences } from '../session/storage'
+import { describe, HaltReason, Phase, Remedy, sentences, Wait, type State } from '../session/state'
 import {
   Answer,
   BannerCommand,
@@ -10,7 +10,46 @@ import {
   type BannerAction,
   type ConfirmBar,
 } from './confirm-bar'
-import type { StatusLine } from './status'
+import type { Status, StatusLine } from './status'
+
+/** A detached presentation cannot display its own retry. Keep the same host and running boot. */
+export function offerPresentationRetry(
+  panic: HTMLElement,
+  error: unknown,
+  attach: () => void,
+  signal: AbortSignal,
+  mode: ShellModeValue = ShellMode.Desktop,
+): void {
+  if (signal.aborted) return
+  const retry = panic.ownerDocument.createElement('button')
+  retry.type = 'button'
+  retry.className = 'wos-btn is-primary'
+  retry.textContent = `Retry ${mode}`
+  function clear(): void {
+    signal.removeEventListener('abort', clear)
+    retry.removeEventListener('click', restore)
+    if (!panic.contains(retry)) return
+    panic.hidden = true
+    panic.replaceChildren()
+    panic.removeAttribute('role')
+  }
+  function restore(): void {
+    if (signal.aborted || !panic.contains(retry)) return
+    clear()
+    try {
+      attach()
+    } catch (cause) {
+      offerPresentationRetry(panic, cause, attach, signal, mode)
+    }
+  }
+  panic.textContent = `Could not display the ${mode}\n${describe(error)}\n\n`
+  panic.append(retry)
+  panic.setAttribute('role', 'alert')
+  panic.hidden = false
+  signal.addEventListener('abort', clear, { once: true })
+  retry.addEventListener('click', restore)
+  retry.focus()
+}
 
 /**
  * Banners shown while no shell is live. Only a halt or error with actions takes focus and keys.
@@ -31,7 +70,6 @@ export const LiveConfirm = {
   RetryReset: 'retry-reset',
   PowerOff: 'power-off',
   Reboot: 'reboot',
-  Clipboard: 'clipboard',
 } as const
 
 /** Something to tell the user over a live shell, such as why the boot is a fresh one. */
@@ -97,7 +135,7 @@ export interface RecoveryActions {
   startFresh(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>
-  /** Prints an error on the console. */
+  /** Reports an error to the page. */
   report(message: string): void
 }
 
@@ -106,9 +144,9 @@ function withMessage({ message }: State, status: string): string {
 }
 
 function liveStatus({ backend = 'opfs' }: State, shell: ShellReadiness): string {
-  if (shell === ShellReadiness.Starting) return Text.StartingShell
+  if (shell === ShellReadiness.Ready) return `Ready · /home/user · ${backend.toUpperCase()}`
   if (shell === ShellReadiness.Ended) return Text.ShellEnded
-  return `Ready · /home/user · ${backend.toUpperCase()}`
+  return Text.StartingShell
 }
 
 /** Keep a separate final save failure visible, including after the owner releases the page. */
@@ -130,7 +168,6 @@ export class Recovery {
   readonly #actions: RecoveryActions
   #failure?: State
   #offer?: Offer
-  #notice = false
   /** The notice is about shells that cannot start. */
   #untilShell = false
   #retained = false
@@ -150,7 +187,7 @@ export class Recovery {
     if (!this.#retire(state?.wait === Wait.Retirement)) return
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
-      this.#progress(message)
+      this.#progress(message, true)
       return
     }
     this.#wait(message)
@@ -176,12 +213,12 @@ export class Recovery {
     this.#progress(shell === ShellReadiness.Ready ? Text.Mirrored : Text.Connecting)
   }
 
-  /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
+  /** A silent startup program can read typing before the shell reports its first prompt. */
   live(state: State, shell: ShellReadiness): void {
     const staleOffer = this.#offer && this.#offer.bootId !== state.bootId
     if ((this.#failure || this.#retained || staleOffer) && !this.#retire()) return
     this.#progress(withMessage(state, liveStatus(state, shell)))
-    if (this.#offer && !this.#notice && !this.#offer.saving) this.#showOffer(this.#offer)
+    if (this.#offer && !this.#offer.saving) this.#showOffer(this.#offer)
   }
 
   /**
@@ -196,9 +233,9 @@ export class Recovery {
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string, { untilShell = false } = {}): void {
     if (this.#failure || this.#retained) return
-    this.#notice = true
+    const previous = this.#status.get()
     this.#untilShell = untilShell
-    this.#bar.showBanner({
+    this.#bar.showNotice({
       id: NOTICE,
       title: message,
       actions: [
@@ -209,16 +246,16 @@ export class Recovery {
         },
       ],
     })
+    this.#endProgress(previous, previous.text)
   }
 
   shellStarted(): void {
-    if (this.#notice && this.#untilShell) this.#endNotice()
+    if (this.#untilShell) this.#endNotice()
   }
 
   #endNotice(): void {
-    this.#notice = false
+    this.#untilShell = false
     this.#bar.dismissBanner(NOTICE)
-    if (this.#offer) this.#showOffer(this.#offer)
   }
 
   /** The page keeps a verified offer behind a terminal refusal or a pending confirmation. */
@@ -238,7 +275,7 @@ export class Recovery {
   }
 
   #showOffer(offer: Offer): void {
-    if (this.#notice || this.#offer !== offer) return
+    if (this.#offer !== offer) return
     const { state } = offer.session
     if (!available(offer)) {
       this.#bar.dismissBanner(UPDATE)
@@ -266,7 +303,7 @@ export class Recovery {
   }
 
   #accept(offer: Offer, save: boolean): void {
-    if (offer !== this.#offer || this.#notice || offer.saving) return
+    if (offer !== this.#offer || offer.saving) return
     const { session, bootId } = offer
     if (!available(offer)) return
     if (!save) {
@@ -288,7 +325,7 @@ export class Recovery {
     this.#retained = retained
     this.#offer = undefined
     this.#failure = failure
-    this.#notice = false
+    this.#untilShell = false
     // Discard the old banner before declining a question so it cannot reclaim focus.
     if (retained) this.#bar.cancelAll()
     else {
@@ -367,22 +404,30 @@ export class Recovery {
     ]
   }
 
-  /** Aborts a pending failed-reset question (the session is stopping). */
+  /** A new attachment during shutdown must not replay the cancelled boot. */
   cancel(): void {
+    const previous = this.#status.get()
     if (!this.#retire()) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
+    this.#endProgress(previous, '')
+  }
+
+  /** A prompt callback may already have published the next status. */
+  #endProgress(previous: Status, text: string): void {
+    if (previous.booting && previous === this.#status.get()) this.#status.announce(text)
   }
 
   /** A status listener can retire this failure or publish a newer one synchronously. */
-  #announce(text: string, suffix?: string): boolean {
+  #announce(text: string, suffix?: string, booting = false): boolean {
     const failure = this.#failure
-    this.#status.announce(text, suffix)
-    return failure === this.#failure && text === this.#status.get().text
+    this.#status.announce(text, suffix, booting)
+    const current = this.#status.get()
+    return failure === this.#failure && text === current.text && booting === current.booting
   }
 
   /** The session moved on: the status follows, and a recovery banner no longer applies. */
-  #progress(status: string): void {
-    if (!this.#announce(status)) return
+  #progress(status: string, booting = false): void {
+    if (!this.#announce(status, undefined, booting)) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
   }
 

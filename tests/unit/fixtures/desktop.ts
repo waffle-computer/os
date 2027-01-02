@@ -1,6 +1,7 @@
 import { expect, spyOn } from 'bun:test'
 import type { Terminal, TerminalDataEvent, TerminalGeneratedInput } from 'ghostty-webgpu'
 import type { Session } from '../../../src/session/session'
+import { INITIAL_GRID, type TerminalGeometry } from '../../../src/session/terminal-display'
 import type { State } from '../../../src/session/state'
 import { connectInput } from '../../../src/terminal/input'
 import type { openTerminal, PreparedTerminal } from '../../../src/terminal/terminal'
@@ -8,8 +9,10 @@ import { FieldEvent } from '../../../src/terminal/typing'
 import type { ShellRoots, ShellSlots } from '../../../src/ui/host'
 import { SessionStart } from '../../../src/ui/session-start'
 import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
-import { ShellMode } from '../../../src/wm'
+import { ShellMode } from '../../../src/shell-mode'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
+import { installPageGlobals } from './page-globals'
+import { firstDisplay, parserOutput } from './terminal-display'
 import { encode } from './terminal-view'
 
 /** Use the page's real typing gates. Only the emulator and its renderer are absent. */
@@ -17,10 +20,12 @@ export async function openFakeTerminal(
   mount: HTMLElement,
   port: Parameters<typeof openTerminal>[1],
 ) {
+  expect(port.initial).toEqual(INITIAL_GRID)
   const textarea = mount.ownerDocument.createElement('textarea')
   mount.append(textarea)
   let emit: ((data: TerminalDataEvent) => void) | undefined
   const terminal = {
+    element: mount,
     textarea,
     focus: () => textarea.focus(),
     connectInput: () => ({ dispose() {} }),
@@ -45,26 +50,44 @@ export async function openFakeTerminal(
       }
     },
   }
-  const input = connectInput(terminal as unknown as Terminal, port)
-  return {
-    ...input,
+  const connect = () => connectInput(terminal as unknown as Terminal, port)
+  let input = connect()
+  const output = parserOutput(
+    () => port.prepared?.clear(),
+    () => {
+      input.dispose()
+      input = connect()
+      input.setInputEnabled(false)
+      Object.assign(view, { keys: input.keys, focus: input.focus, type: input.type })
+    },
+    port.prepared,
+  )
+  const view = Object.assign(output, {
     mount,
-    clear: input.keys.reset,
-    notice() {},
-    async write() {},
+    keys: input.keys,
+    focus: input.focus,
+    type: input.type,
+    inputEnabled: () => input.inputEnabled(),
+    inputField: () => input.inputField(),
+    setInputEnabled: (...args: Parameters<typeof input.setInputEnabled>) =>
+      input.setInputEnabled(...args),
+    covered: () => input.covered(),
+    reveal: () => input.reveal(),
+    retireRoute: () => input.retireRoute(),
+    visibleLines: () => [] as readonly string[],
     release() {},
     show() {},
-    geometry: () => ({ columns: 80, rows: 24 }),
     dispose() {
       input.dispose()
       textarea.remove()
     },
-  }
+  })
+  return view
 }
 
 /** A terminal made ahead of its window. It counts as disposed if no window ever took it. */
 export function fakePrepared(mount: HTMLElement, disposed = () => {}): PreparedTerminal {
-  return { mount, terminal: { dispose: disposed } } as unknown as PreparedTerminal
+  return { ...firstDisplay().display, mount, dispose: disposed } as unknown as PreparedTerminal
 }
 
 type TerminalPreparer = (mount: HTMLElement, signal?: AbortSignal) => Promise<PreparedTerminal>
@@ -74,8 +97,11 @@ let fakeTerminalPreparer = prepare
 export function prepareControlledFakeTerminal(
   mount: HTMLElement,
   _styles: unknown,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  _request: unknown,
+  initial: TerminalGeometry,
 ) {
+  expect(initial).toEqual(INITIAL_GRID)
   return fakeTerminalPreparer(mount, signal)
 }
 
@@ -147,7 +173,7 @@ export function desktopPage() {
   }
   const location = new URL('https://example.test/')
   location.searchParams.set(SHELL_QUERY_PARAM, ShellMode.Console)
-  Object.assign(globalThis, { document: doc, window, ResizeObserver, location })
+  installPageGlobals({ document: doc, window, ResizeObserver, location })
   return {
     roots: {
       main: main as unknown as HTMLElement,

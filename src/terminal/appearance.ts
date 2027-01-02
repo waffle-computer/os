@@ -1,4 +1,4 @@
-import type { Terminal, TerminalTheme } from 'ghostty-webgpu'
+import { fitTerminalFont, type Terminal, type TerminalTheme } from 'ghostty-webgpu'
 
 /** Colors are opaque #RRGGBB. ANSI entries run from black through bright white. */
 export interface TerminalPalette {
@@ -13,7 +13,12 @@ export interface TerminalPalette {
 
 export interface TerminalAppearance {
   /** A literal CSS font-family list and a size from 6 to 96 CSS pixels. */
-  readonly font?: { readonly family?: string; readonly size?: number }
+  readonly font?: {
+    readonly family?: string
+    readonly size?: number
+    /** Multiplier of Ghostty's measured font box. */
+    readonly lineHeight?: number
+  }
   readonly palette?: TerminalPalette
 }
 
@@ -21,6 +26,9 @@ const FAMILY = '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monos
 const SIZE = 16
 const MIN_SIZE = 6
 const MAX_SIZE = 96
+// A replacement with no override restores Ghostty's default, including after leaving Desktop.
+const LINE_HEIGHT = 1.2
+const MIN_LINE_HEIGHT = 0.5
 const BACKDROP = '--wos-terminal-background'
 const DEFAULT_BACKGROUND = '#11131a'
 const DEFAULT_MINIMUM_CONTRAST = 1
@@ -75,7 +83,11 @@ function rgb(hex: string) {
   return { r: channel(1), g: channel(3), b: channel(5) }
 }
 
-function fontSettings({ family = FAMILY, size = SIZE }: NonNullable<TerminalAppearance['font']>) {
+function fontSettings({
+  family = FAMILY,
+  size = SIZE,
+  lineHeight = LINE_HEIGHT,
+}: NonNullable<TerminalAppearance['font']>) {
   if (typeof family !== 'string' || !family.trim() || /[();]/.test(family))
     throw new TypeError('Expected a literal CSS font-family list')
   if (
@@ -87,7 +99,40 @@ function fontSettings({ family = FAMILY, size = SIZE }: NonNullable<TerminalAppe
     throw new RangeError(
       `Terminal font size must be between ${MIN_SIZE} and ${MAX_SIZE} CSS pixels`,
     )
-  return { family, size }
+  if (!Number.isFinite(lineHeight) || lineHeight < MIN_LINE_HEIGHT)
+    throw new RangeError(`Terminal line height must be at least ${MIN_LINE_HEIGHT}`)
+  return { family, size, lineHeight, weight: 400, boldWeight: 700, letterSpacing: 0 }
+}
+
+/** Fit ordinary text to the same device-pixel grid as a terminal in this document. */
+export function bindTerminalFont(
+  element: HTMLElement,
+  options: NonNullable<TerminalAppearance['font']>,
+) {
+  const font = fontSettings(options)
+  const doc = element.ownerDocument
+  const view = doc.defaultView!
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  const { style } = element
+  style.fontFamily = font.family
+  style.fontSize = font.size + 'px'
+  style.fontWeight = String(font.weight)
+
+  function fit() {
+    const grid = fitTerminalFont(doc, font, view.devicePixelRatio)
+    style.lineHeight = grid.cssCellHeight + 'px'
+    style.letterSpacing = `calc(${grid.cssCellWidth}px - 1ch)`
+  }
+
+  function watchResolution() {
+    fit()
+    const resolution = view.matchMedia(`(resolution: ${view.devicePixelRatio}dppx)`)
+    resolution.addEventListener('change', watchResolution, { once: true, signal })
+  }
+  watchResolution()
+  doc.fonts.addEventListener('loadingdone', fit, { signal })
+  return () => lifetime.abort()
 }
 
 function resolve(options: TerminalAppearance) {

@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test'
 import {
   BootDataset,
   BootKey,
+  BootState,
   BootTarget,
-  BootTrigger,
   BootView,
   DiagnosticsAction,
   ProbeGroup,
@@ -16,16 +16,19 @@ import {
 } from '../../src/bootloader/contract'
 import { formatDiagnosticsReport } from '../../src/bootloader/diagnostics'
 import { MenuActionKind, mountBootMenu, resolveMenuKey } from '../../src/bootloader/menu'
+import { FailedLoad } from '../../src/session/load'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
-import { ShellMode, type ShellModeValue } from '../../src/wm/core'
+import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import {
   allText,
   collectButtons,
+  expectConsoleAnnouncement,
   flushMicrotasks,
   pressKey,
+  slowBootLoad,
   TEST_FIRMWARE,
 } from './fixtures/bootloader'
-import { FakeDocument } from './wm/fake-dom'
+import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 function sampleReport(detail = 'accessible'): DiagnosticsReport {
   return {
@@ -49,6 +52,7 @@ function sampleReport(detail = 'accessible'): DiagnosticsReport {
 function mountFixture(
   options: {
     defaultMode?: ShellModeValue
+    interrupt?: () => void
     onBoot?: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
     runDiagnostics?: (firmware: FirmwareInfo, signal?: AbortSignal) => Promise<DiagnosticsReport>
     clipboard?: ClipboardLike | null
@@ -57,18 +61,34 @@ function mountFixture(
   const doc = new FakeDocument()
   const root = doc.createElement('section')
   doc.body.append(root)
+  const staleDetails: string[] = []
   const handle = mountBootMenu({
     root: root as unknown as HTMLElement,
     defaultMode: options.defaultMode ?? ShellMode.Desktop,
     firmware: TEST_FIRMWARE,
-    trigger: BootTrigger.Query,
+    interrupt: options.interrupt,
     onBoot: options.onBoot ?? (async () => {}),
+    onStaleLoad: (detail) => staleDetails.push(detail),
     runDiagnostics: options.runDiagnostics ?? (async () => sampleReport()),
     clipboard: options.clipboard,
   })
   const rows = collectButtons(root)
   const status = () => root.findFirst((el) => el.attributes.get('aria-live') === 'polite')!
-  return { doc, root, handle, rows, status }
+  return { doc, root, handle, rows, status, staleDetails }
+}
+
+function expectFrozenConsole({ root, rows, status }: ReturnType<typeof mountFixture>) {
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  expect(root.dataset[BootDataset.View]).toBe(BootView.Root)
+  expect(root.dataset[BootDataset.Busy]).toBe('true')
+  const buttons = collectButtons(root)
+  expect(buttons).toHaveLength(4)
+  for (const [index, button] of buttons.entries()) {
+    expect(button).toBe(rows[index]!)
+    expect(button.disabled).toBe(true)
+  }
+  expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
+  expectConsoleAnnouncement(status())
 }
 
 test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/Space', () => {
@@ -90,19 +110,23 @@ test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/
   expect(resolveMenuKey('5', 0, 4)).toBeNull()
 })
 
-test('renders Desktop, Console, Diagnostics, and Reset targets with injected firmware metadata and clean ARIA', () => {
+test('renders four numbered boot targets with a single default and no firmware banner', () => {
   const { root, rows, handle } = mountFixture({ defaultMode: ShellMode.Console })
   expect(rows).toHaveLength(4)
   expect(rows[0]!.dataset[BootDataset.Target]).toBe(BootTarget.Desktop)
   expect(rows[1]!.dataset[BootDataset.Target]).toBe(BootTarget.Console)
   expect(rows[2]!.dataset[BootDataset.Target]).toBe(BootTarget.Diagnostics)
   expect(rows[3]!.dataset[BootDataset.Target]).toBe(BootTarget.Reset)
-  expect(allText(root)).toContain('v0.0.207 · ABI 8')
+  expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
+  expect(allText(root)).not.toContain('ABI')
+  expect(root.findFirst((el) => el.tagName === 'H2')).toBeNull()
   expect(allText(root)).toContain('1-4')
+  expect(rows.map((row) => row.attributes.get('aria-keyshortcuts'))).toEqual(['1', '2', '3', '4'])
+  expect(rows.map((row) => allText(row)[0])).toEqual(['1', '2', '3', '4'])
   expect(allText(rows[0]!)).not.toContain('DEFAULT')
   expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(allText(rows[2]!)).toContain('READ-ONLY')
-  expect(allText(rows[3]!)).toContain('/HOME/USER')
+  expect(allText(rows[3]!)).toContain('/home/user')
   expect(rows[0]!.tabIndex).toBe(-1)
   expect(rows[1]!.tabIndex).toBe(0)
   expect(rows[2]!.tabIndex).toBe(-1)
@@ -112,8 +136,136 @@ test('renders Desktop, Console, Diagnostics, and Reset targets with injected fir
   expect(root.findFirst((el) => el.attributes.get('role') === 'alertdialog')).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'menu')).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'status')).toBeNull()
-  expect(root.findFirst((el) => el.attributes.get('role') === 'group')).not.toBeNull()
+  const group = root.findFirst((el) => el.tagName === 'FIELDSET')!
+  expect(group.children[0]?.tagName).toBe('LEGEND')
+  expect(group.children[0]?.textContent).toBe('Select boot target')
+  expect(collectButtons(group)).toHaveLength(4)
   handle.dispose()
+})
+
+test('live feedback follows the choices in the menu and stays above the subview controls', () => {
+  const { doc, root, status, handle } = mountFixture()
+  const list = root.findFirst((el) => el.tagName === 'FIELDSET')!
+  expect(list.nextElementSibling).toBe(status())
+  for (const key of [BootKey.Three, BootKey.Four]) {
+    pressKey(doc, key)
+    expect(status().parentElement?.className).toBe('boot-frame')
+    expect(status().nextElementSibling?.className).toBe('boot-bottombar')
+    pressKey(doc, BootKey.Escape)
+    expect(list.nextElementSibling).toBe(status())
+  }
+  handle.dispose()
+})
+
+test('Console POST offers the actual default and F2 pauses without activating any target', () => {
+  let stops = 0
+  const { doc, root, rows, status, handle } = mountFixture({
+    defaultMode: ShellMode.Console,
+    interrupt: () => stops++,
+  })
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Post)
+  expectConsoleAnnouncement(status())
+  expect(allText(root)).toContain('F2 Boot menu')
+  expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
+  expect(pressKey(doc, BootKey.Interrupt, { shiftKey: true }).defaultPrevented).toBe(false)
+  expect(pressKey(doc, BootKey.Interrupt, { isComposing: true }).defaultPrevented).toBe(false)
+  expect(stops).toBe(0)
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(true)
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  expect(doc.activeElement).toBe(rows[1]!)
+  expect(collectButtons(root)).toHaveLength(4)
+  expect(allText(root)).not.toContain('F2 Boot menu')
+  expect(allText(status())).toBe('')
+  expect(status().classList.contains('sr-only')).toBe(false)
+  pressKey(doc, BootKey.Interrupt)
+  expect(stops).toBe(1)
+  expect(root.dataset[BootDataset.Busy]).toBeUndefined()
+  handle.dispose()
+})
+
+test('a press holds POST before the click, then chooses exactly one real target', () => {
+  const actions: string[] = []
+  const menu = mountFixture({
+    interrupt: () => actions.push('paused'),
+    onBoot: async (mode) => {
+      actions.push(mode)
+    },
+  })
+  const { root, rows, handle } = menu
+  rows[1]!.dispatchEvent(new FakeEvent('pointerdown'))
+  expect(actions).toEqual(['paused'])
+  expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+  rows[1]!.click()
+  expectFrozenConsole(menu)
+  rows[0]!.click()
+  expect(actions).toEqual(['paused', ShellMode.Console])
+  handle.dispose()
+})
+
+test('automatic Console handoff freezes the existing rows and retires F2 without a loader', () => {
+  let interrupted = false
+  const menu = mountFixture({
+    defaultMode: ShellMode.Console,
+    interrupt() {
+      interrupted = true
+    },
+  })
+  const { doc, handle, rows } = menu
+  const trigger = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  handle.dispose()
+  expectFrozenConsole(menu)
+  trigger.click()
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(false)
+  expect(interrupted).toBe(false)
+})
+
+test('Desktop keeps its own POST and manual starting indicator', () => {
+  const { doc, status, handle } = mountFixture({ interrupt() {} })
+  try {
+    expect(allText(status())).toBe('Starting Desktop...')
+    pressKey(doc, BootKey.Interrupt)
+    expect(allText(status())).toBe('')
+    pressKey(doc, BootKey.Enter)
+    expect(allText(status())).toContain('Starting Desktop...')
+    expect(status().classList.contains('sr-only')).toBe(false)
+    expect(status().findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
+  } finally {
+    handle.dispose()
+  }
+})
+
+test('the POST button keeps the browser from moving focus to the retired button', () => {
+  const { doc, rows, handle } = mountFixture({ interrupt() {} })
+  const trigger = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  const press = new FakeEvent('pointerdown')
+  trigger.dispatchEvent(press)
+  expect(press.defaultPrevented).toBe(true)
+  expect(doc.activeElement).toBe(rows[0]!)
+  handle.dispose()
+})
+
+test('moving the selection or opening diagnostics retires automatic startup', () => {
+  for (const key of [BootKey.ArrowDown, BootKey.Three]) {
+    let stops = 0
+    const { doc, root, rows, handle } = mountFixture({ interrupt: () => stops++ })
+    pressKey(doc, key)
+    expect(stops).toBe(1)
+    expect(root.dataset[BootDataset.State]).toBe(BootState.Menu)
+    if (key === BootKey.Three) expect(root.dataset[BootDataset.View]).toBe(BootView.Diagnostics)
+    else expect(doc.activeElement).toBe(rows[1]!)
+    handle.dispose()
+  }
+})
+
+test('handing off the automatic target leaves no firmware actions behind', () => {
+  let stops = 0
+  const { doc, rows, handle } = mountFixture({ interrupt: () => stops++ })
+  const pause = rows.find((row) => BootDataset.Trigger in row.dataset)!
+  handle.dispose()
+  pause.click()
+  rows[1]!.click()
+  expect(pressKey(doc, BootKey.Interrupt).defaultPrevented).toBe(false)
+  expect(stops).toBe(0)
 })
 
 test('keyboard navigation moves focus and roving tabIndex while ignoring modified chords', () => {
@@ -155,7 +307,7 @@ test('keyboard navigation moves focus and roving tabIndex while ignoring modifie
 test('digit shortcuts activate immediately and single-flight lock blocks concurrent boots', async () => {
   const started: { mode: ShellModeValue; sessionTouched: boolean }[] = []
   const pending = Promise.withResolvers<void>()
-  const { doc, root, rows, status, handle } = mountFixture({
+  const menu = mountFixture({
     defaultMode: ShellMode.Desktop,
     onBoot: async (mode, context) => {
       started.push({ mode, sessionTouched: context.sessionTouched })
@@ -163,14 +315,10 @@ test('digit shortcuts activate immediately and single-flight lock blocks concurr
     },
   })
 
+  const { doc, rows, handle } = menu
   pressKey(doc, BootKey.Two)
   expect(started).toEqual([{ mode: ShellMode.Console, sessionTouched: false }])
-  expect(root.dataset[BootDataset.Busy]).toBe('true')
-  expect(allText(status())).toContain('Starting /dev/console...')
-  expect(Reflect.get(rows[0]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[1]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[2]!, 'disabled')).toBe(true)
-  expect(Reflect.get(rows[3]!, 'disabled')).toBe(true)
+  expectFrozenConsole(menu)
 
   pressKey(doc, BootKey.One)
   pressKey(doc, BootKey.Three)
@@ -215,7 +363,88 @@ test('unverified boot errors release the lock, show inline status, and allow ret
   handle.dispose()
 })
 
-test('transient boot failure moves DEFAULT badge to the attempted target and preserves Diagnostics READ-ONLY badge', async () => {
+test('an expired target goes straight to Reload when the check answers immediately', async () => {
+  const { doc, staleDetails, status, handle } = mountFixture({
+    onBoot: () =>
+      Promise.reject(new FailedLoad(new Error('Missing target'), Promise.resolve(true))),
+  })
+  pressKey(doc, BootKey.Enter)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual(['Missing target'])
+  expect(status().dataset[BootDataset.Error]).toBeUndefined()
+  handle.dispose()
+})
+
+test('disposing the menu cancels the check even before its first deadline', async () => {
+  const check = Promise.withResolvers<boolean>()
+  const stopped = new AbortController()
+  const load = new FailedLoad(new Error('Missing target'), check.promise, check.promise, () =>
+    stopped.abort(),
+  )
+  const { doc, staleDetails, handle } = mountFixture({ onBoot: () => Promise.reject(load) })
+  pressKey(doc, BootKey.Enter)
+  await flushMicrotasks()
+  handle.dispose()
+  expect(stopped.signal.aborted).toBe(true)
+  check.resolve(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual([])
+})
+
+test('only the latest failed selection can offer Reload after a retry', async () => {
+  const first = slowBootLoad('Missing target')
+  const retry = slowBootLoad('Missing target')
+  const attempts = [first, retry]
+  const menu = mountFixture({
+    onBoot: () => attempts.shift()!.fail(),
+  })
+  const { doc, rows, status, staleDetails, handle } = menu
+  pressKey(doc, BootKey.Two)
+  await flushMicrotasks()
+  expect(allText(status())).toContain('Boot failed: Missing target')
+  expect(status().classList.contains('sr-only')).toBe(false)
+  expect(doc.activeElement).toBe(rows[1]!)
+  expect(first.stop).not.toHaveBeenCalled()
+  pressKey(doc, BootKey.Enter)
+  expect(first.stop).toHaveBeenCalledTimes(1)
+  expectFrozenConsole(menu)
+  await flushMicrotasks()
+  first.answer(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual([])
+  expect(retry.stop).not.toHaveBeenCalled()
+  retry.answer(true)
+  await flushMicrotasks()
+  expect(staleDetails).toEqual(['Missing target'])
+  handle.dispose()
+})
+
+test.each(['move', 'focus', 'diagnostics', 'reset', 'dispose', 'boot'])(
+  '%s retires the slow check of a failed target',
+  async (action) => {
+    const check = slowBootLoad('Missing target')
+    let attempts = 0
+    const { doc, rows, staleDetails, handle } = mountFixture({
+      onBoot: () => (++attempts === 1 ? check.fail() : Promise.resolve()),
+    })
+    pressKey(doc, BootKey.Enter)
+    await flushMicrotasks()
+    expect(check.stop).not.toHaveBeenCalled()
+    if (action === 'move') pressKey(doc, BootKey.ArrowDown)
+    if (action === 'focus') rows[1]!.dispatchEvent(new FakeEvent('focus'))
+    if (action === 'diagnostics') pressKey(doc, BootKey.Three)
+    if (action === 'reset') pressKey(doc, BootKey.Four)
+    if (action === 'dispose') handle.dispose()
+    if (action === 'boot') pressKey(doc, BootKey.Enter)
+    expect(check.stop).toHaveBeenCalledTimes(1)
+    check.answer(true)
+    await flushMicrotasks()
+    expect(staleDetails).toEqual([])
+    handle.dispose()
+  },
+)
+
+test('transient boot failure moves DEFAULT to the attempted target and keeps Diagnostics read-only', async () => {
   const { doc, rows, handle } = mountFixture({
     defaultMode: ShellMode.Desktop,
     onBoot: async () => {
@@ -233,6 +462,17 @@ test('transient boot failure moves DEFAULT badge to the attempted target and pre
   expect(allText(rows[0]!)).not.toContain('DEFAULT')
   expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(allText(rows[2]!)).toContain('READ-ONLY')
+  handle.dispose()
+})
+
+test('Diagnostics can display a failure that cannot be converted to a string', async () => {
+  const probes = Promise.withResolvers<DiagnosticsReport>()
+  const { doc, root, status, handle } = mountFixture({ runDiagnostics: () => probes.promise })
+  pressKey(doc, BootKey.Three)
+  probes.reject(Object.create(null))
+  await flushMicrotasks()
+  expect(allText(status())).toBe('Diagnostics failed: Unknown error')
+  expect(allText(root)).toContain('v0.0.207 · ABI 8')
   handle.dispose()
 })
 
@@ -264,7 +504,8 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   // Digit 3 opens Diagnostics immediately.
   pressKey(doc, BootKey.Three)
   expect(root.dataset[BootDataset.View]).toBe(BootView.Diagnostics)
-  expect(allText(root)).toContain('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  expect(root.findFirst((el) => el.attributes.get('aria-label') === 'Diagnostics')).not.toBeNull()
+  expect(allText(root)).not.toContain('WAFFLE OS FIRMWARE')
   expect(allText(root)).toContain('v0.0.207 · ABI 8')
   expect(allText(root)).toContain('Running read-only probes...')
   expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
@@ -299,6 +540,7 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   runs[1]!.deferred.resolve(fresh)
   await flushMicrotasks()
   expect(allText(root)).toContain('fresh-result')
+  expect(root.findFirst((el) => el.tagName === 'H2')?.textContent).toBe(ProbeGroup.Capabilities)
   expect(root.findFirst((el) => el.classList.contains('wos-tui-table'))).not.toBeNull()
   expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-ok'))).not.toBeNull()
   expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-warn'))).not.toBeNull()

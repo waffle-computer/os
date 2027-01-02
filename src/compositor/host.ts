@@ -5,6 +5,7 @@ import {
 } from '../session/wayland'
 import {
   KeyForwardResult,
+  type KeyboardClient,
   type KeyForwardResultValue,
   type LayerEntry,
   type WindowConfigure,
@@ -169,6 +170,14 @@ export class CompositorHost {
   #activating = false
   #disposed = false
 
+  readonly keyboard: KeyboardClient = {
+    acceptsInput: (target) => this.acceptsInput(target),
+    ownsImeField: (windowId, target) => this.ownsImeField(windowId, target),
+    keyDown: (event) => this.handleKeyDown(event),
+    keyUp: (event) => this.handleKeyUp(event),
+    blur: () => this.handleBlur(),
+  }
+
   constructor(options: CompositorHostOptions) {
     this.#options = options
     this.#inputEnabled = options.inputEnabled !== false
@@ -261,6 +270,10 @@ export class CompositorHost {
     this.#runtime?.handleBlur()
   }
 
+  canMoveWindow(windowId: string, mount: HTMLElement): boolean {
+    return this.#runtime?.canMoveWindow(windowId, mount) ?? false
+  }
+
   moveWindowToDocument(windowId: string, targetDoc: Document): Promise<boolean> {
     if (!this.#runtime) return Promise.resolve(false)
     return this.#runtime.moveWindowToDocument(windowId, targetDoc)
@@ -341,6 +354,10 @@ export class CompositorHost {
     if (this.#runtime) return this.#runtime.confirmPendingClipboardExport(writeClipboard)
     if (this.#disposed || !this.#inputEnabled) return Promise.resolve(INPUT_DISABLED)
     return Promise.resolve(NO_PENDING_EXPORT)
+  }
+
+  discardPendingClipboardExport(): void {
+    this.#runtime?.discardPendingClipboardExport()
   }
 
   dispose(): void {

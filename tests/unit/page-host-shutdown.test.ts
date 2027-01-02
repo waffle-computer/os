@@ -2,11 +2,13 @@ import { expect, mock, spyOn, test } from 'bun:test'
 import { HaltReason, Phase, type State } from '../../src/session/state'
 import { createShellHost } from '../../src/ui/host'
 import { SessionStart } from '../../src/ui/session-start'
-import { ShellMode } from '../../src/wm'
+import { consoleTarget } from '../../src/ui/console'
 import {
   createStubSession,
   desktopPage,
   openControlledFakeTerminal,
+  openFakeTerminal,
+  setFakeTerminalOpener,
   prepareControlledFakeTerminal,
 } from './fixtures/desktop'
 
@@ -40,7 +42,7 @@ async function mountHostWithSession(settledState: State) {
   })
   const host = createShellHost({
     roots,
-    mode: ShellMode.Console,
+    target: consoleTarget,
   })
   await host.start()
   return { host, stub }
@@ -86,4 +88,48 @@ test('PageHost.shutdown() rejects when session does not settle at Phase.Closed',
     phase: Phase.Failed,
   })
   await expect(noMessageHost.shutdown()).rejects.toThrow('Could not close the workspace.')
+})
+
+test('shutdown joins the last console write before disposing its one text view', async () => {
+  const events: string[] = []
+  const output = Promise.withResolvers<void>()
+  const drain = Promise.withResolvers<void>()
+  setFakeTerminalOpener(async (mount, port) => {
+    expect(port.rendererMode).toBe('canvas2d-fill-text')
+    const view = await openFakeTerminal(mount, port)
+    const close = view.dispose.bind(view)
+    return Object.assign(view, {
+      async write() {
+        events.push('output')
+        output.resolve()
+        await drain.promise
+        events.push('drained')
+      },
+      dispose() {
+        close()
+        events.push('dispose')
+      },
+    })
+  })
+  try {
+    const { host, stub } = await mountHostWithSession({ phase: Phase.Closed })
+    const { session } = stub
+    session.close = async () => {
+      await session.onStopping!()
+      await session.output!.write(new TextEncoder().encode('Power off'))
+      events.push('closed')
+    }
+    const closing = host.shutdown()
+    expect(host.shutdown()).toBe(closing)
+    await output.promise
+    expect(events).toEqual(['output'])
+    drain.resolve()
+    await closing
+    expect(events).toEqual(['output', 'drained', 'closed', 'dispose'])
+    expect(session.output).toBeUndefined()
+    expect(session.onChange).toBeUndefined()
+  } finally {
+    drain.resolve()
+    setFakeTerminalOpener()
+  }
 })

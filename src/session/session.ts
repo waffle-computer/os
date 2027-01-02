@@ -19,14 +19,14 @@ import {
 } from '@waffle-os/runtime/workspaces'
 import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
+import { Saves } from './saves'
 import { bootImage } from './boot'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
   deliverPowerAction,
-  haltReasonForOutcome,
   INIT_EXECUTABLE,
-  messageForOutcome,
+  observeGuestExit,
   offlineFollowerOutcome,
   POWER_FORCE_BUFFER_MS,
   POWER_SHUTDOWN_TIMEOUT_MS,
@@ -41,6 +41,7 @@ import {
 } from './guest-shutdown'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
+import { DesktopRoots } from './home/open'
 import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
@@ -57,7 +58,6 @@ import {
   ERASING_MESSAGE,
   lateReload,
   offlineSupersededFailure,
-  OWNERSHIP_LOST_MESSAGE,
   RELOADING_MESSAGE,
   replaceHomeFailureState,
   RESET_CLOSED,
@@ -66,6 +66,7 @@ import {
   SETTLED,
   UNOPENED,
   type BootPlan,
+  type DesktopBoot,
   type HostConfirmationPort,
   type Platform,
 } from './session-contract'
@@ -102,20 +103,25 @@ import {
   type ManagedTerminalPort,
   type ShellFailure,
 } from './terminals/local-terminals'
-import type { FirstShellPort } from './terminals/first-shell'
-import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import {
+  prepareFirstWindow,
+  type FirstShellDisplay,
+  type FirstShellPort,
+} from './terminals/first-shell'
+import type { ByteOutput, TerminalDisplay, TerminalGeometry } from './terminal-display'
+import { TerminalIo } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
-export type { HostConfirmationPort, Platform } from './session-contract'
+export type { DesktopBoot, HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
 export type {
   ExtraTerminalCallbacks,
   ManagedTerminalPort,
   ShellFailure,
 } from './terminals/local-terminals'
-export type { FirstShellPort } from './terminals/first-shell'
+export type { FirstShellDisplay, FirstShellPort } from './terminals/first-shell'
 
 function ignore(): void {}
 
@@ -137,7 +143,7 @@ export class Session {
     this.primaryIo,
     () => this.announcer.announce(this.state),
     (error) => notifySafely(() => this.onOutputError?.(error)),
-    () => this.firstWindowTitle !== undefined,
+    () => this.desktop !== undefined,
   )
   private terminals?: LocalTerminals
   private nextBootId = 1
@@ -145,11 +151,12 @@ export class Session {
   private attempt = new Attempt()
   private booted?: BootedSystem
   private readonly services = new GuestServices()
+  private readonly desktopRoots = new DesktopRoots()
   private waiting = new AbortController()
   private transition?: Promise<void>
   private closing?: Promise<void>
   private updating?: Update
-  private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
+  private readonly saves = new Saves()
   private snapshot: State = UNOPENED
   private ownerTeardown = false
   private readonly announcer = new Announcer((state) => this.onChange?.(state))
@@ -179,11 +186,9 @@ export class Session {
   private resetting?: Promise<void>
   private offlineResetting?: Promise<ResetOutcome>
 
-  /**
-   * Desktop mode: the boot's first shell belongs to a window with this title, and the console only
-   * prints. Every shell of a followed page is a window too.
-   */
-  firstWindowTitle?: string
+  /** Desktop supplies Wayland and shows every shell in a window. Otherwise init uses the console. */
+  desktop?: DesktopBoot
+  prepareFirstShell?: (signal: AbortSignal) => Promise<FirstShellDisplay>
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
@@ -237,12 +242,12 @@ export class Session {
     return this.primaryIo.geometry
   }
 
-  set output(sink: OutputSink | undefined) {
+  set output(sink: ByteOutput | TerminalDisplay | undefined) {
     this.primaryIo.output = sink
     this.mirrored.refresh()
   }
 
-  get output(): OutputSink | undefined {
+  get output(): ByteOutput | TerminalDisplay | undefined {
     return this.primaryIo.output
   }
 
@@ -555,7 +560,7 @@ export class Session {
     if (this.stopped || this.retained()) return
     this.plan = plan
     try {
-      this.membership = new PresenceMembership(this.platform.joinWorkspace, {
+      this.membership = new PresenceMembership(this.platform, {
         lead: (membership, startup) => this.lead(membership, startup),
         changed: (membership, state) => this.presenceChanged(membership, state),
         ended: (membership, error) => this.presenceEnded(membership, error),
@@ -839,6 +844,7 @@ export class Session {
     stopFollowing: () => void,
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
+    const { desktop } = this
     const { signal } = attempt
     let warmup: ServiceWarmup | undefined
     try {
@@ -881,12 +887,15 @@ export class Session {
         runtime,
         this.platform.image,
         signal,
-        pinned,
-        () => attempt.mayInitializeHome,
-        () => {
-          warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+        {
+          pinned,
+          desktop: desktop !== undefined,
+          mayInitializeHome: () => attempt.mayInitializeHome,
+          onFilesystemReady: () => {
+            warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+          },
+          request: this.request,
         },
-        this.request,
       )
       // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
       signal.throwIfAborted()
@@ -895,18 +904,25 @@ export class Session {
       this.waiting.signal.addEventListener('abort', () => this.terminals?.cancelWaits(), {
         once: true,
       })
-      await this.services.mountImage(
+      this.services.mountImage(
         runtime,
         this.platform.image,
         record,
         held,
         pending,
-        signal,
         (error) => void this.stop(error.message),
       )
       signal.throwIfAborted()
 
-      const graphics = await this.services.bootWayland(runtime, signal, this.observeLoad, warmup)
+      const graphics = desktop
+        ? await this.services.bootWayland(
+            desktop.openWayland,
+            runtime,
+            signal,
+            this.observeLoad,
+            warmup,
+          )
+        : undefined
       signal.throwIfAborted()
 
       const bound: { terminals?: LocalTerminals } = {}
@@ -926,11 +942,12 @@ export class Session {
         if (!this.belongs(membership) || membership.ended) throw new Error(BOOT_FAILED)
         this.mirrored.consoleReset()
       }
+      const first = desktop && (await prepareFirstWindow(desktop, this.prepareFirstShell, signal))
       const start = () => {
         if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
           throw new Error(BOOT_FAILED)
         return runtime.boot(INIT_EXECUTABLE, {
-          console: this.primaryIo.geometry,
+          console: first?.display.proposal() ?? this.primaryIo.geometry,
           ...(graphics ? { graphics } : {}),
         })
       }
@@ -943,6 +960,7 @@ export class Session {
         attempt,
         this.startup,
         runtime.filesystem,
+        membership.terminalFormat,
         () => this.shareTerminals(),
       )
       this.terminals = terminals
@@ -950,14 +968,17 @@ export class Session {
       await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
-        this.firstWindowTitle,
+        first,
       )
       if (!eligible() || !attempt.current(this.platform.runtimeAvailability()))
         throw new Error(BOOT_FAILED)
 
-      void boot.result.then(
-        (outcome) => this.onBootResult(runtime, boot, outcome),
-        (error) => this.onBootCrash(runtime, boot, error),
+      observeGuestExit(
+        boot,
+        attempt,
+        () =>
+          this.runtime === runtime && this.booted === boot && !this.ownerTeardown && !this.closing,
+        (reason, detail) => void this.finishGuestExit(reason, detail),
       )
 
       const bootId = this.nextBootId++
@@ -1148,7 +1169,9 @@ export class Session {
   }
 
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
-    const load = cause instanceof FailedLoad ? cause : undefined
+    let load: FailedLoad | undefined
+    if (cause instanceof FailedLoad) load = cause
+    if (cause instanceof RuntimeFileError) load = this.observeLoad?.file?.(cause, attempt.signal)
     const error = load ? load.error : cause
     this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
@@ -1219,22 +1242,6 @@ export class Session {
     const saved = await this.save()
     if (saved.ok || !attempt.endedByPark) return { flushed: true, saved }
     return SKIPPED_SAVE
-  }
-
-  private onBootResult(runtime: Runtime, boot: BootedSystem, outcome: BootOutcome): void {
-    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
-      return
-    }
-    const reason = haltReasonForOutcome(outcome, this.attempt.requestedPower)
-    const message = messageForOutcome(outcome) ?? this.attempt.powerReason
-    void this.finishGuestExit(reason, message)
-  }
-
-  private onBootCrash(runtime: Runtime, boot: BootedSystem, error: unknown): void {
-    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
-      return
-    }
-    void this.finishGuestExit(HaltReason.InitExited, `Kernel panic: ${describe(error)}`)
   }
 
   private finishGuestExit(haltReason: HaltReason, message?: string): Promise<void> {
@@ -1316,42 +1323,30 @@ export class Session {
 
   private save(): Promise<CheckpointResult> {
     const runtime = this.runtime
-    if (!runtime) return Promise.resolve({ ok: false, error: 'Session unavailable.' })
-    this.saving = this.saving.then(async (): Promise<CheckpointResult> => {
-      if (runtime.filesystem.ownershipLost) {
-        return { ok: false, error: OWNERSHIP_LOST_MESSAGE }
-      }
-      const isLive = () =>
-        this.runtime === runtime && this.state.phase === Phase.Ready && !this.closing
-      try {
-        await runtime.filesystem.flush()
-        if (isLive()) this.update({ saveError: undefined })
-        return { ok: true }
-      } catch (error) {
-        const saveError = `Could not save. ${describe(error)}`
-        if (isLive()) {
-          this.update({ saveError })
-          notifySafely(() => this.onSaveError?.(saveError))
-        }
-        return { ok: false, error: saveError }
-      }
+    return this.saves.save(runtime, (saveError) => {
+      if (this.runtime !== runtime || this.state.phase !== Phase.Ready || this.closing) return
+      this.update({ saveError })
+      if (saveError) notifySafely(() => this.onSaveError?.(saveError))
     })
-    return this.saving
+  }
+
+  /** Lend only the local boot's confined Home, for at most one presentation. */
+  openDesktopFiles(lifetime: AbortSignal) {
+    const boot = !this.closing && this.state.phase === Phase.Ready ? this.attempt : undefined
+    return this.desktopRoots.open(boot, this.platform, this.waiting.signal, lifetime)
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
-    if (this.services.waylandPending) return this.services.waylandPending
-    const runtime = this.runtime
-    if (!runtime || this.closing || this.state.phase !== Phase.Ready) {
-      return Promise.reject(new Error('Session unavailable.'))
-    }
-    const { signal } = this.attempt
-    return this.services.openWayland(
-      runtime,
-      signal,
-      this.observeLoad,
-      () => this.runtime !== runtime || signal.aborted || Boolean(this.closing),
+    const port = this.services.wayland
+    if (
+      !port ||
+      this.state.phase !== Phase.Ready ||
+      this.closing ||
+      this.attempt.requestedPower ||
+      !this.attempt.current(this.platform.runtimeAvailability())
     )
+      return Promise.reject(new Error('Session unavailable.'))
+    return port
   }
 
   listPrograms() {
@@ -1416,8 +1411,9 @@ export class Session {
     await this.drainAllTerminals()
     await provision
     await this.services.waitSlot()
-    await this.saving
-    const failures = (strict ? [hook, stop] : [hook])
+    await this.saves.drain()
+    const [files] = await Promise.allSettled([this.desktopRoots.drain()])
+    const failures = (strict ? [hook, stop, files] : [hook, files])
       .filter((step) => step.status === 'rejected')
       .map((step): unknown => step.reason)
     if (failures.length > 0)

@@ -1,13 +1,9 @@
 import { expect, type Page } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  ShellMode,
-  WindowKind,
-  type LayoutModeValue,
-  type ShellModeValue,
-  type WindowRect,
-} from '../../src/wm'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { ShellMode } from '../../src/shell-mode'
+import { WindowKind, type LayoutModeValue, type WindowRect } from '../../src/wm'
 import { open, screen } from './workspace'
 
 /** Desktop mode opens Terminal 1 in a window on every boot. */
@@ -65,7 +61,9 @@ export async function setLayout(
 ): Promise<void> {
   await desktop.evaluate((d, mode) => d.setLayoutMode(mode), layout)
   // The frame that has the new layout also has every window in its new place.
-  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', layout)
+  const layer = page.locator('.wos-wm')
+  await expect(layer).toHaveAttribute('data-wm-mode', layout)
+  await expect(layer).toBeVisible()
 }
 
 const ASSETS_DIR = 'dist/assets'
@@ -97,7 +95,6 @@ export function isGpuReplayUrl(url: string): boolean {
 }
 
 export interface DesktopModuleApi {
-  visibleLines(): readonly string[]
   setLayoutMode(mode: LayoutModeValue): void
   openNewTerminal(): Promise<string | null>
   moveWaylandWindow(windowId: string, outputId: string): Promise<boolean>
@@ -106,11 +103,9 @@ export interface DesktopModuleApi {
   ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
   importClipboard(text: string | null): void
   desktopSnapshot(): {
-    shell: ShellModeValue
     layout: string
     focusedId: string | null
     windowIds: readonly string[]
-    consoleInFront: boolean
     overviewOpen: boolean
     cursorCss: string | null
     cursorHotspot: { x: number; y: number } | null
@@ -123,13 +118,16 @@ export interface DesktopModuleApi {
 
 // Read the live desktop module from the production page. No test globals ship.
 export async function loadDesktopModule(page: Page) {
-  return page.evaluateHandle(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) throw new Error('Desktop module did not load')
+  return page.evaluateHandle(async (name) => {
+    const path = document
+      .querySelector<HTMLMetaElement>(`meta[name="${name}"]`)
+      ?.content.split(' ')[0]
+    if (!path) throw new Error('Missing Desktop entry')
+    const url = new URL(path, location.href).href
+    if (!performance.getEntriesByName(url, 'resource').length)
+      throw new Error('Desktop module did not load')
     return (await import(url)) as DesktopModuleApi
-  })
+  }, META_PREFIX + PageLoad.Desktop)
 }
 
 export interface CanvasDigest {
@@ -169,7 +167,7 @@ export async function canvasDigest(page: Page, selector: string): Promise<Canvas
  * Clicks the first uncovered point of `selector`. Floating windows overlap, so a fixed point can
  * land on another window, and a cascaded window may show only a corner.
  */
-export async function clickUncovered(page: Page, selector: string) {
+async function clickUncovered(page: Page, selector: string) {
   const point = await uncoveredPoint(page, selector)
   if (!point) throw new Error(`${selector} is fully covered`)
   await page.mouse.click(point.x, point.y)
@@ -215,7 +213,7 @@ export async function focusWindow(
     (await page.locator(frame).getAttribute('data-window-kind')) === WindowKind.Terminal
   const body = terminal ? await uncoveredPoint(page, `${frame} .wos-win-body`) : null
   if (body) await page.mouse.click(body.x, body.y)
-  else await clickUncovered(page, `${frame} .wos-win-title`)
+  else await clickUncovered(page, `${frame} .wos-win-bar`)
   await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(id)
 }
 

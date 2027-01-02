@@ -1,32 +1,41 @@
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, spyOn, test } from 'bun:test'
+import { HostClipboard } from '../../src/compositor/clipboard/host'
+import { InputLine } from '../../src/compositor/input-line'
+import { WorkerInType, WorkerOutType } from '../../src/compositor/worker-protocol'
 import type { MirrorSet } from '../../src/session/session'
-import type { ConsoleBuilder, DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
-import { ShellReadiness } from '../../src/session/shell-startup'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
+import { Phase } from '../../src/session/state'
+import { FieldEvent } from '../../src/terminal/typing'
 import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
 import { defaultParts } from '../../src/ui/defaults'
-import { ConsoleUi } from '../../src/ui/shell/console-mode'
+import { NOTICE, Recovery } from '../../src/ui/recovery'
+import { StatusLine } from '../../src/ui/status'
 import { DesktopUi } from '../../src/ui/shell/desktop-mode'
 import { LauncherCommand, LauncherItem } from '../../src/ui/shell/launcher'
+import type {
+  ConsoleBuilder,
+  ConsoleModeModel,
+  DesktopModel,
+  LauncherBuilder,
+  TopBarBuilder,
+} from '../../src/ui/shell/parts'
 import { TopBarAction } from '../../src/ui/shell/top-bar'
 import type { ShellUiContext } from '../../src/ui/shell/ui'
-import type { ShellWm } from '../../src/ui/shell/wm'
+import { ShellWm } from '../../src/ui/shell/wm'
 import type { Terminals } from '../../src/ui/terminals'
-import {
-  DismissReason,
-  ShellMode,
-  WmCommandKind,
-  type CardLookValue,
-  type LayerEntry,
-  type ShellModeValue,
-} from '../../src/wm'
+import { DismissReason, WmCommandKind, type CardLookValue, type LayerEntry } from '../../src/wm'
+import { fixture } from './fixture'
+import { consolePage, followingPage } from './fixtures/console-page'
+import { encode } from './fixtures/terminal-view'
 import { type FakeElement, FakeEvent } from './wm/fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT } from './wm/harness'
 
 const STARTING = 'Starting shell…'
 
-/** A mode's `ShellUiContext`, with a Terminal 1 that opens when the test says so. */
-function context(shell: ShellModeValue, phone = false) {
-  const h = createViews({ shell, ...(phone ? { viewport: MOBILE_VIEWPORT } : {}) })
+/** Desktop controls with a Terminal 1 that opens when the test says so. */
+function desktopContext(phone = false) {
+  const h = createViews(phone ? { viewport: MOBILE_VIEWPORT } : {})
+  onTestFinished(() => h.abort.abort())
   const main = h.doc.createElement('main')
   const console = h.doc.createElement('div')
   const consoleInput = h.doc.createElement('textarea')
@@ -41,7 +50,6 @@ function context(shell: ShellModeValue, phone = false) {
     first: {},
     canFocus: () => !h.doc.activeElement || console.contains(h.doc.activeElement),
     restoreMirrorFocus: () => {},
-    useConsole: () => calls.push('console'),
     openFirst: () => {
       calls.push('open')
       return opening.promise
@@ -70,8 +78,12 @@ function context(shell: ShellModeValue, phone = false) {
     touchKeys: touchKeys as unknown as HTMLElement,
     wm: wm as unknown as ShellWm,
     terminals: terminals as unknown as Terminals,
+    waylandTransfers: { choice: () => undefined },
     bar: new ConfirmBar({ open: () => {}, close: () => {} }),
     signal: h.abort.signal,
+    session: () => undefined,
+    setTerminalAppearance() {},
+    restoreFocus() {},
     newTerminal: () => {
       calls.push('new')
       return Promise.resolve(null)
@@ -79,7 +91,7 @@ function context(shell: ShellModeValue, phone = false) {
     confirmClipboard: () => calls.push('copy'),
     power: (mode) => calls.push(mode),
   }
-  return { h, main, console, touchKeys, consoleInput, ctx, opening, calls }
+  return { h, main, console, consoleInput, ctx, opening, calls }
 }
 
 const byClass = (root: FakeElement, name: string) =>
@@ -91,20 +103,22 @@ const byAction = (root: FakeElement, action: string) =>
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 test('Desktop puts Terminal 1 in front at once, with its progress in place of its name', async () => {
-  const { h, main, console, ctx, opening } = context(ShellMode.Desktop)
+  const { h, main, console, ctx, opening } = desktopContext()
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
   ui.status(STARTING)
-  // Terminal 1's window is added as the boot asks for it. The stage gives it the keyboard first.
-  const before: boolean[] = []
+  // The toolbar is live before admission, but the boot log stays visible until the handoff.
+  const newTerminal = byAction(main, TopBarAction.NewTerminal)
+  expect(newTerminal.disabled).toBe(true)
+  const before: { disabled: boolean; hidden: boolean }[] = []
   Object.assign(ctx.terminals, {
     openFirst: () => {
-      before.push(ui.consoleInFront(), console.hidden)
+      before.push({ disabled: newTerminal.disabled, hidden: console.hidden })
       return opening.promise
     },
   })
   ui.booted(() => void ctx.terminals.openFirst())
-  expect(before).toEqual([false, false])
+  expect(before).toEqual([{ disabled: false, hidden: false }])
   h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
   expect(console.hidden).toBe(true)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
@@ -119,7 +133,7 @@ test('Desktop puts Terminal 1 in front at once, with its progress in place of it
 
   opening.resolve('terminal-1')
   await settled()
-  expect(ui.consoleInFront()).toBe(false)
+  expect(console.hidden).toBe(true)
   ui.shellChanged(ShellReadiness.Ready)
   expect(title.textContent).toBe('Terminal 1')
   const press = new FakeEvent('mousedown')
@@ -131,7 +145,7 @@ test('Desktop puts Terminal 1 in front at once, with its progress in place of it
 })
 
 test('a phone shows progress in the app pill, which stays usable', async () => {
-  const { h, main, ctx, opening } = context(ShellMode.Desktop, true)
+  const { h, main, ctx, opening } = desktopContext(true)
   const ui = new DesktopUi(ctx)
   ui.status(STARTING)
   ui.booted(() => void ctx.terminals.openFirst())
@@ -151,7 +165,7 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
 })
 
 test('when no terminal opens, the empty desktop says so and a later one shows progress', () => {
-  const { h, main, console, ctx } = context(ShellMode.Desktop)
+  const { h, main, console, ctx } = desktopContext()
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
   ui.status(STARTING)
@@ -171,7 +185,7 @@ test('when no terminal opens, the empty desktop says so and a later one shows pr
 })
 
 test('a boot that stops while Terminal 1 opens brings the system messages back to the stage', () => {
-  const { main, console, ctx } = context(ShellMode.Desktop)
+  const { main, console, ctx } = desktopContext()
   const ui = new DesktopUi(ctx)
   ui.booted(() => void ctx.terminals.openFirst())
   ui.stopped()
@@ -181,26 +195,19 @@ test('a boot that stops while Terminal 1 opens brings the system messages back t
 })
 
 test('closing the launcher during a boot gives the keyboard back to the stage', () => {
-  const { h, main, consoleInput, ctx } = context(ShellMode.Desktop)
-  const ui = new DesktopUi(ctx)
+  const { h, main, console, consoleInput, ctx } = desktopContext()
+  new DesktopUi(ctx)
   consoleInput.focus()
   const launcher = byAction(main, TopBarAction.Launcher)
   launcher.click()
   expect(h.doc.activeElement).not.toBe(consoleInput)
   launcher.click()
   expect(h.doc.activeElement).toBe(consoleInput)
-  expect(ui.consoleInFront()).toBe(true)
-})
-
-test('in Console mode the console is the first shell', () => {
-  const { h, consoleInput, ctx, calls } = context(ShellMode.Console)
-  new ConsoleUi(ctx).booted(() => ctx.terminals.useConsole())
-  expect(calls).toEqual(['console'])
-  expect(h.doc.activeElement).toBe(consoleInput)
+  expect(console.hidden).toBe(false)
 })
 
 test('Desktop resumes a live shell with its readiness and leaves host focus alone', () => {
-  const { h, main, console, ctx, calls } = context(ShellMode.Desktop, true)
+  const { h, main, console, ctx, calls } = desktopContext(true)
   const outside = h.doc.createElement('input')
   const sibling = h.doc.createElement('div')
   main.append(sibling)
@@ -239,7 +246,6 @@ test('Desktop resumes a live shell with its readiness and leaves host focus alon
   expect(byClass(main, 'wos-top-app-title').textContent).toBe('Terminal 1')
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
   expect(console.hidden).toBe(true)
-  expect(resumed.consoleInFront()).toBe(false)
   expect(h.doc.activeElement).toBe(outside)
 
   expect(resumed.layerDismissed(oldLauncher)).toBe(false)
@@ -249,14 +255,14 @@ test('Desktop resumes a live shell with its readiness and leaves host focus alon
   ui.newTerminal()
   ui.stopped()
   ui.booted(() => void ctx.terminals.openFirst())
-  expect(resumed.consoleInFront()).toBe(false)
+  expect(byClass(main, 'wos-top-app-title').textContent).toBe('Terminal 1')
   expect(console.hidden).toBe(true)
   expect(calls).toEqual(['open'])
   h.abort.abort()
 })
 
 test('resuming an empty Desktop offers a new terminal without opening one', () => {
-  const { h, ctx, main, calls } = context(ShellMode.Desktop)
+  const { h, ctx, main, calls } = desktopContext()
   const ui = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ended })
   ui.status('Shell ended')
   const hint = byClass(h.root, 'wos-desktop-hint')
@@ -289,7 +295,7 @@ const conditionalLauncher: LauncherBuilder = ({ slot, bind }) => {
 
 for (const retire of [false, true]) {
   test(`conditional launcher keeps a choice only while the view survives closure (retire ${retire})`, () => {
-    const { h, main, ctx, calls } = context(ShellMode.Desktop)
+    const { h, main, ctx, calls } = desktopContext()
     const view = new AbortController()
     new DesktopUi({
       ...ctx,
@@ -312,7 +318,7 @@ for (const retire of [false, true]) {
 }
 
 test('aborting as the launcher gives focus back cancels the chosen action', () => {
-  const { h, main, ctx, calls } = context(ShellMode.Desktop)
+  const { h, main, ctx, calls } = desktopContext()
   const view = new AbortController()
   new DesktopUi({ ...ctx, signal: view.signal, readiness: ShellReadiness.Ready })
   h.mount(addTerminal('terminal-1', { focus: true }))
@@ -325,37 +331,193 @@ test('aborting as the launcher gives focus back cancels the chosen action', () =
   h.abort.abort()
 })
 
-test('Console resumes without a second input handoff, or stale clipboard action', () => {
-  const { h, ctx, calls } = context(ShellMode.Console)
-  const outside = h.doc.createElement('input')
-  h.doc.body.append(outside)
-  outside.focus()
-  const first = new AbortController()
-  const prompts: (Prompt | null)[] = []
-  ctx.bar.attach(
-    () => ({ update: (prompt) => prompts.push(prompt), dispose: () => {} }),
-    ctx.signal,
+function watchPrompt({ bar, signal }: ShellUiContext) {
+  let current: Prompt | null = null
+  bar.attach(
+    () => ({
+      update(prompt) {
+        current = prompt
+      },
+      dispose() {
+        current = null
+      },
+    }),
+    signal,
   )
-  const ui = new ConsoleUi({ ...ctx, signal: first.signal })
-  ui.booted(() => ctx.terminals.useConsole())
-  ui.setPendingClipboard(true)
-  const copy = prompts.at(-1)!.actions[0]!
-  first.abort()
-  expect(prompts.at(-1)).toBeNull()
-  new ConsoleUi({ ...ctx, readiness: ShellReadiness.Ready, pendingClipboard: true })
-  copy.onClick()
-  ui.setPendingClipboard(false)
-  ui.focusCleared()
-  ui.booted(() => ctx.terminals.useConsole())
-  expect(h.doc.activeElement).toBe(outside)
-  expect(calls).toEqual(['console'])
-  prompts.at(-1)!.actions[0]!.onClick()
-  expect(calls).toEqual(['console', 'copy'])
-  h.abort.abort()
+  return () => current
+}
+
+const denyClipboard = () => Promise.reject(new DOMException('Requires a click', 'NotAllowedError'))
+
+/** Use the Desktop top bar for consent and keep shared prompts on their own surface. */
+function desktopClipboard(write?: () => Promise<void>) {
+  const { ctx, h, main } = desktopContext()
+  const status = new StatusLine()
+  const shown = watchPrompt(ctx)
+  const saves: number[] = []
+  const session = {
+    state: { phase: Phase.Ready, bootId: 1 },
+    async saveAndReload(bootId: number) {
+      saves.push(bootId)
+    },
+  }
+  const recovery = new Recovery(ctx.bar, status, {
+    isCurrent: (state) => state === session.state,
+    reload() {},
+    reopen() {},
+    eraseWorkspace() {},
+    startFresh() {},
+    async settleFailedReset() {},
+    report: (message) => ctx.fail(new Error(message)),
+  })
+  const input = new InputLine((message) => {
+    if (message.type !== WorkerInType.ReadSelection) throw new Error('Unexpected message')
+    clipboard.receive({
+      type: WorkerOutType.SelectionReadResult,
+      requestId: message.requestId,
+      ok: true,
+      text: 'selection',
+    })
+  })
+  const writes: string[] = []
+  let copying: Promise<unknown> | undefined
+  const confirm = async (text: string) => {
+    writes.push(text)
+    await write?.()
+  }
+  let view = new AbortController()
+  function present() {
+    return new DesktopUi({
+      ...ctx,
+      signal: view.signal,
+      readiness: ShellReadiness.Ready,
+      pendingClipboard: clipboard.hasPending,
+      confirmClipboard: () => {
+        copying = clipboard.confirm(confirm)
+      },
+    })
+  }
+  const clipboard = new HostClipboard(
+    input,
+    (message) => status.announce(message),
+    (pending) => ui.setPendingClipboard(pending),
+  )
+  let ui = present()
+  const copy = () => byAction(main, TopBarAction.ConfirmClipboard)
+  return {
+    copy,
+    replace() {
+      view.abort()
+      view = new AbortController()
+      ui = present()
+    },
+    clipboard,
+    deny: () => clipboard.export(denyClipboard),
+    recovery,
+    session,
+    saves,
+    writes,
+    shown,
+    copied: () => copying,
+    [Symbol.dispose]() {
+      view.abort()
+      h.abort.abort()
+      clipboard.cancel()
+    },
+  }
+}
+
+test('Desktop restores pending consent after reattachment without covering the current notice', async () => {
+  using app = desktopClipboard()
+  expect(await app.deny()).toMatchObject({ denied: true })
+  const original = app.copy()
+  expect(original.hidden).toBe(false)
+  expect(app.shown()).toBeNull()
+  app.recovery.notice('Input queue full')
+  app.recovery.offer(app.session, 'Updated')
+  app.replace()
+  expect(original.isConnected).toBe(false)
+  original.click()
+  expect(app.writes).toEqual([])
+  expect(app.shown()?.id).toBe(NOTICE)
+  app.shown()!.actions[0]!.onClick()
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.copy().hidden).toBe(false)
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+  app.copy().click()
+  expect(await app.copied()).toMatchObject({ ok: true })
+  expect(app.writes).toEqual(['selection'])
+  expect(app.clipboard.hasPending).toBe(false)
+  expect(app.copy().hidden).toBe(true)
+})
+
+test('copying a Wayland selection leaves a terminal error and its waiting update intact', async () => {
+  using app = desktopClipboard()
+  app.recovery.notice('Output failed')
+  expect(await app.deny()).toMatchObject({ denied: true })
+  app.copy().click()
+  await app.copied()
+  expect(app.clipboard.hasPending).toBe(false)
+  app.recovery.offer(app.session, 'Updated')
+  expect(app.shown()?.title).toBe('Output failed')
+  app.shown()!.actions[0]!.onClick()
+  const save = app.shown()!.actions[1]!
+  expect(save.label).toBe('Save and reload')
+  save.onClick()
+  expect(app.saves).toEqual([app.session.state.bootId])
+})
+
+test('a withdrawn Desktop copy stays gone after a shell notice clears', async () => {
+  using app = desktopClipboard()
+  app.recovery.offer(app.session, 'Updated')
+  await app.deny()
+  const copy = app.copy()
+  app.recovery.notice('Shell download failed', { untilShell: true })
+  app.clipboard.cancel()
+  app.recovery.shellStarted()
+  expect(copy.hidden).toBe(true)
+  copy.click()
+  expect(app.writes).toEqual([])
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+})
+
+test('a second denial keeps Desktop consent pending until the selection is discarded', async () => {
+  using app = desktopClipboard(denyClipboard)
+  app.recovery.offer(app.session, 'Updated')
+  expect(await app.deny()).toMatchObject({ denied: true })
+  const original = app.copy()
+  original.click()
+  expect(await app.copied()).toMatchObject({ ok: false, denied: true })
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(original.hidden).toBe(false)
+  app.clipboard.discard()
+  expect(app.clipboard.hasPending).toBe(false)
+  expect(original.hidden).toBe(true)
+  expect(app.shown()?.actions[1]?.label).toBe('Save and reload')
+  expect((await app.clipboard.confirm(denyClipboard)).ok).toBe(false)
+  app.replace()
+  expect(await app.deny()).toMatchObject({ denied: true })
+  original.click()
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.copy().hidden).toBe(false)
+  expect(app.writes).toEqual(['selection'])
+})
+
+test('an old browser write cannot clear a new Desktop copy of the same text', async () => {
+  const pending = Promise.withResolvers<void>()
+  using app = desktopClipboard(() => pending.promise)
+  await app.deny()
+  app.copy().click()
+  await app.deny()
+  pending.resolve()
+  expect(await app.copied()).toMatchObject({ ok: false })
+  expect(app.clipboard.hasPending).toBe(true)
+  expect(app.copy().hidden).toBe(false)
+  expect(app.writes).toEqual(['selection'])
 })
 
 test('desktop refs expire individually and require current availability and consent', () => {
-  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const { ctx, h, calls } = desktopContext()
   const control = ctx.main.ownerDocument.createElement('button')
   const outside = ctx.main.ownerDocument.createElement('button')
   let refs!: Parameters<TopBarBuilder>[0]['bind']
@@ -404,7 +566,7 @@ test('desktop refs expire individually and require current availability and cons
 })
 
 test('retiring during the first live update still admits Terminal 1 once and stops delivery', () => {
-  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const { ctx, h, calls } = desktopContext()
   const view = new AbortController()
   const events: string[] = []
   const topBar: TopBarBuilder = () => ({
@@ -433,24 +595,8 @@ test('retiring during the first live update still admits Terminal 1 once and sto
   h.abort.abort()
 })
 
-test('the stock Console needs no control slot beside the stage and subscribes no frame listener', () => {
-  const { h, ctx, main } = context(ShellMode.Console)
-  let subscriptions = 0
-  const origSubscribe = h.engine.frame.subscribe.bind(h.engine.frame)
-  h.engine.frame.subscribe = ((listener, signal) => {
-    subscriptions++
-    return origSubscribe(listener, signal)
-  }) as typeof h.engine.frame.subscribe
-  const ui = new ConsoleUi(ctx)
-  ui.booted(() => {})
-  ui.status(STARTING)
-  expect(main.children).toHaveLength(0)
-  expect(subscriptions).toBe(0)
-  h.abort.abort()
-})
-
 test('startup progress updates the title without rewriting unchanged layout choices', () => {
-  const { h, main, ctx } = context(ShellMode.Desktop)
+  const { h, main, ctx } = desktopContext()
   const ui = new DesktopUi(ctx)
   byAction(main, TopBarAction.Launcher).click()
   const layout = byAction(main, TopBarAction.Layout)
@@ -469,16 +615,11 @@ test('startup progress updates the title without rewriting unchanged layout choi
   h.abort.abort()
 })
 
-const consoleOnly: MirrorSet = {
-  console: { readiness: ShellReadiness.Ready, ready: Promise.resolve(ShellReadiness.Ready) },
-  extras: [],
-}
-
 /** What Desktop mode gets: every followed shell is a window. */
 const windowsOnly: MirrorSet = { extras: [] }
 
 test('Desktop keeps host actions disabled while following and leaves an outside field alone', () => {
-  const { h, main, console, ctx, calls } = context(ShellMode.Desktop)
+  const { h, main, console, ctx, calls } = desktopContext()
   const ui = new DesktopUi(ctx)
   const outside = h.doc.createElement('textarea')
   h.doc.body.append(outside)
@@ -507,29 +648,8 @@ test('Desktop keeps host actions disabled while following and leaves an outside 
   h.abort.abort()
 })
 
-test('Next terminal uses the kiosk cycle and disappears when only one copy remains', () => {
-  const { ctx, touchKeys, h, calls } = context(ShellMode.Console)
-  const ui = new ConsoleUi(ctx)
-  const offer = { id: 'one', title: 'Terminal 1', open: () => null, close: () => {} }
-  h.mount(addTerminal('first', { focus: false }))
-  ui.following({ ...consoleOnly, extras: [offer] })
-  const next = touchKeys.findFirst((item) => item.textContent === 'Next terminal')!
-  expect(next.hidden).toBe(false)
-  expect(h.engine.frame.get().consoleFocused).toBe(true)
-  next.click()
-  expect(h.engine.focusedId).toBe('first')
-  next.click()
-  expect(h.engine.frame.get().consoleFocused).toBe(true)
-  ui.following(consoleOnly)
-  expect(next.hidden).toBe(true)
-  ui.newTerminal()
-  expect(calls).toEqual([])
-  h.abort.abort()
-  expect(next.isConnected).toBe(false)
-})
-
 test('a custom desktop receives the current grant on mount and cannot create local shells', () => {
-  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const { ctx, h, calls } = desktopContext()
   const models: DesktopModel[] = []
   const button = ctx.main.ownerDocument.createElement('button')
   const copy = ctx.main.ownerDocument.createElement('button')
@@ -568,7 +688,7 @@ test('a custom desktop receives the current grant on mount and cannot create loc
 })
 
 test('withdrawing terminal admission updates the desktop before the next window change', () => {
-  const { ctx, main, h, calls } = context(ShellMode.Desktop)
+  const { ctx, main, h, calls } = desktopContext()
   const ui = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ready })
   const button = byAction(main, TopBarAction.NewTerminal)
   const hint = byClass(h.root, 'wos-desktop-hint')
@@ -588,43 +708,8 @@ test('withdrawing terminal admission updates the desktop before the next window 
   h.abort.abort()
 })
 
-test('a custom Console switch follows the group and retires with its presentation', () => {
-  const { ctx, touchKeys, h } = context(ShellMode.Console)
-  const view = new AbortController()
-  const next = ctx.main.ownerDocument.createElement('button')
-  const offer = { id: 'one', title: 'Terminal 1', open: () => null, close: () => {} }
-  const mirrors = { ...consoleOnly, extras: [offer] }
-  h.mount(addTerminal('first', { focus: false }))
-  const consoleMode: ConsoleBuilder = ({ slot, bind, model }) => {
-    expect(model.canCycle).toBe(true)
-    slot.append(next)
-    bind.nextTerminal(next)
-    return { update() {}, dispose: () => next.remove() }
-  }
-  const ui = new ConsoleUi({
-    ...ctx,
-    signal: view.signal,
-    following: { mirrors },
-    parts: { ...ctx.parts, consoleMode },
-  })
-  ui.following(mirrors)
-  expect(touchKeys.children).toHaveLength(0)
-  next.click()
-  expect(h.engine.focusedId).toBe('first')
-  ui.following(consoleOnly)
-  expect(next.disabled).toBe(true)
-  next.disabled = false
-  next.click()
-  expect(h.engine.focusedId).toBe('first')
-  ui.following(mirrors)
-  view.abort()
-  next.click()
-  expect(h.engine.focusedId).toBe('first')
-  h.abort.abort()
-})
-
 test('DesktopUi routes lazy launcher mount failure through ctx.fail and recovers on replacement', () => {
-  const { ctx, main, h } = context(ShellMode.Desktop)
+  const { ctx, main, h } = desktopContext()
   const first = new AbortController()
   const failures: unknown[] = []
   const broken = new Error('Broken launcher')
@@ -653,4 +738,163 @@ test('DesktopUi routes lazy launcher mount failure through ctx.fail and recovers
   expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
   second.abort()
   h.abort.abort()
+})
+
+function edit(field: FakeElement, text: string) {
+  field.value = text
+  return field.dispatchEvent(new FakeEvent(FieldEvent.Input))
+}
+
+test('stock Console hands focus and early typing to its only shell without window controls', async () => {
+  const { session, boots } = fixture()
+  await session.open()
+  using present = spyOn(ShellWm.prototype, 'present')
+  await using page = consolePage(session)
+  const { roots, primary, row } = page
+  const doc = primary.ownerDocument
+  doc.body.focus()
+  page.attach()
+  const starting = page.start()
+  const early = primary.querySelector('textarea')!
+  expect(doc.activeElement).toBe(early)
+  page.type('early')
+  await starting
+  const input = primary.querySelector('textarea')!
+  expect(early.isConnected).toBe(false)
+  expect(doc.activeElement).toBe(input)
+  expect(session.desktop).toBeUndefined()
+  expect(present).not.toHaveBeenCalled()
+  expect(roots.main.querySelector('button')).toBeNull()
+  const [prompt, ...rest] = Array.from(roots.main.children)
+  expect(prompt?.className).toBe('wos-confirm-bar')
+  expect(rest).toEqual([roots.stage, page.slots.touchKeys, page.slots.status])
+  expect(row.children).toHaveLength(0)
+  expect(page.status.textContent).toBe(STARTING)
+  const tty = boots[0]!.consoleHandle
+  tty.pushOutput(encode(LINE_EDITOR_READS))
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await session.writeInput(encode('last'))
+  expect(tty.writes).toEqual([encode('early'), encode('last')])
+  expect(page.status.textContent).toContain('Ready')
+})
+
+test('detaching during Console startup preserves accepted typing once and keeps outside focus', async () => {
+  const { session, boots } = fixture()
+  await session.open()
+  await using page = consolePage(session)
+  const { primary } = page
+  const doc = primary.ownerDocument
+  const outside = doc.createElement('input')
+  doc.body.append(outside)
+  const first = page.attach()
+  using writes = spyOn(session, 'writeInput')
+  const starting = page.start()
+  page.type('accepted')
+  const early = primary.querySelector('textarea')!
+  first.dispose()
+  expect(edit(early, 'late')).toBe(false)
+  outside.focus()
+  await starting
+  const input = primary.querySelector('textarea')!
+  expect(edit(input, 'detached')).toBe(false)
+  const tty = boots[0]!.consoleHandle
+  tty.pushOutput(encode(LINE_EDITOR_READS))
+  await session.console.ready
+  page.attach()
+  expect(doc.activeElement).toBe(outside)
+  expect(primary.querySelector('textarea')).toBe(input)
+  expect(page.status.textContent).toContain('Ready')
+  expect(edit(input, 'resumed')).toBe(true)
+  expect(writes).toHaveBeenCalledTimes(2)
+  await writes.mock.results[1]!.value
+  expect(tty.writes).toEqual([encode('accepted'), encode('resumed')])
+})
+
+test('Next terminal cycles among replayed grants and disappears with the last extra', async () => {
+  await using page = await followingPage()
+  const { view, primaryGrant, extra, primary, row } = page
+  const controls = page.attach()
+  await page.start()
+  primaryGrant.push()
+  await page.session.console.ready
+  const next = row.findFirst((item) => item.textContent === 'Next terminal')!
+  expect(next.hidden).toBe(false)
+  const first = primary.querySelector('textarea')!
+  const second = primary
+    .parentElement!.children.find((node) => node !== primary)!
+    .querySelector('textarea')!
+  expect(edit(first, 'primary')).toBe(true)
+  next.click()
+  expect(edit(first, 'hidden')).toBe(false)
+  expect(edit(second, 'before replay')).toBe(false)
+  extra.push()
+  await settled()
+  expect(edit(second, 'extra')).toBe(true)
+  next.click()
+  expect(edit(first, 'again')).toBe(true)
+  expect(edit(second, 'hidden')).toBe(false)
+  await settled()
+  expect(primaryGrant.writes).toEqual([encode('primary'), encode('again')])
+  expect(extra.writes).toEqual([encode('extra')])
+  view.regrant(primaryGrant)
+  await settled()
+  expect(next.hidden).toBe(true)
+  expect(second.isConnected).toBe(false)
+  expect(extra.closes).toBe(0)
+  controls.dispose()
+  expect(next.isConnected).toBe(false)
+})
+
+test('custom Console controls follow grant selection and retire with the presentation', async () => {
+  await using page = await followingPage()
+  const { view, primaryGrant, extra, primary, row } = page
+  await page.start()
+  primaryGrant.push()
+  extra.push()
+  await page.session.console.ready
+  await settled()
+  const doc = page.roots.main.ownerDocument
+  const next = doc.createElement('button')
+  const focus = doc.createElement('button')
+  const updates: ConsoleModeModel[] = []
+  const consoleMode: ConsoleBuilder = ({ slot, bind, model }) => {
+    expect(model).toMatchObject({ canCycle: true, consoleAvailable: true, consoleInFront: true })
+    expect(model).not.toHaveProperty('focused')
+    expect(model).not.toHaveProperty('pendingClipboard')
+    expect(bind).not.toHaveProperty('confirmClipboard')
+    expect(bind).not.toHaveProperty('newTerminal')
+    slot.append(next, focus)
+    bind.nextTerminal(next)
+    bind.focusConsole(focus)
+    return { update: (value) => updates.push(value), dispose: () => slot.replaceChildren() }
+  }
+  const controls = page.attach(consoleMode)
+  expect(row.children).toHaveLength(0)
+  doc.body.focus()
+  focus.click()
+  expect(primary.ownerDocument.activeElement).toBe(primary.querySelector('textarea'))
+  next.click()
+  expect(updates.at(-1)?.consoleInFront).toBe(false)
+  expect(focus.disabled).toBe(true)
+  view.regrant(primaryGrant)
+  await settled()
+  expect(next.disabled).toBe(true)
+  expect(updates.at(-1)?.consoleInFront).toBe(true)
+  next.disabled = false
+  next.click()
+  expect(updates.at(-1)?.consoleInFront).toBe(true)
+  const replacement = view.terminal(extra.id)
+  view.grant(primaryGrant, replacement)
+  replacement.push()
+  await settled()
+  expect(updates.at(-1)?.canCycle).toBe(true)
+  controls.dispose()
+  const count = updates.length
+  page.attach()
+  next.click()
+  expect(edit(primary.querySelector('textarea')!, 'still primary')).toBe(true)
+  await settled()
+  expect(primaryGrant.writes).toEqual([encode('still primary')])
+  expect(replacement.writes).toEqual([])
+  expect(updates).toHaveLength(count)
 })

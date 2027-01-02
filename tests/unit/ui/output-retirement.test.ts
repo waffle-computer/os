@@ -10,7 +10,6 @@ import { TerminalTransfers, type TerminalClient } from '../../../src/ui/terminal
 import {
   DEFAULT_VIEWPORT,
   MAIN_OUTPUT,
-  ShellMode,
   WindowKind,
   WmCommandKind,
   WmEngine,
@@ -464,7 +463,6 @@ describe('DesktopOutputs grouped multi-output retirement', () => {
     try {
       const wm = new ShellWm(
         mainStage as unknown as HTMLElement,
-        ShellMode.Desktop,
         {
           configure() {},
           focusChanged() {},

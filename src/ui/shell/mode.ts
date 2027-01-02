@@ -1,4 +1,4 @@
-import { ShellMode, type ShellModeValue } from '../../wm/contract'
+import { ShellMode, type ShellModeValue } from '../../shell-mode'
 import { StoredChoice } from './stored-choice'
 
 /** `?shell=console|desktop` picks the mode for this load and remembers it. */
@@ -24,16 +24,4 @@ export function peekShellMode(search: string, storage: () => Storage): ShellMode
 /** Persist the chosen shell mode. Returns `false` when site storage is unavailable or blocked. */
 export function rememberShellMode(mode: ShellModeValue, storage: () => Storage): boolean {
   return shellChoice(storage).remember(mode)
-}
-
-/**
- * The shell mode until a bootloader chooses it: the `shell` query parameter (remembered for later
- * loads), else the last remembered choice, else Desktop.
- */
-export function resolveShellMode(search: string, storage: () => Storage): ShellModeValue {
-  const stored = shellChoice(storage)
-  const requested = stored.parse(new URLSearchParams(search).get(SHELL_QUERY_PARAM))
-  if (requested === null) return stored.read()
-  stored.remember(requested)
-  return requested
 }

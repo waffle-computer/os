@@ -2,19 +2,29 @@ import { build, type HtmlTagDescriptor, type Plugin, type Rolldown } from 'vite'
 import { SystemLoad } from '../src/session/load.ts'
 import {
   collectRequiredFiles,
+  EMULATOR,
   findAsset,
   OPTIONAL_RENDER_CODE,
   RENDER_CODE,
   SOURCES,
 } from './bundle-graph.ts'
 import { FIRST_FILES_ID } from '../src/early/contract.ts'
+import {
+  checkConsoleFiles,
+  checkEntry,
+  CONSOLE_GRAPH,
+  consoleGraph,
+  type ConsoleGraph,
+  type WorkerGraph,
+} from './console-graph.ts'
 import { firstFiles } from './first-files.ts'
 import { firstPrograms } from './program-assets.ts'
 import { PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
 
 /** Files a load fetches by URL, by the names their package gives them. */
 const FETCHED: Partial<Record<Owner, readonly string[]>> = {
-  [PageLoad.Console]: ['ghostty-vt.wasm', 'bridge.wasm'],
+  [PageLoad.TextTerminal]: EMULATOR,
+  [PageLoad.DesktopTerminal]: EMULATOR,
 }
 
 /**
@@ -23,18 +33,26 @@ const FETCHED: Partial<Record<Owner, readonly string[]>> = {
  */
 const LOAD_CHAINS: readonly (readonly Owner[])[] = [
   [PageLoad.Bootloader],
-  [PageLoad.Desktop, PageLoad.Console],
-  [PageLoad.Session, SystemLoad.Network, SystemLoad.Listener, SystemLoad.Boot],
+  [PageLoad.Page],
+  [PageLoad.Console, PageLoad.TextTerminal],
+  [PageLoad.Desktop, PageLoad.DesktopTerminal],
+  [PageLoad.Presentation],
+  [PageLoad.Session, SystemLoad.Network, SystemLoad.Boot],
 ]
 
-const LATIN_FONT_ASSET = /^assets\/jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/
+const DESKTOP_ONLY = new Set<Owner>([
+  PageLoad.Desktop,
+  PageLoad.DesktopTerminal,
+  PageLoad.Presentation,
+])
+const LATIN_FONT_ASSET = 'jetbrains-mono-latin-wght-normal.woff2'
 const FONT_WOFF2_TYPE = 'font/woff2'
 const LINK_REL_PRELOAD = 'preload'
 const PRELOAD_AS_FONT = 'font'
 
 /** A new version of the terminal can add a renderer, and its file has to be listed too. */
 function checkRenderers(bundle: Rolldown.OutputBundle): void {
-  const known = SOURCES[PageLoad.Console].concat(OPTIONAL_RENDER_CODE)
+  const known = SOURCES[PageLoad.DesktopTerminal].concat(OPTIONAL_RENDER_CODE)
   for (const item of Object.values(bundle)) {
     if (item.type !== 'chunk' || !item.isDynamicEntry) continue
     const source = item.facadeModuleId
@@ -47,20 +65,14 @@ function requiredTag(
   bundle: Rolldown.OutputBundle,
   owner: Owner,
   loaded: Set<string>,
+  graph: ConsoleGraph,
 ): HtmlTagDescriptor {
   const fetched = (FETCHED[owner] ?? []).map((name) => findAsset(bundle, name))
-  const content = collectRequiredFiles(bundle, SOURCES[owner], loaded)
+  const files = collectRequiredFiles(bundle, SOURCES[owner], loaded)
     .concat(fetched)
     .map((name) => '/' + name)
-    .join(' ')
-  return { tag: 'meta', attrs: { name: META_PREFIX + owner, content } }
-}
-
-function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
-  const asset = Object.values(bundle).find(
-    (item) => item.type === 'asset' && LATIN_FONT_ASSET.test(item.fileName),
-  )
-  return asset?.fileName
+  if (!DESKTOP_ONLY.has(owner)) checkConsoleFiles(graph, files)
+  return { tag: 'meta', attrs: { name: META_PREFIX + owner, content: files.join(' ') } }
 }
 
 /**
@@ -69,8 +81,7 @@ function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
  * session helpers. In every other start the entry asks for the files in `firstFilesTag`.
  */
 function preloadTags(bundle: Rolldown.OutputBundle): HtmlTagDescriptor[] {
-  const latinFont = findLatinFontAsset(bundle)
-  if (!latinFont) return []
+  const latinFont = findAsset(bundle, LATIN_FONT_ASSET)
   return [
     {
       tag: 'link',
@@ -104,8 +115,14 @@ async function fallback(): Promise<string> {
 async function firstFilesTag(
   bundle: Rolldown.OutputBundle,
   entry: string,
+  support: string,
+  graph: ConsoleGraph,
 ): Promise<HtmlTagDescriptor> {
-  const files = { ...firstFiles(bundle, entry), programs: await firstPrograms() }
+  const files = { ...firstFiles(bundle, entry, support), programs: await firstPrograms() }
+  checkConsoleFiles(
+    graph,
+    files.terminal.concat(files.downloads, files.supportWorker, files.kernel, files.system),
+  )
   return {
     tag: 'script',
     attrs: { type: 'application/json', id: FIRST_FILES_ID },
@@ -114,22 +131,34 @@ async function firstFilesTag(
   }
 }
 
-export function updateRecovery(): Plugin {
+export function updateRecovery(workers: WorkerGraph): Plugin {
+  let graph: ConsoleGraph | undefined
   return {
     name: 'waffle-update-recovery',
     apply: 'build',
     async transformIndexHtml(html, { bundle, chunk }) {
       if (!bundle || !chunk) throw new Error('No entry chunk')
+      checkEntry(chunk)
       checkRenderers(bundle)
+      const current = consoleGraph(bundle, chunk.fileName, workers)
+      graph = current
       const required = LOAD_CHAINS.flatMap((owners) => {
         const loaded = new Set([chunk.fileName])
-        return owners.map((owner) => requiredTag(bundle, owner, loaded))
+        return owners.map((owner) => requiredTag(bundle, owner, loaded, current))
       })
-      const tags = required.concat(preloadTags(bundle), await firstFilesTag(bundle, chunk.fileName))
+      const early = await firstFilesTag(bundle, chunk.fileName, workers.support, current)
+      const tags = required.concat(preloadTags(bundle), early)
       const entry = '<script type="module"'
       if (!html.includes(entry)) throw new Error('Missing module script')
       const inline = await fallback()
       return { html: html.replace(entry, () => `<script>${inline}</script>\n    ${entry}`), tags }
+    },
+    generateBundle: {
+      order: 'post',
+      handler() {
+        if (!graph) throw new Error('No Console graph')
+        this.emitFile({ type: 'asset', fileName: CONSOLE_GRAPH, source: JSON.stringify(graph) })
+      },
     },
   }
 }

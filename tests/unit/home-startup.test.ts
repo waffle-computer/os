@@ -1,20 +1,22 @@
+import { WORKSPACE } from '../../src/session/storage'
 import { expect, test } from 'bun:test'
 import { RuntimeStartupStage, VfsError, VfsErrorCode } from '@waffle-os/runtime'
-import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import { bootImage } from '../../src/session/boot'
 import { Phase } from '../../src/session/state'
 import { fixture, joining } from './fixture'
+import { dualFamilyImage } from './fixtures/payloads'
 import { ControlledOwner } from './fixtures/runtime-owner'
 import { changed, View } from './fixtures/terminal-view'
+import { mirrorDisplay } from './fixtures/terminal-display'
 
 // Observe the per-attempt decision after storage opens, even on a disk with no selected profile.
 function startup() {
   const eligible: boolean[] = []
-  const app = fixture(undefined, async (runtime, image, signal, pinned, mayInitialize) => {
+  const app = fixture(undefined, async (runtime, image, signal, options) => {
     try {
-      return await bootImage(runtime, image, signal, pinned, mayInitialize)
+      return await bootImage(runtime, image, signal, options)
     } finally {
-      eligible.push(mayInitialize())
+      eligible.push(options.mayInitializeHome())
     }
   })
   return { ...app, eligible }
@@ -48,16 +50,15 @@ test('a successful corrupt erase gives the replacement its own first open', asyn
   await app.session.open()
   expect(app.session.state.code).toBe(VfsErrorCode.CorruptDisk)
   await app.session.eraseWorkspace()
-  expect(app.events).toContain('erase waffle-os')
+  expect(app.events).toContain(`erase ${WORKSPACE}`)
   expect(app.session.state.phase).toBe(Phase.Ready)
   expect(app.eligible).toEqual([true, true])
   await app.session.close()
 })
 
-test('a new page after confirmed loss can wait for the old page and still initialize', async () => {
+test('a page that joins an empty workspace can initialize it', async () => {
   const app = startup()
   const { opened, presence } = await joining(app)
-  presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
   presence.start()
   await opened
   expect(app.eligible).toEqual([true])
@@ -141,6 +142,7 @@ test('waiting for a previous runtime to retire rules out first-home settings', a
 
 test('a mirrored console becomes a leader without inheriting first-home settings or download handlers', async () => {
   const app = startup()
+  app.platform.image = dualFamilyImage({ id: 'a' }).image
   const { session, pendingCalls, lazyCalls, eligible } = app
   const { presence, opened } = await joining(app)
   const view = new View()
@@ -148,7 +150,7 @@ test('a mirrored console becomes a leader without inheriting first-home settings
   view.publish({ console: remote.id, extras: [] })
   view.grant(remote)
   presence.view = view
-  session.output = () => {}
+  session.output = mirrorDisplay()
   presence.follow()
   await opened
   expect(session.mirrors?.console).toBeDefined()

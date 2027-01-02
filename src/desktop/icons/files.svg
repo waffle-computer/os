@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="back" x2=".18" y2="1">
+      <stop stop-color="#55baff"/>
+      <stop offset=".37" stop-color="#1763db"/>
+      <stop offset="1" stop-color="#163396"/>
+    </linearGradient>
+    <linearGradient id="paper" x1=".4" x2=".5" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".3" stop-color="#edfbff"/>
+      <stop offset=".55" stop-color="#85b8e9"/>
+    </linearGradient>
+    <linearGradient id="pocket" x1=".32" x2=".55" y2="1">
+      <stop stop-color="#73ecff"/>
+      <stop offset=".43" stop-color="#32baff"/>
+      <stop offset="1" stop-color="#1069f4"/>
+    </linearGradient>
+    <linearGradient id="divider" x2="0" y2="1">
+      <stop stop-color="#ffdb5d"/>
+      <stop offset=".42" stop-color="#ff8b19"/>
+    </linearGradient>
+    <linearGradient id="lip" x2="0" y2="1">
+      <stop stop-color="#ccf6ff"/>
+      <stop offset="1" stop-color="#ccf6ff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#back)" stroke="#245cbb" d="M1.5 10Q1.5 4.5 7 4.5h10c4.5 0 5 5 9 5h10q5 0 5 5v23q0 6-5 6H7q-5.5 0-5.5-5.5Z"/>
+  <path fill="url(#divider)" d="M5 13q0-3 3-3h9c3 0 3 4 7 4h11v14H5Z"/>
+  <path fill="url(#paper)" d="m5 17 30-5q3-.5 3 2.5v18H5Z"/>
+  <path fill="#1045b5" d="M2 37 5 23q1-4 5-4h37l-4.2 21q-.8 4-5 4H7q-5 0-5-7Z"/>
+  <path fill="url(#pocket)" d="m2.4 36 2.6-13q.8-4 5-4h11q2 0 4-2l1.6-1.6Q28 14 31 14h12q5 0 4 5L43.2 38q-.8 4-5.2 4H7.5q-6.3 0-5.1-6Z"/>
+  <path fill="none" stroke="url(#lip)" stroke-width="1.5" d="M3.15 36 5.75 23q.65-3.25 4.25-3.25h11q2.35 0 4.5-2.2l1.6-1.6q1.2-1.2 3.9-1.2h12q4.1 0 3.25 4.1L42.8 36"/>
+  <path fill="#0b58c7" opacity=".8" d="M10 34h3l-.8 4h-3Zm5 0h7l-.8 4h-7Z"/>
+</svg>

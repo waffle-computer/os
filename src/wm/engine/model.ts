@@ -9,8 +9,6 @@ import type {
 } from '../contract'
 import type { Size } from './geometry'
 
-export { ShellMode, type ShellModeValue } from '../contract'
-
 export const MAIN_OUTPUT = 'main'
 
 /** How an output presents its windows: free windows, or one app at a time on a phone. */
@@ -38,6 +36,7 @@ export interface WmWindow {
   readonly id: string
   readonly kind: WindowKindValue
   readonly output: string
+  readonly workspaceId: string
   /** Stable identity across reloads, or `null` when the window has none. */
   readonly restoreKey: string | null
   readonly parentId: string | null

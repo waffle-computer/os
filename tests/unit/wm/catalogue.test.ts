@@ -8,7 +8,6 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   Region,
-  ShellMode,
   SplitAxis,
   WindowStateKey,
   WM_CATALOGUE,
@@ -72,10 +71,10 @@ describe('Catalogue', () => {
     expect(titles).not.toContain('')
   })
 
-  test('the keymap shows its shortcuts, and none for the halves', () => {
+  test('the keymap shows its shortcuts, and none for named regions', () => {
     const labels = (platform: 'mac' | 'linux') =>
       ARRANGE_ENTRIES.map(({ id }) => new Keymap(platform).label(id))
-    expect(labels('linux')).toEqual([
+    const shortcuts: (string | null)[] = [
       'Alt+Shift+ArrowLeft',
       'Alt+Shift+ArrowRight',
       'Alt+Shift+ArrowUp',
@@ -84,16 +83,13 @@ describe('Catalogue', () => {
       'Alt+Shift+Equal',
       'Alt+Shift+Left Bracket',
       'Alt+Shift+Right Bracket',
-      null,
-      null,
-      null,
-      null,
-    ])
+    ]
+    expect(labels('linux')).toEqual(shortcuts.concat(Object.values(Region).map(() => null)))
     expect(labels('mac').slice(0, 2)).toEqual(['⌥ ⇧ ←', '⌥ ⇧ →'])
   })
 
   test('an entry is the same command whichever window it is for', () => {
-    const half = (region: ArrangeRegion) => ({
+    const place = (region: ArrangeRegion) => ({
       kind: WmCommandKind.Place,
       to: { kind: DestinationKind.Region, region },
     })
@@ -106,10 +102,17 @@ describe('Catalogue', () => {
       [ArrangeAction.Wider]: sized(SplitAxis.Horizontal, 1),
       [ArrangeAction.Shorter]: sized(SplitAxis.Vertical, -1),
       [ArrangeAction.Taller]: sized(SplitAxis.Vertical, 1),
-      [ArrangeAction.LeftHalf]: half(Region.LeftHalf),
-      [ArrangeAction.RightHalf]: half(Region.RightHalf),
-      [ArrangeAction.TopHalf]: half(Region.TopHalf),
-      [ArrangeAction.BottomHalf]: half(Region.BottomHalf),
+      [ArrangeAction.LeftHalf]: place(Region.LeftHalf),
+      [ArrangeAction.RightHalf]: place(Region.RightHalf),
+      [ArrangeAction.TopHalf]: place(Region.TopHalf),
+      [ArrangeAction.BottomHalf]: place(Region.BottomHalf),
+      [ArrangeAction.TopLeftQuarter]: place(Region.TopLeftQuarter),
+      [ArrangeAction.TopRightQuarter]: place(Region.TopRightQuarter),
+      [ArrangeAction.BottomLeftQuarter]: place(Region.BottomLeftQuarter),
+      [ArrangeAction.BottomRightQuarter]: place(Region.BottomRightQuarter),
+      [ArrangeAction.LeftThird]: place(Region.LeftThird),
+      [ArrangeAction.CenterThird]: place(Region.CenterThird),
+      [ArrangeAction.RightThird]: place(Region.RightThird),
     }
     for (const entry of ARRANGE_ENTRIES) {
       expect(entry.command('w')).toEqual({ ...commands[entry.id], id: 'w' } as ArrangeCommand)
@@ -158,13 +161,10 @@ describe('Arrange shortcuts', () => {
     expect(h.log.reports).toHaveLength(1)
   })
 
-  test('they are the app’s keys in Console mode, and do nothing with no window', () => {
-    const h = open(LayoutMode.Scrolling, 'a', 'b')
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    for (const [code] of codes) expect(press(h, code).defaultPrevented).toBe(false)
+  test('arrangement keys stay reserved with no window to move', () => {
     const empty = open(LayoutMode.Scrolling)
     for (const [code] of codes) expect(press(empty, code).defaultPrevented).toBe(true)
-    expect(h.log.reports.concat(empty.log.reports)).toEqual([])
+    expect(empty.log.reports).toEqual([])
   })
 })
 
@@ -224,7 +224,8 @@ describe('Announcements', () => {
     expect(says(alone, size('zsh', 'horizontal', -1))).toBe("zsh can't get narrower")
 
     const floating = open(LayoutMode.Floating, 'zsh')
-    expect(says(floating, command('id-zsh'))).toBe('Not available in Floating')
+    expect(says(floating, command('id-zsh'))).toBe('zsh, left half')
+    expect(says(floating, command('id-zsh'))).toBe('zsh is already there')
     while (floating.engine.check(step('zsh', 'up')) === null) says(floating, step('zsh', 'up'))
     expect(says(floating, step('zsh', 'up'))).toBe("zsh can't move further up")
 
@@ -234,8 +235,6 @@ describe('Announcements', () => {
       { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
     ])
     expect(says(columns, step('zsh', 'up'))).toBe('Not available on a phone')
-    columns.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
-    expect(says(columns, step('zsh', 'left'))).toBe('Not available in Console mode')
   })
 
   test('one region says them all, whoever sent the command', () => {

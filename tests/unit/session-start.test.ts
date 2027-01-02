@@ -3,6 +3,8 @@ import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { connectSession, SessionStart } from '../../src/ui/session-start'
 import { fixture } from './fixture'
+import { firstDisplay } from './fixtures/terminal-display'
+import { desktopBoot } from './fixtures/desktop-boot'
 import { follower } from './fixtures/terminal-view'
 
 function setup() {
@@ -121,6 +123,33 @@ const NO_HOOKS = {
   onShellStarted: () => {},
 }
 
+test('a page owns only its own Desktop service and Console explicitly starts without one', () => {
+  const { session } = fixture()
+  const doc = new EventTarget() as unknown as Document
+  const hooks = { ...NO_HOOKS, onStopping: async () => {} }
+  const desktop = new AbortController()
+  const prepareFirstShell = async () => firstDisplay().display
+  connectSession(
+    session,
+    doc,
+    { write() {} },
+    { ...hooks, desktop: desktopBoot, prepareFirstShell },
+    desktop.signal,
+  )
+  expect(session.prepareFirstShell).toBe(prepareFirstShell)
+  expect(session.desktop).toBe(desktopBoot)
+  const replacement = { ...desktopBoot }
+  session.desktop = replacement
+  desktop.abort()
+  expect(session.desktop).toBe(replacement)
+  expect(session.prepareFirstShell).toBeUndefined()
+
+  const consolePage = new AbortController()
+  connectSession(session, doc, { write() {} }, hooks, consolePage.signal)
+  expect(session.desktop).toBeUndefined()
+  consolePage.abort()
+})
+
 test('checkpointing, terminal drain and teardown belong to one page', async () => {
   const { session } = fixture()
   const doc = Object.assign(new EventTarget(), { hidden: true })
@@ -131,14 +160,16 @@ test('checkpointing, terminal drain and teardown belong to one page', async () =
     events.push('checkpoint')
     return checkpoint()
   }
-  const output = async () => {
-    events.push('output')
+  const output = {
+    write() {
+      events.push('output')
+    },
   }
   const hooks = {
     ...NO_HOOKS,
     onStopping: async () => {
       events.push('stop')
-      await session.output!(new Uint8Array())
+      await session.output!.write(new Uint8Array())
     },
   }
   await session.open()
@@ -169,7 +200,7 @@ test('hiding a follower does not request a checkpoint on the other tab’s boot'
     connectSession(
       session,
       doc as unknown as Document,
-      async () => {},
+      { write() {} },
       { ...NO_HOOKS, onStopping: async () => {} },
       page.signal,
     )

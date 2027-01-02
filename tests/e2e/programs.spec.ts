@@ -25,6 +25,20 @@ test.describe('cold install dedupe', () => {
         .every((unit) => unit.state.kind === 'installed'),
     ).toBe(true)
   })
+
+  test('a new home has sed, grep and find', async ({ page }) => {
+    test.setTimeout(180_000)
+    await open(page)
+    const owner = await current(page)
+    await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/data', 'alpha\nbeta\n'))
+    for (const [line, stdout] of [
+      ['sed s/beta/gamma/ data', 'alpha\ngamma\n'],
+      ['grep beta data', 'beta\n'],
+      ['find . -name data', './data\n'],
+    ] as const) {
+      expect(await runShellCapture(page, line)).toEqual({ code: 0, stdout, stderr: '' })
+    }
+  })
 })
 
 test('prepared bytes in home need execute permission', async ({ page }) => {

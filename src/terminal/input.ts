@@ -35,7 +35,28 @@ export interface TerminalPort extends InputPort {
   controlChanged(armed: boolean): void
 }
 
-export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
+/** The canvas selection belongs to Ghostty, so document.getSelection() cannot see it. */
+export function bindSelectionMenu(terminal: Terminal, signal: AbortSignal) {
+  terminal.element!.addEventListener(
+    'contextmenu',
+    (event) => {
+      if (terminal.selectionCoordinates()) event.preventDefault()
+    },
+    { signal },
+  )
+}
+
+function bindPresentation(terminal: Terminal, edit: () => boolean) {
+  const typing = bindTyping(terminal.textarea!, edit)
+  bindSelectionMenu(terminal, typing.signal)
+  return typing
+}
+
+export function connectInput(
+  terminal: Terminal,
+  callbacks: TerminalPort,
+  subscribe: Terminal['onData'] = (listener) => terminal.onData(listener),
+) {
   let enabled = true
   let handingOver = false
   let route: RouteValue = Route.Active
@@ -44,12 +65,14 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
   const eligible = () => enabled && route !== Route.Covered && (callbacks.inputEnabled?.() ?? true)
   const admitted = () => route === Route.Active && eligible()
   const edit = () => admitted() && (callbacks.acceptsEdit?.() ?? true)
-  let typing = bindTyping(terminal.textarea!, edit)
-  const data = terminal.onData(routeInput(callbacks, () => handingOver || eligible()))
+  let typing = bindPresentation(terminal, edit)
+  const data = subscribe(routeInput(callbacks, () => handingOver || eligible()))
   const keys = connectKeys(terminal, callbacks.controlChanged, eligible)
   return {
     keys,
     inputEnabled: admitted,
+    /** A temporary input collector can borrow the guarded field without moving focus. */
+    inputField: () => terminal.textarea!,
     retireRoute() {
       route = Route.Retiring
       keys.reset()
@@ -60,7 +83,7 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
       keys.reset()
     },
     reveal() {
-      typing = bindTyping(terminal.textarea!, edit)
+      typing = bindPresentation(terminal, edit)
       // A composition started on the previous document cannot finish on this field.
       typing.retire()
       route = Route.Active

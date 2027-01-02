@@ -2,8 +2,12 @@ import type { SystemLoad } from '../src/session/load.ts'
 
 export const PageLoad = {
   Bootloader: 'bootloader',
-  Desktop: 'desktop',
+  Page: 'page',
   Console: 'console',
+  Desktop: 'desktop',
+  Presentation: 'presentation',
+  TextTerminal: 'text-terminal',
+  DesktopTerminal: 'desktop-terminal',
   Session: 'session',
 } as const
 export type Owner = SystemLoad | (typeof PageLoad)[keyof typeof PageLoad]

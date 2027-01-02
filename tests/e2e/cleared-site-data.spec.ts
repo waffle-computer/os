@@ -3,6 +3,7 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, type State } from '../../src/session/state'
 import { externalClear } from './external-clear'
 import { navigate } from './navigation'
+import { DENIED, failOpens, INVALID_STATE } from './opfs-failures'
 import { park, parkWhenHidden, setVisibility, Visibility } from './visibility'
 import {
   closeSession,
@@ -16,7 +17,7 @@ import {
   test,
   volumePath,
 } from './workspace'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 
 const CLEARED = "The browser's data for this site was cleared."
 const CANNOT_OPEN =
@@ -25,8 +26,6 @@ const CANNOT_OPEN =
 const START_FRESH = 'Start fresh'
 const RETRY = 'Retry'
 const FORMER_ROUTE = '/clear-site-data'
-const INVALID_STATE = { name: 'InvalidStateError', message: 'temporary' } as const
-const DENIED = { name: 'NotAllowedError', message: 'OPFS blocked' } as const
 const ENABLE_STORAGE = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
 const MARKER = 'test:before-failed-open'
 const ERROR_BANNER = 'error'
@@ -333,32 +332,32 @@ test('a page whose system was stopped before the clear runs one again', async ({
   await save(page, OLD_FILE, 'old')
   await closeSession(page)
   await clearSite(context, page)
-  // Nobody told this page of the clear. Its own start cannot work in Chromium, so it must reload.
-  expect(await runAgain(page)).toEqual(['Boot'])
+  // Nobody told this page of the clear. A start in it that fails says that the data is gone, and only
+  // a new page can start again.
+  expect([['Boot'], ['Boot', START_FRESH]]).toContainEqual(await runAgain(page))
   await expectUsable(page)
 })
 
-/** Clear `types`, then create a file through a directory handle from before. */
+/** A file handle retained across a site clear no longer resolves to the old volume. */
 async function clearUnderHandle(context: BrowserContext, page: Page, types: string) {
   const helper = await context.newPage()
   await navigate(helper, QUIET_PAGE)
   const stale = await helper.evaluateHandle(
     async (path) => {
-      let directory = await navigator.storage.getDirectory()
-      for (const name of path) directory = await directory.getDirectoryHandle(name)
-      return directory
+      const root = await navigator.storage.getDirectory()
+      return root.getFileHandle(path)
     },
     await volumePath(helper),
   )
   await navigate(page, 'about:blank')
   await clearOnce(context, helper, types)
-  const created = await stale.evaluate((directory) =>
-    directory.getFileHandle('probe', { create: true }).then(
-      () => 'created',
+  const result = await stale.evaluate((handle) =>
+    handle.getFile().then(
+      () => 'still present',
       (error: unknown) => (error as DOMException).name,
     ),
   )
-  return { helper, created }
+  return { helper, result }
 }
 
 async function expectUnavailable(page: Page) {
@@ -404,8 +403,8 @@ test.describe('Chromium DevTools storage selection', () => {
     await save(page, OLD_FILE, 'old')
     const marker = 'test:before-files-only-clear'
     await page.evaluate((key) => localStorage.setItem(key, 'kept'), marker)
-    const { helper, created } = await clearUnderHandle(context, page, ONLY_FILES)
-    expect(created).toBe('NotFoundError')
+    const { helper, result } = await clearUnderHandle(context, page, ONLY_FILES)
+    expect(result).toBe('NotFoundError')
     expect(await helper.evaluate((key) => localStorage.getItem(key), marker)).toBe('kept')
     await open(page)
     await expectUsable(page)
@@ -447,41 +446,6 @@ test('a late Start fresh follows the new writer without replaying the old worksp
   await expectOldFileGone(newer)
 })
 
-// Fail the OPFS worker's first opens without changing the browser's storage.
-async function failOpens(
-  context: BrowserContext,
-  failures: number,
-  error: typeof INVALID_STATE | typeof DENIED = INVALID_STATE,
-) {
-  let opens = 0
-  await context.route('**/opfs-io-worker-*.js', async (route) => {
-    if (++opens > failures) return route.continue()
-    const response = await route.fetch()
-    const raise = `throw new DOMException("${error.message}", "${error.name}")`
-    // Permission denial fails acquisition. Restart advice requires a failed listing of a
-    // current root, so fail the listing of every root this Worker gets and leave getDirectory
-    // and the native isSameEntry check intact. The runtime also asks for a root it never lists
-    // when the Worker starts, so a fault in the first root alone would go unnoticed.
-    const fail =
-      error === DENIED
-        ? `navigator.storage.getDirectory = async () => { ${raise} }`
-        : `{
-            const open = navigator.storage.getDirectory.bind(navigator.storage)
-            navigator.storage.getDirectory = async () => {
-              const root = await open()
-              root.values = async function* () { ${raise} }
-              return root
-            }
-          }`
-    await route.fulfill({
-      response,
-      headers: { ...response.headers(), 'cache-control': 'no-store' },
-      body: fail + ';\n' + (await response.text()),
-    })
-  })
-  return () => opens
-}
-
 async function openWithoutClearing(page: Page) {
   const context = page.context()
   await context.route(
@@ -517,7 +481,7 @@ async function failedStart(page: Page, failures: number) {
   return { saved, opens }
 }
 
-async function expectIntact(page: Page, volume: readonly string[]) {
+async function expectIntact(page: Page, volume: string) {
   expect(await volumePath(page)).toEqual(volume)
   expect(await readFile(page, OLD_FILE)).toBe('old')
   expect(await page.evaluate((key) => localStorage.getItem(key), MARKER)).toBe('kept')

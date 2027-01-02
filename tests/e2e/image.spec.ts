@@ -1,11 +1,12 @@
 import { expect } from '@playwright/test'
+import { RELEASE_BASE } from '../../scripts/release-pin'
 import { open, current, test, closeSession, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 import { command, runShellCapture, screen, submit } from './console'
 
-const payload = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/.+\.(wasm|tgz)$/
-test('warm OPFS remount needs no guest requests, even after clearing caches', async ({
+const payload = (url: URL) => url.href.startsWith(RELEASE_BASE) && /\.(wasm|tgz)$/.test(url.href)
+test('warm OPFS remount needs no executable or archive requests, even after clearing caches', async ({
   page,
   context,
 }) => {
@@ -15,7 +16,7 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   const repeated: string[] = []
   page.on('request', (request) => {
     const url = request.url()
-    if (!payload.test(url)) return
+    if (!payload(new URL(url))) return
     if (requested.has(url)) repeated.push(url)
     requested.add(url)
   })
@@ -73,12 +74,7 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   const [a, b] = sha.stdout.trim().split('\n')
   expect(a?.slice(0, 64)).toBe(b?.slice(0, 64))
   await command(next, './copy', 'copy  sentinel')
-  for (const path of [
-    '/usr/bin/python',
-    '/usr/bin/python3',
-    '/bin/python3',
-    '/cross-build/wasm32-wasip1/python.wasm',
-  ]) {
+  for (const path of ['/usr/bin/python', '/usr/bin/python3', '/bin/python3']) {
     const out = await runShellCapture(
       next,
       `${path} -c 'import sys,os; os.execv(sys.executable,[sys.executable,"-c","import json,sysconfig;print(42)"])'`,
@@ -108,7 +104,7 @@ test('logical cwd follows public directories and survives switches', async ({ pa
   await expect.poll(() => screen(page)).toMatch(/pwd\n\/usr\/bin\n\/usr\/bin \$$/)
   await submit(page, 'env')
   await expect.poll(() => screen(page)).toMatch(/PWD=\/usr\/bin[\s\S]*\n\/usr\/bin \$$/)
-  for (const path of ['/bin', '/sbin', '/Lib', '/cross-build']) await cd(path, path)
+  for (const path of ['/bin', '/sbin', '/usr/local/lib/python3.15']) await cd(path, path)
   await cd('/usr/bin/..', '/usr')
   await cd('..', '/')
   await owner.evaluate(async (s) => {

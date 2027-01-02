@@ -229,11 +229,14 @@ export class DesktopOutputs {
   /** Observes attached secondary desktop documents (including any already attached). */
   observeDesktops(listener: (desktop: DesktopAttachment) => void, signal: AbortSignal): void {
     if (signal.aborted) return
-    this.#desktopListeners.add(listener)
-    signal.addEventListener('abort', () => this.#desktopListeners.delete(listener), { once: true })
+    const notify = (desktop: DesktopAttachment) => {
+      if (!signal.aborted) listener(desktop)
+    }
+    this.#desktopListeners.add(notify)
+    signal.addEventListener('abort', () => this.#desktopListeners.delete(notify), { once: true })
     for (const entry of Array.from(this.#others.values())) {
       if (signal.aborted) return
-      if (entry.output.current()) listener(entry.attachment)
+      if (entry.output.current()) notify(entry.attachment)
     }
   }
 
@@ -259,8 +262,11 @@ export class DesktopOutputs {
       lifetime,
       onResize(listener, stop) {
         if (stop.aborted || lifetime.aborted) return
-        resizeListeners.add(listener)
-        stop.addEventListener('abort', () => resizeListeners.delete(listener), {
+        const notify = (area: Size) => {
+          if (!stop.aborted && !lifetime.aborted) listener(area)
+        }
+        resizeListeners.add(notify)
+        stop.addEventListener('abort', () => resizeListeners.delete(notify), {
           once: true,
           signal: lifetime,
         })

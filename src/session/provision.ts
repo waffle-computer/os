@@ -2,6 +2,7 @@ import type { PendingFile, RuntimeFilesystem } from '@waffle-os/runtime'
 import {
   BASE,
   member,
+  ProgramState,
   PYTHON,
   type Image,
   type Manifest,
@@ -17,7 +18,6 @@ import { describe } from './storage'
 
 const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
 const FIRST = PRIORITY.concat(PYTHON)
-const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } as const
 const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
@@ -69,17 +69,17 @@ export class Provisioner {
     return !this.pending.has(unit)
   }
   private state(unit: Unit) {
-    if (this.installed(unit)) return { kind: State.Installed }
+    if (this.installed(unit)) return { kind: ProgramState.Installed }
     const failure = this.pending.get(unit)?.failure
-    if (!failure) return { kind: State.Pending }
-    return { kind: State.Failed, reason: describe(failure.error) }
+    if (!failure) return { kind: ProgramState.Pending }
+    return { kind: ProgramState.Failed, reason: describe(failure.error) }
   }
   list() {
     return this.image.units.map((unit) => ({
       name: unit.name,
       package: unit.family,
-      path: unit.name === PYTHON ? unit.links[0]!.path : unit.file.path,
-      aliases: unit.links.slice(unit.name === PYTHON ? 1 : 0).map((l) => l.path),
+      path: unit.file.path,
+      aliases: unit.links.map((l) => l.path),
       state: this.state(unit),
     }))
   }
@@ -252,14 +252,14 @@ export class Provisioner {
   }
   private missingPayloads(unit: Unit): readonly string[] {
     return unit.payloads.filter(
-      (key) => this.record.payloads?.[key] !== this.image.payloads[key]?.sha256,
+      (key) => this.record.payloads[key] !== this.image.payloads[key]?.sha256,
     )
   }
   private async loadPayload(
     descriptor: PayloadDescriptor,
     signal: AbortSignal,
   ): Promise<HydratedPayload | undefined> {
-    if (this.record.payloads?.[descriptor.key] === descriptor.sha256) return undefined
+    if (this.record.payloads[descriptor.key] === descriptor.sha256) return undefined
     const ready = this.readyPayloads.get(descriptor.key)
     if (ready) return ready
     const existing = this.payloadFetches.get(descriptor.key)
@@ -268,7 +268,7 @@ export class Provisioner {
     this.payloadFetches.set(descriptor.key, task)
     try {
       const hydrated = await task
-      if (!signal.aborted && this.record.payloads?.[descriptor.key] !== descriptor.sha256) {
+      if (!signal.aborted && this.record.payloads[descriptor.key] !== descriptor.sha256) {
         this.readyPayloads.set(descriptor.key, hydrated)
       }
       return hydrated
@@ -306,7 +306,7 @@ export class Provisioner {
       await this.exclusive(async () => {
         signal.throwIfAborted()
         const pendingPayloads = payloads?.filter(
-          (item) => this.record.payloads?.[item.key] !== item.sha256,
+          (item) => this.record.payloads[item.key] !== item.sha256,
         )
         if (pendingPayloads?.length) await this.publishPayloads(pendingPayloads, signal)
         if (this.missingPayloads(unit).length) {
@@ -372,7 +372,7 @@ export class Provisioner {
     this.pending = pending
     const materialized: string[] = []
     for (const item of payloads) {
-      if (record.payloads?.[item.key] !== item.sha256) continue
+      if (record.payloads[item.key] !== item.sha256) continue
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }
@@ -469,14 +469,20 @@ export class Provisioner {
   async cleanup(signal: AbortSignal, confirm: Confirmation) {
     for (const id of this.held) {
       const review = await this.exclusive(async () => {
+        signal.throwIfAborted()
         if (!this.held.includes(id)) return
-        return rooted(this.fs, (root) => reviewRetirement(root, this.record, id, signal))
+        return rooted(this.fs, (root) =>
+          reviewRetirement(root, this.image, this.record, id, signal),
+        )
       })
-      // Another generation can publish while the user reviews the saved edits.
+      // Publication can switch the selected image while the user reviews this hold.
       if (review?.paths.length && !(await confirm(review.paths))) continue
       await this.exclusive(async () => {
+        signal.throwIfAborted()
         if (!this.held.includes(id)) return
-        await rooted(this.fs, (root) => retire(root, this.record, id, signal, review?.fingerprint))
+        await rooted(this.fs, (root) =>
+          retire(root, this.image, this.record, id, signal, review?.fingerprint),
+        )
         this.held = this.held.filter((held) => held !== id)
       })
     }

@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { LayoutConst, LayoutMode, type LayoutModeValue } from '../../src/wm'
+import { TITLE_HEIGHT } from '../../src/desktop/contracts'
+import { LayoutMode } from '../../src/wm'
 import { closeWaylandWindow, installBinary, submit } from './console'
 import { FIRST_TERMINAL, focusWindow, openDesktop, windowFrame } from './desktop'
+import { chooseLayout } from './desktop-controls'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { buildWaylandResizableGuestWasm, RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
 import { test } from './workspace'
@@ -9,10 +11,9 @@ import { test } from './workspace'
 const SHADOW = { left: 40, top: 30, right: 60, bottom: 50 }
 /** This close to the left of the stage, a window's title shows beside the first terminal. */
 const CLEAR_X = 8
-const TITLE = LayoutConst.TitleBarHeightPx
 const OWN_FRAME = {
   width: RESIZABLE_CLIENT_SIZE.width,
-  height: RESIZABLE_CLIENT_SIZE.height + TITLE,
+  height: RESIZABLE_CLIENT_SIZE.height + TITLE_HEIGHT,
 }
 
 async function launch(page: Page, name: string, wasm: Uint8Array): Promise<Locator> {
@@ -22,10 +23,6 @@ async function launch(page: Page, name: string, wasm: Uint8Array): Promise<Locat
   const win = page.locator('.wayland-window')
   await expect(win).toBeVisible()
   return win
-}
-
-async function setLayout(page: Page, layout: LayoutModeValue) {
-  await page.locator(`.wos-top-layout[data-layout="${layout}"]`).click()
 }
 
 interface Box {
@@ -58,7 +55,7 @@ function surfaceAround(frame: { readonly width: number; readonly height: number 
     x: -SHADOW.left,
     y: -SHADOW.top,
     width: frame.width + SHADOW.left + SHADOW.right,
-    height: frame.height - TITLE + SHADOW.top + SHADOW.bottom,
+    height: frame.height - TITLE_HEIGHT + SHADOW.top + SHADOW.bottom,
   }
 }
 
@@ -81,7 +78,7 @@ test('a window is as large as its client says, with the shadow outside', async (
   await expect.poll(() => settled(win)).toMatchObject(settledAt(OWN_FRAME))
   // It opens over the terminal, which would cover all of it once focused.
   const opened = (await settled(win))!.frame
-  const grip = { x: opened.x + 20, y: opened.y + TITLE / 2 }
+  const grip = { x: opened.x + opened.width / 2, y: opened.y + TITLE_HEIGHT / 2 }
   await page.mouse.move(grip.x, grip.y)
   await page.mouse.down()
   await page.mouse.move(grip.x + CLEAR_X - opened.x, grip.y, { steps: 4 })
@@ -96,12 +93,12 @@ test('a window is as large as its client says, with the shadow outside', async (
     await focusWindow(page, desktop, id)
   }
   for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
-    await setLayout(page, layout)
+    await chooseLayout(page, layout)
     await expectFilled(win, own)
-    await setLayout(page, LayoutMode.Floating)
+    await chooseLayout(page, LayoutMode.Floating)
     await expect.poll(() => settled(win)).toEqual(settledAt(own))
   }
-  const title = win.locator('.wayland-title')
+  const title = win.locator('.wos-win-bar')
   await title.dblclick()
   await expectFilled(win, own)
   await title.dblclick()
@@ -127,14 +124,14 @@ test('a size the client picks itself survives a layout trip', async ({ page }) =
     // The client puts its bottom right corner where it is told the press was.
     const area = (await win.locator('.wos-win-body').boundingBox())!
     await page.mouse.click(area.x + 240, area.y + 180)
-    const picked = { x, y, width: 240, height: 180 + TITLE }
+    const picked = { x, y, width: 240, height: 180 + TITLE_HEIGHT }
     await expect.poll(async () => (await settled(win))?.frame).toEqual(picked)
 
-    await setLayout(page, LayoutMode.Tiling)
+    await chooseLayout(page, LayoutMode.Tiling)
     await expect
       .poll(async () => (await settled(win))?.surface.width)
       .toBeGreaterThan(RESIZABLE_CLIENT_SIZE.width + 100)
-    await setLayout(page, LayoutMode.Floating)
+    await chooseLayout(page, LayoutMode.Floating)
     await expect.poll(async () => (await settled(win))?.frame).toEqual(picked)
     await closeWaylandWindow(page)
   }
@@ -155,7 +152,7 @@ test('a width drag keeps the height the client chose as its text wrapped', async
     await page.mouse.move(x + width - OWN_FRAME.width, y)
     await expect
       .poll(() => win.boundingBox())
-      .toMatchObject({ width, height: reflow.height + TITLE })
+      .toMatchObject({ width, height: reflow.height + TITLE_HEIGHT })
   }
   await expectSize(reflow.width)
   await expectSize(reflow.width - 20)

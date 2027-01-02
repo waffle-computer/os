@@ -1,12 +1,8 @@
 import { expect, test } from 'bun:test'
 import { CARD_LOOK_STORAGE_KEY, storedCardLook } from '../../src/ui/shell/card-look'
-import {
-  peekShellMode,
-  rememberShellMode,
-  resolveShellMode,
-  SHELL_STORAGE_KEY,
-} from '../../src/ui/shell/mode'
-import { CardLook, ShellMode } from '../../src/wm/core'
+import { peekShellMode, rememberShellMode, SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
+import { ShellMode } from '../../src/shell-mode'
+import { CardLook } from '../../src/wm/core'
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
   const values = new Map(Object.entries(initial))
@@ -22,13 +18,18 @@ function memoryStorage(initial: Record<string, string> = {}): Storage {
   }
 }
 
-test('the query picks the mode and is remembered for later loads', () => {
+test('only a committed query choice changes the mode on later loads', () => {
   const storage = memoryStorage()
-  expect(resolveShellMode('?shell=console', () => storage)).toBe(ShellMode.Console)
-  expect(storage.getItem(SHELL_STORAGE_KEY)).toBe(ShellMode.Console)
-  expect(resolveShellMode('', () => storage)).toBe(ShellMode.Console)
-  expect(resolveShellMode('?shell=desktop', () => storage)).toBe(ShellMode.Desktop)
-  expect(resolveShellMode('', () => storage)).toBe(ShellMode.Desktop)
+  const get = () => storage
+  for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
+    const previous = storage.getItem(SHELL_STORAGE_KEY)
+    const selected = peekShellMode('?shell=' + mode, get)
+    expect(selected).toBe(mode)
+    expect(storage.getItem(SHELL_STORAGE_KEY)).toBe(previous)
+    expect(rememberShellMode(selected, get)).toBe(true)
+    expect(storage.getItem(SHELL_STORAGE_KEY)).toBe(mode)
+    expect(peekShellMode('', get)).toBe(mode)
+  }
 })
 
 test('peekShellMode reads query and storage without mutating localStorage', () => {
@@ -45,10 +46,11 @@ test('peekShellMode reads query and storage without mutating localStorage', () =
 
 test('unknown values fall back to the remembered mode, else Desktop', () => {
   const storage = memoryStorage({ [SHELL_STORAGE_KEY]: ShellMode.Console })
-  expect(resolveShellMode('?shell=kiosk', () => storage)).toBe(ShellMode.Console)
-  expect(resolveShellMode('?shell=kiosk', () => memoryStorage())).toBe(ShellMode.Desktop)
+  expect(peekShellMode('?shell=kiosk', () => storage)).toBe(ShellMode.Console)
+  expect(peekShellMode('?shell=kiosk', () => memoryStorage())).toBe(ShellMode.Desktop)
   const junk = memoryStorage({ [SHELL_STORAGE_KEY]: 'tablet' })
-  expect(resolveShellMode('', () => junk)).toBe(ShellMode.Desktop)
+  expect(peekShellMode('', () => junk)).toBe(ShellMode.Desktop)
+  expect(junk.getItem(SHELL_STORAGE_KEY)).toBe('tablet')
 })
 
 test('blocked storage returns false from remember and still honors the query', () => {
@@ -58,8 +60,7 @@ test('blocked storage returns false from remember and still honors the query', (
   expect(rememberShellMode(ShellMode.Console, blocked)).toBe(false)
   expect(peekShellMode('?shell=console', blocked)).toBe(ShellMode.Console)
   expect(peekShellMode('', blocked)).toBe(ShellMode.Desktop)
-  expect(resolveShellMode('?shell=console', blocked)).toBe(ShellMode.Console)
-  expect(resolveShellMode('', blocked)).toBe(ShellMode.Desktop)
+  expect(peekShellMode('?shell=invalid', blocked)).toBe(ShellMode.Desktop)
 })
 
 test('the window picker keeps the look it was given, and starts stacked', () => {

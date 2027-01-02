@@ -1,0 +1,102 @@
+@import '../wm/wm.css';
+@import '../wm/defaults.css';
+@import './desktop-defaults.css';
+
+/* The WM contains window ranks. In the shell, bars and notices sit above
+ * the confirmation bar (4). Secondary desktops have no data-shell. */
+[data-shell='desktop'],
+main:has(> #desktop-stage) {
+  --wos-chrome-level: 5;
+  --wos-popup-level: calc(var(--wos-chrome-level) + 1);
+  --wos-panel-level: calc(var(--wos-popup-level) + 1);
+}
+
+[data-shell='desktop'] .wos-console {
+  z-index: 2;
+}
+/* Reversed, a scroller stays at its newest line until the user scrolls away from it. */
+.wos-system-log {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  height: 100%;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  color: var(--wos-log-foreground);
+  line-height: normal;
+  font-variant-ligatures: none;
+}
+.wos-system-log > pre {
+  margin: 0 0 auto;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.wos-system-log ::selection {
+  color: var(--wos-log-selected-foreground);
+  background: var(--wos-log-selected-background);
+}
+
+.wos-terminal-mount.is-staging {
+  position: absolute;
+  inset: 0;
+}
+.wos-terminal-mount.is-covered {
+  visibility: hidden;
+  pointer-events: none;
+}
+.wos-card-under .touch-keys {
+  overflow: visible;
+}
+/* A phone's cards reach over the keys, which move with them. */
+main[data-form-factor='mobile'] #desktop-stage {
+  overflow: visible;
+}
+.wayland-surface-host {
+  position: relative;
+  isolation: isolate;
+  line-height: 0;
+  outline: none;
+}
+.wayland-canvas {
+  display: block;
+}
+.wayland-subsurface-canvas {
+  position: absolute;
+  display: block;
+}
+.wos-popup-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  /* Without a shell, the compositor mounts on body above the WM (1) and transfer preview (2). */
+  z-index: var(--wos-popup-level, 3);
+}
+.wayland-popup {
+  position: absolute;
+  pointer-events: auto;
+  background: var(--theme-background-modal);
+  border-radius: 6px;
+  /* The line is a shadow, because a border would move the popup off its place. */
+  box-shadow:
+    0 0 0 1px var(--theme-border),
+    0 12px 28px rgb(0 0 0 / 50%);
+  overflow: hidden;
+}
+.wayland-popup[hidden] {
+  display: none;
+}
+.wos-ime-input {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+}

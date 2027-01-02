@@ -1,8 +1,9 @@
 import { expect, type Page } from '@playwright/test'
 import { cat, command, runShellCapture, screen, submit } from './console'
+import { WORKSPACE } from '../../src/session/storage'
 import { Phase, Wait } from '../../src/session/state'
 import { LiveConfirm, NOTICE, RecoveryBanner } from '../../src/ui/recovery'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { navigate } from './navigation'
 import {
@@ -22,8 +23,10 @@ import {
 
 const PID = /^(\d+)$/m
 const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
-/** The runtime's Web Lock for the waffle-os workspace's storage. */
-const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
+/** The Web Lock that keeps the workspace's storage to one disk Worker. */
+const WORKSPACE_LOCK = `volume:${WORKSPACE}`
+/** Every disk Worker holds one of these too. The runtime takes the storage from a holder without it. */
+const WORKER_LOCK = 'disk:quiet'
 /** A same-origin page that does not boot Waffle OS. */
 const QUIET_PAGE = '/notices/ghostty-webgpu/LICENSE.txt'
 const RESTARTED = 'Waffle OS restarted here from the saved disk.'
@@ -184,19 +187,24 @@ test('a page that holds the storage without answering shows as a suspended leade
   page,
 }) => {
   await navigate(page, QUIET_PAGE)
-  const release = await page.evaluateHandle(async (name) => {
-    const held = Promise.withResolvers<void>()
-    const stop = Promise.withResolvers<void>()
-    const done = navigator.locks.request(name, async () => {
-      held.resolve()
-      await stop.promise
-    })
-    await held.promise
-    return () => {
-      stop.resolve()
-      return done
-    }
-  }, WORKSPACE_LOCK)
+  const release = await page.evaluateHandle(
+    async ([worker, workspace]) => {
+      const held = Promise.withResolvers<void>()
+      const stop = Promise.withResolvers<void>()
+      const done = navigator.locks.request(worker, () =>
+        navigator.locks.request(workspace, async () => {
+          held.resolve()
+          await stop.promise
+        }),
+      )
+      await held.promise
+      return () => {
+        stop.resolve()
+        return done
+      }
+    },
+    [WORKER_LOCK, WORKSPACE_LOCK] as const,
+  )
 
   const other = await page.context().newPage()
   await navigate(other, '/')

@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import {
   DIRECTORIES,
-  Link,
+  FASTFETCH,
+  FASTFETCH_CONFIG_KEY,
+  FASTFETCH_PROGRAM_PATH,
   Mode,
   payloadKey,
   PYTHON,
   ROOT_MOUNT,
   SKEL_MOUNT,
-  validImageMountPath,
   validImagePaths,
+  validPayloadPlacement,
   type Image,
   type PayloadDescriptor,
   type Unit,
@@ -17,22 +19,53 @@ import { BTOP, buildHomeDefault, HOME_DEFAULTS_PAYLOAD } from './home-defaults.t
 import {
   checkPayloadArtifact,
   fetchVerifiedCatalog,
-  requireArtifact,
+  forkFiles,
+  groupedFamilies,
   selectFamilies,
   sha256Hex,
+  wasmArtifact,
   type CatalogFamily,
-  type CatalogPayload,
   type ProgramReleaseCatalog,
   type ReleaseFetch,
 } from './release-pin.ts'
 
 const STDLIB = 'stdlib'
+const WASI_PREVIEW_1 = 'wasm32-wasip1'
+const FASTFETCH_TAR_BYTES = 7680
+const FASTFETCH_MEMBER = {
+  bytes: 6112,
+  sha256: 'fa5c0c70bbe0b4a1ccafc08e7ca993757efc2c8968e79c4968808578b8ad2e4b',
+} as const
+
+function checkFastfetch(family: CatalogFamily) {
+  if (family.name !== FASTFETCH) {
+    const claimsProgram = family.programs.some(
+      (program) =>
+        program.id === FASTFETCH ||
+        program.path === FASTFETCH_PROGRAM_PATH ||
+        program.aliases.includes(FASTFETCH_PROGRAM_PATH),
+    )
+    assert(!claimsProgram, `${family.name}: cannot supply ${FASTFETCH}`)
+    return
+  }
+  const [program] = family.programs
+  assert(program && family.programs.length === 1, 'Expected exactly one fastfetch program')
+  assert.equal(program.id, FASTFETCH)
+  assert.equal(program.path, FASTFETCH_PROGRAM_PATH)
+  assert.equal(program.wasm, FASTFETCH + '.wasm')
+  assert.equal(program.target, WASI_PREVIEW_1)
+  assert.equal(program.aliases.length, 0, 'Unexpected fastfetch alias')
+  assert.equal(family.requires.length, 0, 'Unexpected fastfetch dependency')
+  assert.equal(family.payloads.length, 1, 'Expected exactly one fastfetch payload')
+  assert.equal(family.payloads[0]!.descriptor.tarBytes, FASTFETCH_TAR_BYTES, 'Fastfetch tar size')
+}
 
 function registerFamilyPayloads(
   catalog: ProgramReleaseCatalog,
   family: CatalogFamily,
   payloads: Record<string, PayloadDescriptor>,
 ) {
+  checkFastfetch(family)
   for (const payload of family.payloads) {
     if (payload.mountPath === SKEL_MOUNT) {
       assert(
@@ -41,14 +74,10 @@ function registerFamilyPayloads(
       )
       continue
     }
-    assert(
-      validImageMountPath(payload.mountPath),
-      `${family.name}/${payload.name}: invalid image mountPath ${payload.mountPath}`,
-    )
     checkPayloadArtifact(family, payload)
     const key = payloadKey(family.name, payload.name)
     const { descriptor } = payload
-    payloads[key] = {
+    const entry: PayloadDescriptor = {
       key,
       family: family.name,
       name: payload.name,
@@ -59,7 +88,10 @@ function registerFamilyPayloads(
       tarBytes: descriptor.tarBytes,
       payloadFiles: descriptor.payloadCount,
       payloadBytes: descriptor.payloadBytes,
+      ...(family.name === FASTFETCH && { approvedMember: FASTFETCH_MEMBER }),
     }
+    assert(validPayloadPlacement(entry), `${key}: invalid image payload at ${payload.mountPath}`)
+    payloads[key] = entry
   }
 }
 
@@ -83,6 +115,7 @@ function resolveFamilyPayloads(
     .map((payload) => payloadKey(family.name, payload.name))
   const required = family.requires.map((requirement) => {
     const key = payloadKey(requirement.family, requirement.payload)
+    assert.notEqual(key, FASTFETCH_CONFIG_KEY, `${family.name}: cannot require ${key}`)
     assert(
       Object.hasOwn(payloads, key),
       `${family.name}: required payload ${key} is not an image payload`,
@@ -90,44 +123,6 @@ function resolveFamilyPayloads(
     return key
   })
   return Array.from(new Set(own.concat(required)))
-}
-
-function requireStdlib(family: CatalogFamily): CatalogPayload {
-  const stdlib = family.payloads.find((payload) => payload.name === STDLIB)
-  assert(stdlib, `${family.name}: missing required ${STDLIB} payload`)
-  assert.equal(stdlib.mountPath, ROOT_MOUNT, `${STDLIB} mount path`)
-  return stdlib
-}
-
-function buildPythonUnit(
-  catalog: ProgramReleaseCatalog,
-  family: CatalogFamily,
-  unitPayloads: readonly string[],
-): { readonly unit: Unit; readonly url: string } {
-  assert.equal(family.programs.length, 1, 'Expected exactly one python program')
-  const program = family.programs[0]!
-  const { argv0 } = program
-  assert(argv0, 'Catalog python program missing argv0')
-  const wasm = requireArtifact(family, program.wasm)
-  requireStdlib(family)
-  assert.equal(wasm.bytes, program.prepared.output.bytes, 'python.wasm byte mismatch')
-  assert.equal(wasm.sha256, program.prepared.output.sha256, 'python.wasm sha256 mismatch')
-  const file = { path: argv0, mode: Mode.Executable, ...program.prepared.output }
-  const links = [program.path]
-    .concat(program.aliases)
-    .map((path) => ({ path, kind: Link.Symbolic, target: file.path }))
-  return {
-    unit: {
-      name: PYTHON,
-      family: PYTHON,
-      base: false,
-      file,
-      links,
-      payloads: unitPayloads,
-      receipt: program.prepared,
-    },
-    url: catalog.assetBase + program.wasm,
-  }
 }
 
 function appendFamilyUnits(
@@ -139,18 +134,17 @@ function appendFamilyUnits(
   urls: Record<string, string>,
 ) {
   if (family.name === PYTHON) {
-    const python = buildPythonUnit(catalog, family, unitPayloads)
-    units.push(python.unit)
-    urls[PYTHON] = python.url
-    return
+    assert.equal(family.programs.length, 1, 'Expected exactly one python program')
+    const stdlib = family.payloads.find((payload) => payload.name === STDLIB)
+    assert(stdlib, 'python: missing required stdlib payload')
+    assert.equal(stdlib.mountPath, ROOT_MOUNT, 'stdlib mount path')
   }
   for (const program of family.programs) {
-    const wasm = requireArtifact(family, program.wasm)
+    const wasm = wasmArtifact(family, program, `${program.id}.wasm`)
     assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
     assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
     const links = program.aliases.map((alias) => ({
       path: alias,
-      kind: Link.Hard,
       target: program.path,
     }))
     units.push({
@@ -160,7 +154,10 @@ function appendFamilyUnits(
       file: { path: program.path, mode: Mode.Executable, ...program.prepared.output },
       links,
       payloads: unitPayloads,
-      receipt: program.prepared,
+      receipt: {
+        ...program.prepared,
+        copies: forkFiles(family, program).map((file) => catalog.assetBase + file.filename),
+      },
     })
     urls[program.id] = catalog.assetBase + program.wasm
   }
@@ -194,7 +191,7 @@ export async function buildImage(
   const payloads = collectImagePayloads(catalog, families)
   const units: Unit[] = []
   const urls: Record<string, string> = {}
-  const baseSet = new Set(catalog.baseFamilies)
+  const baseSet = groupedFamilies(catalog)
   for (const family of families) {
     const unitPayloads = resolveFamilyPayloads(family, payloads)
     appendFamilyUnits(catalog, family, unitPayloads, baseSet, units, urls)
@@ -219,7 +216,11 @@ export async function buildImage(
     dataMode: Mode.Data,
     payloads: payloadContent,
   }
-  const image: Image = { ...content, id: sha256Hex(JSON.stringify(content)), payloads, urls }
+  // Delivery URLs can change without replacing a saved generation.
+  const id = sha256Hex(
+    JSON.stringify(content, (key, value) => (key === 'copies' ? undefined : value)),
+  )
+  const image: Image = { ...content, id, payloads, urls }
   if (!btop) return image
   const homeDefault = await buildHomeDefault(catalog, btop, fetchImpl)
   return { ...image, homeDefault }

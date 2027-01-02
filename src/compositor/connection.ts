@@ -1,3 +1,4 @@
+import type { ModifierMasks } from '../wm'
 import { NO_CONFIGURE, type ConfigureSerial } from '../wm/core'
 import { dropSurfaceContent, endHold, endReplacedHolds, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
@@ -20,6 +21,7 @@ import {
   WlPointerButtonState,
   WlPointerEvent,
   WlKeyboardEvent,
+  WlKeyboardKeyState,
   WlKeyboardKeymapFormat,
   WlRegistryEvent,
   WlSeatEvent,
@@ -46,6 +48,7 @@ import {
   encodeFractionalScale,
   encodeIntegerOutputScale,
   formatOutputModeArgs,
+  NO_MODIFIERS,
   OUTPUT_DEFAULTS,
   recordInputSerial,
   type BoundOutput,
@@ -106,6 +109,10 @@ export interface ConnectionContext {
   readonly outputConfig: OutputConfig
   readonly keymap?: ServedKeymap | null
   readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
+  /** The client has no surface with the keyboard any more. */
+  readonly onKeyboardLeft?: () => void
+  /** Hears of each data device that the client makes, before its next request. */
+  readonly onDataDevice?: (device: DataDeviceState) => void
   readonly gpuPeer?: GpuPeer
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
@@ -138,6 +145,8 @@ export class WaylandConnection {
   readonly nextIncarnation: () => number
   #keymap: ServedKeymap | null
   readonly #resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
+  readonly #onKeyboardLeft?: () => void
+  readonly #onDataDevice?: (device: DataDeviceState) => void
   #activeSelectionSource: DataSourceState | null = null
   #outputConfig: OutputConfig
 
@@ -159,6 +168,8 @@ export class WaylandConnection {
     this.#outputConfig = ctx.outputConfig
     this.#keymap = ctx.keymap ?? null
     this.#resolveConnection = ctx.resolveConnection
+    this.#onKeyboardLeft = ctx.onKeyboardLeft
+    this.#onDataDevice = ctx.onDataDevice
     this.nextSerial = ctx.nextSerial
     this.nextIncarnation = ctx.nextIncarnation
     this.#transport = transport
@@ -722,14 +733,20 @@ export class WaylandConnection {
       this.focus.pointerSurfaceId = null
       this.focus.pointerEnterSerial = null
     }
-    if (this.focus.keyboardSurfaceId !== surfaceId) return
+    if (this.focus.keyboardSurfaceId === surfaceId) this.#endKeyboardFocus(surfaceId)
+  }
+
+  #endKeyboardFocus(surfaceId: number): void {
     this.focus.keyboardSurfaceId = null
     this.focus.keyboardEnterSerial = null
+    this.focus.keys.clear()
+    this.focus.modifiers = NO_MODIFIERS
     this.#enterPing = null
     this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
     this.#keyboardFocusGen = 0
     this.#keyboardSurfaceIncarnation = null
+    this.#onKeyboardLeft?.()
   }
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {
@@ -742,18 +759,29 @@ export class WaylandConnection {
     this.focus.pointerEnterSerial = serial
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
-      for (const ptrId of seat.pointers) {
-        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Enter, [
-          serial,
-          surfaceId,
-          floatToFixed(x),
-          floatToFixed(y),
-        ])
-        this.#sendPointerFrame(ptrId)
-      }
+      for (const ptrId of seat.pointers)
+        this.#sendPointerEnterTo(ptrId, serial, surfaceId, { x, y })
     }
     this.pointerConstraints.pointerEntered(surfaceId, x, y)
     return serial
+  }
+
+  #sendPointerEnterTo(ptrId: number, serial: number, surfaceId: number, at: SurfacePoint): void {
+    this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Enter, [
+      serial,
+      surfaceId,
+      floatToFixed(at.x),
+      floatToFixed(at.y),
+    ])
+    this.#sendPointerFrame(ptrId)
+  }
+
+  /** A pointer made over a surface of its client enters it at once, by the serial of the focus. */
+  sendPointerInit(pointerId: number): void {
+    const { pointerSurfaceId, pointerEnterSerial } = this.focus
+    if (pointerSurfaceId === null || pointerEnterSerial === null) return
+    const { position } = this.pointerConstraints
+    this.#sendPointerEnterTo(pointerId, pointerEnterSerial, pointerSurfaceId, position)
   }
 
   /**
@@ -868,6 +896,31 @@ export class WaylandConnection {
         KEY_REPEAT_DELAY_MS,
       ])
     }
+    const { keyboardSurfaceId, keyboardEnterSerial } = this.focus
+    if (keyboardSurfaceId === null || keyboardEnterSerial === null) return
+    this.#sendKeyboardEnterTo(keyboardId, keyboardEnterSerial, keyboardSurfaceId)
+  }
+
+  /** The protocol wants the modifiers after every `enter`, also when none are held. */
+  #sendKeyboardEnterTo(keyboardId: number, serial: number, surfaceId: number): void {
+    const keys = new Uint8Array(Uint32Array.from(this.focus.keys).buffer)
+    this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.Enter, [
+      serial,
+      surfaceId,
+      keys,
+    ])
+    this.#sendModifiersTo(keyboardId, serial)
+  }
+
+  #sendModifiersTo(keyboardId: number, serial: number): void {
+    const { depressed, latched, locked, group } = this.focus.modifiers
+    this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.Modifiers, [
+      serial,
+      depressed >>> 0,
+      latched >>> 0,
+      locked >>> 0,
+      group >>> 0,
+    ])
   }
 
   sendPointerAxis(
@@ -971,24 +1024,23 @@ export class WaylandConnection {
     return true
   }
 
-  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = [], focusGen = 0): number {
+  sendKeyboardEnter(
+    surfaceId: number,
+    keys: readonly number[] = [],
+    modifiers: ModifierMasks = NO_MODIFIERS,
+    focusGen = 0,
+  ): number {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId
     this.focus.keyboardEnterSerial = serial
     this.#keyboardFocusGen = focusGen
     this.#keyboardSurfaceIncarnation = this.surfaces.get(surfaceId)?.incarnation ?? null
     recordInputSerial(this.focus, serial)
-    const keysBytes = new Uint8Array(keys.length * 4)
-    const view = new DataView(keysBytes.buffer)
-    for (let i = 0; i < keys.length; i++) view.setUint32(i * 4, keys[i]!, true)
+    this.focus.keys.clear()
+    this.focus.modifiers = modifiers
+    for (const key of keys) this.focus.keys.add(key)
     for (const seat of this.seats.values()) {
-      for (const kbdId of seat.keyboards) {
-        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Enter, [
-          serial,
-          surfaceId,
-          keysBytes,
-        ])
-      }
+      for (const kbdId of seat.keyboards) this.#sendKeyboardEnterTo(kbdId, serial, surfaceId)
     }
     for (const ti of this.textInputs.values()) {
       sendTextInputEnter(this, ti, surfaceId)
@@ -1005,23 +1057,18 @@ export class WaylandConnection {
     group: number,
   ): number | null {
     if (this.focus.keyboardSurfaceId === null) return null
+    this.focus.modifiers = { depressed, latched, locked, group }
     const serial = this.nextSerial()
     for (const seat of this.seats.values()) {
-      for (const kbdId of seat.keyboards) {
-        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Modifiers, [
-          serial,
-          depressed >>> 0,
-          latched >>> 0,
-          locked >>> 0,
-          group >>> 0,
-        ])
-      }
+      for (const kbdId of seat.keyboards) this.#sendModifiersTo(kbdId, serial)
     }
     return serial
   }
 
   sendKeyboardKey(timeMs: number, key: number, state: number): number | null {
     if (this.focus.keyboardSurfaceId === null) return null
+    if (state === WlKeyboardKeyState.Released) this.focus.keys.delete(key)
+    else this.focus.keys.add(key)
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
@@ -1041,15 +1088,7 @@ export class WaylandConnection {
   sendKeyboardLeave(surfaceId: number): number | null {
     if (this.focus.keyboardSurfaceId !== surfaceId) return null
     const serial = this.nextSerial()
-    this.focus.keyboardSurfaceId = null
-    this.focus.keyboardEnterSerial = null
-    this.#enterPing = null
-    this.pointerConstraints.keyboardLeft()
-    for (const ti of this.textInputs.values()) {
-      sendTextInputLeave(this, ti, surfaceId)
-    }
-    this.#keyboardFocusGen = 0
-    this.#keyboardSurfaceIncarnation = null
+    this.#endKeyboardFocus(surfaceId)
     for (const seat of this.seats.values()) {
       for (const kbdId of seat.keyboards) {
         this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Leave, [serial, surfaceId])
@@ -1067,13 +1106,19 @@ export class WaylandConnection {
     return delivered
   }
 
+  addDataDevice(device: DataDeviceState): void {
+    this.dataDevices.set(device.id, device)
+    this.#onDataDevice?.(device)
+  }
+
   publishSelectionOffer(
     source: DataSourceState | null,
     mimeTypes: readonly string[],
     sourceConnectionGen: number | null = source ? this.connectionGen : null,
     hostOwned = false,
+    devices: Iterable<DataDeviceState> = this.dataDevices.values(),
   ): void {
-    for (const device of this.dataDevices.values()) {
+    for (const device of devices) {
       if (device.destroyed) continue
       if (source === null && !hostOwned && mimeTypes.length === 0) {
         device.activeSelectionOfferId = null

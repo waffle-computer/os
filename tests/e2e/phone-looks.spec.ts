@@ -1,9 +1,8 @@
 import { expect, type Page } from '@playwright/test'
 import { CardLook, type CardLookValue } from '../../src/wm'
-import { LauncherItem } from '../../src/ui/shell/launcher'
+import { CARD_LOOK_LABELS } from '../../src/ui/shell/card-look'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import {
-  appPill,
   cancelTouch,
   card,
   cardOrder,
@@ -37,17 +36,20 @@ import { test } from './workspace'
 test.use(PHONE)
 test.use(SLOW_TAPS)
 
-const launcherButton = (page: Page) => page.locator('.wos-top-launcher')
+const commands = (page: Page) => page.getByRole('button', { name: 'Command bar', exact: true })
+const overviewButton = (page: Page) => page.getByRole('button', { name: 'App overview' })
 const lookItems = (page: Page) =>
-  page.locator(`.wos-launcher [data-item="${LauncherItem.CardLook}"]`)
+  page
+    .getByRole('option', { name: /^(Stacked|Side by side|Overlapping)$/ })
+    .locator('.command-name')
 const lookItem = (page: Page, look: CardLookValue) =>
-  page.locator(`.wos-launcher [data-card-look="${look}"]`)
+  page.getByRole('option', { name: CARD_LOOK_LABELS[look], exact: true })
 const newTerminal = (page: Page) => glass(page).locator('[data-action="new-terminal"]')
 
 async function chooseLook(page: Page, look: CardLookValue): Promise<void> {
-  await launcherButton(page).tap()
+  await commands(page).tap()
   await lookItem(page, look).tap()
-  await expect(page.locator('.wos-launcher')).toBeHidden()
+  await expect(page.getByRole('dialog', { name: 'Commands' })).toBeHidden()
 }
 
 /** The cards from left to right on screen. */
@@ -115,7 +117,7 @@ for (const look of Object.values(CardLook)) {
   test(`the ${look} picker with one window, then two`, async ({ page }) => {
     await openDesktop(page)
     await chooseLook(page, look)
-    await appPill(page).tap()
+    await overviewButton(page).tap()
     await expectCentred(card(page, FIRST_TERMINAL))
     await tapAt(page, await visiblePart(newTerminal(page)))
     await expect(glass(page)).toBeHidden()
@@ -134,7 +136,7 @@ for (const look of Object.values(CardLook)) {
   })
 }
 
-test('the menu changes the look of the open picker, and it stays for later visits', async ({
+test('the command bar changes the look of the open picker, and it stays for later visits', async ({
   page,
 }) => {
   await openDesktop(page)
@@ -142,19 +144,21 @@ test('the menu changes the look of the open picker, and it stays for later visit
   await openOverview(page)
   const left = async () => (await restingBox(card(page, 'terminal-2'))).x
   const stacked = await left()
-  await launcherButton(page).tap()
+  await commands(page).tap()
   await expect(lookItems(page)).toHaveText(['Stacked', 'Side by side', 'Overlapping'])
-  await expect(lookItem(page, CardLook.Stacked)).toHaveAttribute('aria-checked', 'true')
+  await expect(lookItem(page, CardLook.Stacked)).toHaveAccessibleDescription('Current')
   // Window layouts mean nothing on a phone.
-  await expect(page.locator(`[data-item="${LauncherItem.Layout}"]`).first()).toBeHidden()
+  await expect(
+    page.getByRole('option', { name: /^(Floating|Scrolling|Tiling|Next Layout)$/ }),
+  ).toHaveCount(0)
   await lookItem(page, CardLook.SideBySide).tap()
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
   await expect.poll(left).toBeLessThan(stacked - 100)
 
   await openDesktop(page)
   await openTerminals(page, 2)
-  await launcherButton(page).tap()
-  await expect(lookItem(page, CardLook.SideBySide)).toHaveAttribute('aria-checked', 'true')
+  await commands(page).tap()
+  await expect(lookItem(page, CardLook.SideBySide)).toHaveAccessibleDescription('Current')
   await page.keyboard.press('Escape')
   await openOverview(page)
   expect((await restingBox(card(page, FIRST_TERMINAL))).x).toBeLessThan(stacked - 100)
@@ -218,7 +222,7 @@ test('the card with focus is marked for a keyboard, and not for a finger', async
   await openDesktop(page)
   await openTerminals(page, 3)
   const marked = page.locator('.wos-win[data-wm-card-focused]')
-  await appPill(page).tap()
+  await overviewButton(page).tap()
   await expect(card(page, 'terminal-3')).toBeFocused()
   await restingBox(card(page, 'terminal-3'))
   await expect(marked).toHaveCount(0)

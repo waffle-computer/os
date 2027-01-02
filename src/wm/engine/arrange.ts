@@ -12,9 +12,15 @@ import {
   type StepCommand,
   type SwapCommand,
 } from './commands'
-import { sameSize, type Point, type Size } from './geometry'
+import { sameRect, sameSize, type Point, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
-import { placedFrame, sizedFrame, steppedFrame, type FloatingFrame } from './layout-floating'
+import {
+  placedFrame,
+  sizedFrame,
+  snappedFrame,
+  steppedFrame,
+  type FloatingFrame,
+} from './layout-floating'
 import { DEFAULT_SCROLL_FRACTION, nextScrollFraction } from './layout-scrolling'
 import { SplitAxis, tileRects, type SplitAxisValue, type SplitNode } from './layout-tiling'
 import { WindowFill, type WmWindow } from './model'
@@ -24,7 +30,7 @@ import { placeTile, REGION_SIDE, sameTiles, sizeTile, swapTiles, tileBeside } fr
 
 /** Why a command can't move or size its window now. */
 export const Refusal = {
-  /** The layout, the phone or Console mode has no such move. */
+  /** The layout or phone has no such move. */
   WrongLayout: 'wrong-layout',
   /** No window on that side, or none to share the desktop with. */
   NothingThere: 'nothing-there',
@@ -97,6 +103,7 @@ export type ArrangePlan =
 /** The windows a command works among: its window's group, as that is laid out now. */
 export interface ArrangeGroup {
   readonly output: OutputState
+  readonly order: readonly string[]
   readonly work: WindowRect
   /** One app at a time, on a phone. */
   readonly single: boolean
@@ -133,8 +140,8 @@ export function planArrange(
   const { output } = group
   const other = otherOf(command)
   if (other === win.id) return refuse(Refusal.AlreadyThere)
-  if (other !== null && !output.order.includes(other)) return refuse(Refusal.Closed)
-  if (group.single) return planOrder(output, command)
+  if (other !== null && !group.order.includes(other)) return refuse(Refusal.Closed)
+  if (group.single) return planOrder(group, command)
   if (output.layout === LayoutMode.Floating) return planFloating(group, win, command)
   // A filled window covers the others, so nothing they did would show.
   if (group.windows.some(isFilled)) return refuse(Refusal.Filled)
@@ -147,14 +154,14 @@ function isFilled(win: WmWindow): boolean {
 }
 
 /** Where windows stand in a row: columns, and a phone's cards. */
-function planOrder(output: OutputState, command: ArrangeCommand): ArrangePlan {
+function planOrder(group: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
   switch (command.kind) {
     case WmCommandKind.Step:
-      return stepInOrder(output, command)
+      return stepInOrder(group, command)
     case WmCommandKind.Place:
-      return placeInOrder(output, command)
+      return placeInOrder(group, command)
     case WmCommandKind.Swap:
-      return swapInOrder(output, command)
+      return swapInOrder(group, command)
     case WmCommandKind.Size:
       return refuse(Refusal.WrongLayout)
   }
@@ -177,37 +184,39 @@ function besideIn(
   return moveBefore(order, id, others[others.indexOf(other) + 1] ?? null)
 }
 
-function reorder(output: OutputState, id: string, order: readonly string[]): ArrangePlan {
-  if (sameIds(order, output.order)) return refuse(Refusal.AlreadyThere)
+function reorder(group: ArrangeGroup, id: string, order: readonly string[]): ArrangePlan {
+  if (sameIds(order, group.order)) return refuse(Refusal.AlreadyThere)
   const place = order.indexOf(id) + 1
   return plan({ kind: ArrangeResultKind.Ordered, place, count: order.length }, () => {
-    output.order = order
+    group.output.order = order
   })
 }
 
-function stepInOrder(output: OutputState, { id, direction }: StepCommand): ArrangePlan {
+function stepInOrder(group: ArrangeGroup, { id, direction }: StepCommand): ArrangePlan {
   if (!isSideways(direction)) return refuse(Refusal.WrongLayout)
-  const { order } = output
+  const { order } = group
   const next = order[order.indexOf(id) + (direction === Direction.Left ? -1 : 1)]
   if (next === undefined) return refuse(Refusal.NothingThere)
-  return reorder(output, id, besideIn(order, id, next, direction))
+  return reorder(group, id, besideIn(order, id, next, direction))
 }
 
-function placeInOrder(output: OutputState, { id, to }: PlaceCommand): ArrangePlan {
+function placeInOrder(group: ArrangeGroup, { id, to }: PlaceCommand): ArrangePlan {
   if (to.kind !== DestinationKind.Beside || !isSideways(to.side)) return refuse(Refusal.WrongLayout)
-  return reorder(output, id, besideIn(output.order, id, to.windowId, to.side))
+  return reorder(group, id, besideIn(group.order, id, to.windowId, to.side))
 }
 
-function swapInOrder(output: OutputState, { id, other }: SwapCommand): ArrangePlan {
-  const order = output.order.with(output.order.indexOf(id), other)
-  order[output.order.indexOf(other)] = id
+function swapInOrder(group: ArrangeGroup, { id, other }: SwapCommand): ArrangePlan {
+  const { order, output } = group
+  const next = order.with(order.indexOf(id), other)
+  next[order.indexOf(other)] = id
   return plan({ kind: ArrangeResultKind.Swapped, other }, () => {
-    output.order = order
+    output.order = next
   })
 }
 
-function planColumn({ output, work }: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
-  if (command.kind !== WmCommandKind.Size) return planOrder(output, command)
+function planColumn(group: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
+  if (command.kind !== WmCommandKind.Size) return planOrder(group, command)
+  const { output, work } = group
   const { id, axis, delta } = command
   if (axis !== SplitAxis.Horizontal) return refuse(Refusal.WrongLayout)
   const share = nextScrollFraction(output.scroll.get(id) ?? DEFAULT_SCROLL_FRACTION, delta, work)
@@ -265,10 +274,9 @@ function stepTile(tiles: Tiles, { id, direction }: StepCommand): ArrangePlan {
 
 function placeInTiles({ group, root }: Tiles, { id, to }: PlaceCommand): ArrangePlan {
   if (to.kind === DestinationKind.Position) return refuse(Refusal.WrongLayout)
-  const next =
-    to.kind === DestinationKind.Region
-      ? placeTile(root, id, null, REGION_SIDE[to.region])
-      : placeTile(root, id, to.windowId, to.side)
+  const side = to.kind === DestinationKind.Region ? REGION_SIDE[to.region] : to.side
+  if (!side) return refuse(Refusal.WrongLayout)
+  const next = placeTile(root, id, to.kind === DestinationKind.Beside ? to.windowId : null, side)
   // The only window has no other to share the desktop with.
   if (next === null) return refuse(Refusal.NothingThere)
   return retile({ group, root }, next, placedAt(to))
@@ -310,11 +318,25 @@ function planFloating(group: ArrangeGroup, win: WmWindow, command: ArrangeComman
     case WmCommandKind.Size:
       return filled ?? sizeFloating(group, win, command)
     case WmCommandKind.Place:
-      if (command.to.kind !== DestinationKind.Position) return refuse(Refusal.WrongLayout)
+      if (command.to.kind === DestinationKind.Beside) return refuse(Refusal.WrongLayout)
+      if (command.to.kind === DestinationKind.Region)
+        return filled ?? snapFloating(group, win, command.to.region)
       return filled ?? placeFloating(group, win, command.to)
     case WmCommandKind.Swap:
       return refuse(Refusal.WrongLayout)
   }
+}
+
+function snapFloating(
+  { work, output }: ArrangeGroup,
+  win: WmWindow,
+  region: RegionValue,
+): ArrangePlan {
+  const { floating } = output
+  const next = snappedFrame(region, work, win.constraints, floating.titleBarHeightPx)
+  const stored = floating.getRect(win.id)
+  if (stored && sameRect(stored, next)) return refuse(Refusal.AlreadyThere)
+  return plan({ kind: ArrangeResultKind.Region, region }, () => floating.setRect(win.id, next))
 }
 
 function stepFloating(group: ArrangeGroup, win: WmWindow, { direction }: StepCommand): ArrangePlan {
@@ -330,13 +352,13 @@ function placeFloating(group: ArrangeGroup, win: WmWindow, { x, y }: Point): Arr
 }
 
 function moveFloating(
-  { output }: ArrangeGroup,
+  { output, work }: ArrangeGroup,
   win: WmWindow,
   next: WindowRect,
   direction: DirectionValue | null,
 ): ArrangePlan {
   return plan({ kind: ArrangeResultKind.Moved, direction }, () =>
-    output.floating.setRect(win.id, next),
+    output.floating.setRect(win.id, next, work),
   )
 }
 
@@ -346,9 +368,9 @@ function sizeFloating(
   { axis, delta }: SizeCommand,
 ): ArrangePlan {
   const { output, work } = group
-  const next = sizedFrame(group.floating(win), axis, delta, win.constraints, work)
+  const next = sizedFrame(group.floating(win), axis, delta, win, work)
   if (next === null) return refuse(Refusal.AtLimit)
   return plan({ kind: ArrangeResultKind.Sized, axis, share: shareOf(next, work, axis) }, () =>
-    output.floating.setRect(win.id, next),
+    output.floating.setRect(win.id, next, work),
   )
 }

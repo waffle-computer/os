@@ -1,13 +1,9 @@
-import { defaultFrame } from '../../wm/defaults'
-import type { WindowView, WmPartView } from '../../wm'
 import { type KeyTarget, TouchKeys } from '../accessory'
-import type { ConfirmBar } from '../confirm-bar'
-import { defaultTouchKeys } from '../defaults'
-import type { ShellOptions, ShellParts, ShellSlots } from '../host'
-import type { StatusLine } from '../status'
+import type { PromptView } from '../confirm-bar'
+import type { ShellParts, ShellSlots } from '../host'
+import { defaultTouchKeys } from '../shared-defaults'
+import type { Stage, StageBinding, StageContext } from '../stage'
 import { fitViewport } from '../viewport'
-import type { ShellUi } from './ui'
-import type { ShellWm } from './wm'
 
 /** Keep the clients measurable while the surrounding controls are absent. */
 export function conceal(
@@ -29,45 +25,108 @@ export function conceal(
   }
 }
 
-interface Presentation {
-  readonly wm: ShellWm
-  readonly bar: ConfirmBar
-  readonly status: StatusLine
-  target(): KeyTarget | undefined
-  restoreFocus(): void
-  renderKeys(): void
-  fail(error: unknown): void
-}
-
-/** Owns only controls, observers and event routes for one attachment. */
-export class ShellBinding {
-  readonly owner = new AbortController()
-  readonly signal = this.owner.signal
-  ui?: ShellUi
-  keys?: TouchKeys
+/** Owns the controls, observers and event routes for one attachment. */
+export class ShellBinding implements StageBinding {
+  readonly #owner = new AbortController()
+  readonly signal = this.#owner.signal
+  readonly keys: TouchKeys
   #releaseRow?: () => void
   #enabled = false
+
+  constructor(
+    readonly slots: ShellSlots,
+    private readonly page: StageContext,
+    readonly fail: (error: unknown) => void,
+    target: () => KeyTarget | undefined,
+  ) {
+    this.keys = new TouchKeys(
+      slots.touchKeys,
+      page.roots.main,
+      () => (this.enabled ? target() : undefined),
+      this.signal,
+      fail,
+    )
+  }
+
   get enabled(): boolean {
     return this.#enabled
   }
 
-  activate({ main, stage }: ShellOptions['roots'], fit: () => void): void {
-    this.signal.throwIfAborted()
-    // Measure only once the mode's controls have taken their space.
-    fitViewport({ main, stage, touchKeys: this.slots.touchKeys }, fit, this.signal)
-    this.signal.throwIfAborted()
+  mount<P extends ShellParts>(stage: Stage<P>, parts: P): void {
+    const { signal, slots, page } = this
+    const { main, stage: parent } = page.roots
+    const { status, bar, pageKeys } = page
+    this.#mountRow(parts)
+    signal.throwIfAborted()
+    const keys = stage.present(this, parts)
+    signal.throwIfAborted()
+    parts.prompts(
+      {
+        status: {
+          get: () => status.get(),
+          subscribe: (listener, lifetime) => {
+            const owner = this.#promptLifetime(lifetime)
+            status.subscribe(this.#promptUpdate(owner, listener), owner)
+          },
+        },
+        statusElement: slots.status,
+        bar: {
+          attach: (build, lifetime) =>
+            bar.attach(
+              (owner) => this.#promptView(build(owner), owner),
+              this.#promptLifetime(lifetime),
+            ),
+        },
+        parent: main,
+        before: parent,
+        keys,
+        pageKeys,
+        onHide: () => {
+          if (this.enabled) page.restoreFocus()
+        },
+      },
+      signal,
+    )
+    signal.throwIfAborted()
+    // Measure once the controls have taken their space.
+    fitViewport(
+      { main, stage: parent, touchKeys: slots.touchKeys },
+      () => stage.fit?.(),
+      () => stage.mobile?.() ?? false,
+      signal,
+    )
+    signal.throwIfAborted()
     this.#enabled = true
   }
 
-  constructor(
-    readonly slots: ShellSlots,
-    readonly parts: ShellParts,
-  ) {}
+  #promptLifetime(lifetime?: AbortSignal): AbortSignal {
+    if (!lifetime || lifetime === this.signal) return this.signal
+    return AbortSignal.any([this.signal, lifetime])
+  }
 
-  mount(options: ShellOptions, page: Presentation): void {
-    const { signal, slots } = this
-    const { main, stage } = options.roots
-    const { wm, status, bar } = page
+  // Setup errors belong to attach. A live presenter can replace itself during delivery.
+  #promptUpdate<T>(owner: AbortSignal, update: (value: T) => void) {
+    return (value: T) => {
+      const { enabled } = this
+      try {
+        update(value)
+      } catch (error) {
+        if (!enabled) throw error
+        if (!owner.aborted) this.fail(error)
+      }
+    }
+  }
+
+  #promptView(view: PromptView, owner: AbortSignal): PromptView {
+    return {
+      update: this.#promptUpdate(owner, (prompt) => view.update(prompt)),
+      dispose: () => view.dispose(),
+    }
+  }
+
+  #mountRow(parts: ShellParts): void {
+    const { slots } = this
+    const { main } = this.page.roots
     const row = slots.touchKeys
     const hidden = row.hidden
     const inert = row.inert
@@ -75,14 +134,6 @@ export class ShellBinding {
     const state = main.dataset.keys
     const previous = slots.status.textContent
     const styled = row.hasAttribute('data-wos-touch')
-    const keys = new TouchKeys(
-      row,
-      main,
-      () => (this.enabled ? page.target() : undefined),
-      signal,
-      page.fail,
-    )
-    this.keys = keys
     this.#releaseRow = () => {
       row.toggleAttribute('data-wos-touch', styled)
       row.hidden = hidden
@@ -93,81 +144,13 @@ export class ShellBinding {
       slots.status.textContent = previous
     }
     row.toggleAttribute('data-wos-touch', true)
-    keys.mount(this.parts.touchKeys, { defer: this.parts.touchKeys === defaultTouchKeys })
-    signal.throwIfAborted()
-    const { prompts, frame: build, dragHint, picker } = this.parts
-    const frame = this.#frameBuilder(build, page)
-    const pageKeys = options.pageKeys ?? false
-    wm.present(
-      { dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys },
-      signal,
-      build === defaultFrame,
-    )
-    prompts(
-      {
-        status,
-        statusElement: slots.status,
-        bar: {
-          attach: (build, lifetime) =>
-            bar.attach(
-              build,
-              lifetime && lifetime !== signal ? AbortSignal.any([signal, lifetime]) : signal,
-            ),
-        },
-        parent: main,
-        before: stage,
-        keys: wm.keys,
-        pageKeys,
-        onHide: () => {
-          if (this.enabled) page.restoreFocus()
-        },
-      },
-      signal,
-    )
-    signal.throwIfAborted()
-    wm.engine.frame.subscribe(() => {
-      if (!signal.aborted) page.renderKeys()
-    }, signal)
-    page.renderKeys()
-  }
-
-  #frameBuilder(build: ShellParts['frame'], page: Presentation): ShellParts['frame'] {
-    return (context) => {
-      // A callback may dispose this view before throwing. Only the caller of attach owns rollback.
-      const live = this.enabled
-      try {
-        const part = build(context)
-        return this.#guardUpdates(part, page)
-      } catch (error) {
-        if (!live) throw error
-        if (!this.signal.aborted) page.fail(error)
-        // Detach aborted this decoration. The WM only calls dispose on the result.
-        return { update() {}, dispose() {} }
-      }
-    }
-  }
-
-  #guardUpdates(part: WmPartView<WindowView>, page: Presentation): WmPartView<WindowView> {
-    return {
-      update: (model) => {
-        const live = this.enabled
-        try {
-          part.update(model)
-        } catch (error) {
-          if (!live) throw error
-          if (!this.signal.aborted) page.fail(error)
-        }
-      },
-      dispose: () => part.dispose(),
-    }
+    this.keys.mount(parts.touchKeys, { defer: parts.touchKeys === defaultTouchKeys })
   }
 
   retire(): void {
     this.#enabled = false
-    this.owner.abort()
+    this.#owner.abort()
     this.#releaseRow?.()
     this.#releaseRow = undefined
-    this.ui = undefined
-    this.keys = undefined
   }
 }

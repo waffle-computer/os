@@ -1,7 +1,7 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
-import { ShellMode } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
 import { windowFrame } from './desktop'
 import { command, runShellCapture, screen, submit } from './console'
 import {
@@ -69,10 +69,10 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
     }
     return state
   })
-  // Count program downloads only. The runtime also fetches its own Wasm tool at the first fork.
+  // Fork helpers are fetched by digest and do not belong to a saved generation.
   const requests: string[] = []
   page.on('request', (r) => {
-    if (r.url().startsWith(RELEASE_BASE)) requests.push(r.url())
+    if (r.url().startsWith(RELEASE_BASE) && !new URL(r.url()).search) requests.push(r.url())
   })
   const initial = await sessionState(page)
   await submit(page, 'reboot')
@@ -141,67 +141,56 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   ).toEqual(['changed-mid-review', 'home', false])
 })
 
-test('clean pre-/sbin workspace upgrades on reboot without falsely holding old generation', async ({
+/** less asks its helper in /usr/libexec which files a pattern names, and a shell runs it. */
+async function opensByPattern(page: Page) {
+  await submit(page, 'less first')
+  await expect.poll(() => screen(page)).toContain('in the first file')
+  await page.keyboard.type(':e o*r')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toContain('in the other file')
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+}
+
+test('less opens a file by pattern in a new home and after an upgrade that adds less', async ({
   page,
 }) => {
-  test.setTimeout(180_000)
+  test.setTimeout(300_000)
   await open(page)
   const owner = await current(page)
-  await owner.evaluate((s) => s.installProgram('python'))
-  await expectSettledImage(owner)
-  const oldGen = await owner.evaluate(async (s) => {
-    const state = await s.status()
-    const fs = s.runtime.filesystem
-    const root = await fs.root('/', { symlinks: 'reject' })
-    // Simulate a clean pre-/sbin generation: remove /sbin symlink and remove /sbin dir & init from old manifest.
-    const genDir = `.waffle/images/${state.generation}`
-    const manifestBytes = (await root.readFile(`${genDir}/manifest.json`)).bytes
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
-      generation: string
-      image: string
-      installed: string[]
-      files: { path: string }[]
-      links: { path: string; target: string }[]
-      payloads: Record<string, string>
-    }
-    const legacyManifest = {
-      ...manifest,
-      image: '2'.repeat(64),
-      installed: manifest.installed.filter((name) => name !== 'init'),
-      files: manifest.files.filter((file) => !file.path.startsWith('/sbin/')),
-      links: manifest.links.filter(
-        (link) => !link.path.startsWith('/sbin/') && !link.target.startsWith('/sbin/'),
-      ),
-    }
-    for (const rel of [
-      `${genDir}/usr/bin/reboot`,
-      `${genDir}/usr/bin/poweroff`,
-      `${genDir}/usr/bin/halt`,
-      `${genDir}/usr/bin/sync`,
-      `${genDir}/sbin/reboot`,
-      `${genDir}/sbin/poweroff`,
-      `${genDir}/sbin/halt`,
-      `${genDir}/sbin/init`,
-    ]) {
-      await root.unlink(rel).catch(() => {})
-    }
-    await root.rmdir(`${genDir}/sbin`)
-    const file = await root.open(`${genDir}/manifest.json`, { access: 'write', truncate: true })
-    await file.write(new TextEncoder().encode(JSON.stringify(legacyManifest)))
-    await file.close()
-    await root.unlink('sbin')
-    await root.sync()
-    await root.close()
-    return state.generation
+  await owner.evaluate(async ({ runtime: { filesystem } }) => {
+    await filesystem.writeFile('/home/user/first', 'in the first file\n')
+    await filesystem.writeFile('/home/user/other', 'in the other file\n')
   })
+  await opensByPattern(page)
 
+  const release = await owner.evaluateHandle((s) => s.platform.image)
+  const upgrade = async (id: string, without?: string) => {
+    await expectSettledImage(owner)
+    await owner.evaluate(
+      (s, { image, id, without }) => {
+        const units = image.units.filter((unit) => unit.family !== without)
+        s.platform.image = { ...image, id: id.repeat(64), units }
+      },
+      { image: release, id, without },
+    )
+    const { bootId } = await sessionState(page)
+    await submit(page, 'reboot')
+    await waitForReboot(page, bootId, UPGRADE_TIMEOUT_MS)
+    await ready(page)
+  }
+  const hasHelper = () =>
+    owner.evaluate(async ({ runtime: { filesystem } }) =>
+      Boolean(await filesystem.stat('/usr/libexec/lessecho')),
+    )
+  await upgrade('1', 'less')
+  expect(await hasHelper()).toBe(false)
+  await upgrade('2')
+  expect(await hasHelper()).toBe(true)
+  await opensByPattern(page)
   await page.reload()
   await ready(page)
-  const fresh = await current(page)
-  const after = await fresh.evaluate((s) => s.status())
-  expect(after.generation).not.toBe(oldGen)
-  expect(after.held).toEqual([])
-  await command(page, 'echo MIGRATED_OK', 'MIGRATED_OK')
+  await opensByPattern(page)
 })
 
 test('a workspace with an old default /etc/init.toml gets the new one after a reload', async ({
@@ -241,16 +230,20 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
 test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
   test.setTimeout(180_000)
   await open(page)
-  const swap = [
-    'cp -r /etc mine',
-    'echo edited > mine/motd',
-    'mkdir mine/.draft',
-    'echo notes > mine/.draft/notes',
-    'rm mine/hostname',
-    'mv /etc /etc.old',
-    'mv mine /etc',
-  ].join(' && ')
-  expect((await runShellCapture(page, `${swap} && sync`)).code).toBe(0)
+  const copy =
+    'cp -r /etc mine && echo edited > mine/motd && mkdir mine/.draft && echo notes > mine/.draft/notes && rm mine/hostname'
+  expect((await runShellCapture(page, copy)).code).toBe(0)
+  // `/` belongs to root, so the page has to do this part.
+  const session = await current(page)
+  await session.evaluate(async ({ runtime }) => {
+    const root = await runtime.filesystem.root('/')
+    try {
+      await root.rename('etc', 'etc.old')
+      await root.rename('home/user/mine', 'etc')
+    } finally {
+      await root.close()
+    }
+  })
 
   for (const [edit, expected] of [
     ['s/^LANG = .*/LANG = "C"/', 'C'],
@@ -266,7 +259,7 @@ test('an /etc the user put in place of the default one survives a reload', async
       'echo "${LANG-unset}"; cat /etc/motd /etc/.draft/notes /etc/hostname /etc/init.toml'
     expect(await runShellCapture(page, read)).toEqual({
       code: 0,
-      stdout: `${expected}\nedited\nnotes\nwaffle\n${before.stdout}`,
+      stdout: `${expected}\nedited\nnotes\nlocalhost\n${before.stdout}`,
       stderr: '',
     })
   }

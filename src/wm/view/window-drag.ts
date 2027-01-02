@@ -189,7 +189,9 @@ export class WindowDrag {
   }
 
   clearHint(): void {
-    if (this.#hint) this.#pickUp.hint.update(null)
+    if (!this.#hint) return
+    this.#hint = null
+    this.#pickUp.hint.update(null)
   }
 
   /** The window is drawn as its frame has it again. */
@@ -287,9 +289,7 @@ export class WindowDrag {
     this.#drawn = (drop && pointOf(drop)) ?? corner
     const { x, y } = away(this.#drawn, this.#view.rect)
     this.element.style.transform = `translate(${x}px, ${y}px) scale(${scale})`
-    if (this.#output.layout !== LayoutMode.Floating && !this.#abort.signal.aborted) {
-      this.#showHint(allowed?.hint ?? null)
-    }
+    if (!this.#abort.signal.aborted) this.#showHint(allowed?.hint ?? null)
   }
 
   #visibleTarget(at: WindowRect): WindowRect {
@@ -299,8 +299,10 @@ export class WindowDrag {
   }
 
   #showHint(at: WindowRect | null): void {
+    const floating = this.#output.layout === LayoutMode.Floating
+    if (floating && !at) return this.clearHint()
     const prev = this.#hint
-    const target = at && this.#visibleTarget(at)
+    const target = at && !floating ? this.#visibleTarget(at) : at
     const scrolling = this.#edges !== null && this.#edges.side !== 0
     const slide = Boolean(target && prev?.target && this.#pickUp.animated && !scrolling)
     const swap = this.#target?.kind === WmCommandKind.Swap

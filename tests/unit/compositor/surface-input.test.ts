@@ -8,6 +8,7 @@ import {
   ZwpTextInputV3Request,
   type WorkerInMessage,
 } from '../../../src/compositor/index'
+import { NO_MODIFIERS } from '../../../src/compositor/seat-output'
 import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { clientGets } from './input-events'
@@ -81,7 +82,11 @@ describe('input queued after the client got focus', () => {
   beforeEach(async () => {
     await page().send(getKeyboard, getPointer, getTouch, draw(Id.Parent, Id.WideBuffer))
     await page().shows({ [Id.Parent]: [WINDOW_LAYER] })
-    expect(await clientGets(page(), focus)).toEqual(['keys enter 10', 'enter 10 at 1,1'])
+    expect(await clientGets(page(), focus)).toEqual([
+      'keys enter 10',
+      'modifiers 0',
+      'enter 10 at 1,1',
+    ])
   })
 
   test.each([
@@ -95,6 +100,7 @@ describe('input queued after the client got focus', () => {
     expect(await clientGets(page(), focus)).toEqual([
       'keys leave 10',
       'keys enter 10',
+      'modifiers 0',
       'enter 10 at 1,1',
     ])
     expect(await clientGets(page(), typeAndClick)).toEqual([
@@ -504,6 +510,7 @@ describe('input of a window with subsurfaces', () => {
             type: WorkerInType.KeyboardEnter,
             ...target,
             keys: [],
+            modifiers: NO_MODIFIERS,
             focusGen: 1,
           })
           return
@@ -518,7 +525,7 @@ describe('input of a window with subsurfaces', () => {
     beforeEach(async () => {
       await page().send([getKeyboard])
       await showAll()
-      expect(await keys('KeyboardEnter', Id.Grandchild)).toEqual(['keys enter 12'])
+      expect(await keys('KeyboardEnter', Id.Grandchild)).toEqual(['keys enter 12', 'modifiers 0'])
     })
 
     test('leaves only the surface that has it', async () => {

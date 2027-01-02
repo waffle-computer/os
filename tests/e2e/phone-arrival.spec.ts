@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { openDesktop, windowFrame } from './desktop'
+import { taskbar } from './desktop-controls'
 import {
   expectCentred,
   expectFront,
@@ -111,6 +112,7 @@ for (const { viewport, fitted } of screens) {
 
 async function checkZoom(page: Page, width: number, fitted: number) {
   await openDesktop(page)
+  const rowBottom = fitted - (await taskbar(page).boundingBox())!.height
   await openOverview(page)
   const add = glass(page).locator('[data-action="new-terminal"]')
   await add.focus()
@@ -155,7 +157,7 @@ async function checkZoom(page: Page, width: number, fitted: number) {
   expect(resized.bottom).toBeCloseTo(before.bottom, 0)
   expect(resized.row).toBeCloseTo(before.row, 0)
   expect(between.bottom).toBeLessThan(before.bottom)
-  expect(between.bottom).toBeGreaterThan((before.bottom + fitted) / 2)
+  expect(between.bottom).toBeGreaterThan((before.bottom + rowBottom) / 2)
   for (const { bottom, row, clip, focused } of [resized, between]) {
     expect(focused).toBe(true)
     expect(row).toBeCloseTo(bottom, 0)
@@ -167,7 +169,9 @@ async function checkZoom(page: Page, width: number, fitted: number) {
   expect(await body.evaluate((el: HTMLElement) => el.offsetHeight)).toBe(appHeight)
   await expect
     .poll(() => page.locator('#keys').evaluate((el) => el.getBoundingClientRect().bottom))
-    .toBe(fitted)
+    .toBe(rowBottom)
+  await expect(taskbar(page)).toBeInViewport({ ratio: 1 })
+  expect((await taskbar(page).boundingBox())!.y).toBe(rowBottom)
 }
 
 function fitKeyboard(page: Page, height: number) {
@@ -181,11 +185,18 @@ function fitKeyboard(page: Page, height: number) {
   }, height)
 }
 
-const full = { bottom: PHONE.viewport.height, gap: 0 }
-const fitted = { bottom: FITTED, gap: 0 }
+/** The touch keys meet the top of the taskbar when the keyboard settles. */
+async function keyPositions(page: Page) {
+  const { height } = (await taskbar(page).boundingBox())!
+  return {
+    full: { bottom: PHONE.viewport.height - height, gap: 0 },
+    fitted: { bottom: FITTED - height, gap: 0 },
+  }
+}
 
 test('a late keyboard lifts the keys and handle together', async ({ page }) => {
   await openDesktop(page)
+  const { full, fitted } = await keyPositions(page)
   expect(await fitKeyboard(page, FITTED)).toEqual(full)
   await expect.poll(() => fitKeyboard(page, FITTED)).toEqual(fitted)
   expect(await fitKeyboard(page, PHONE.viewport.height)).toEqual(full)
@@ -194,5 +205,6 @@ test('a late keyboard lifts the keys and handle together', async ({ page }) => {
 test('the keyboard fits at once with reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await openDesktop(page)
+  const { fitted } = await keyPositions(page)
   expect(await fitKeyboard(page, FITTED)).toEqual(fitted)
 })

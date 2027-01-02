@@ -1,3 +1,4 @@
+import type { ModifierMasks } from '../wm'
 import type { ConfigureSerial, WindowStateKeyValue } from '../wm/core'
 import type {
   CommittedWebGpuBufferSnapshot,
@@ -274,6 +275,7 @@ export type WorkerInMessage =
   | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardEnter
       readonly keys: readonly number[]
+      readonly modifiers: ModifierMasks
       readonly focusGen: number
     })
   | (InputTarget & {

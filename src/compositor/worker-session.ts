@@ -282,7 +282,7 @@ export class CompositorWorkerSession {
         this.#server?.setKeymap({ fdHandle: this.#registerKeymap(msg.handle), size: msg.size })
         return
       case WorkerInType.KeyboardEnter:
-        this.#enterKeyboard(msg, msg.keys, msg.focusGen)
+        this.#enterKeyboard(msg)
         return
       case WorkerInType.KeyboardModifiers:
         this.#inputTarget(msg)?.sendKeyboardModifiers(
@@ -297,7 +297,6 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.KeyboardLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendKeyboardLeave(msg.surfaceId)
-        this.#server?.notifyKeyboardFocus(null)
         return
       case WorkerInType.TextInputCommit:
         this.#inputTarget(msg)?.sendTextInputCommit(msg.commit, msg.focusGen)
@@ -381,11 +380,12 @@ export class CompositorWorkerSession {
     if (toplevel.incarnation === target.toplevelIncarnation) act(conn, toplevel)
   }
 
-  #enterKeyboard(target: InputTarget, keys: readonly number[], focusGen: number): void {
-    const conn = this.#inputTarget(target)
+  /** The protocol wants a client to have the selection by the time its keyboard enters. */
+  #enterKeyboard(msg: Extract<WorkerInMessage, { type: typeof WorkerInType.KeyboardEnter }>): void {
+    const conn = this.#inputTarget(msg)
     if (!conn) return
-    conn.sendKeyboardEnter(target.surfaceId, keys, focusGen)
-    this.#server?.notifyKeyboardFocus(target.connectionGen)
+    this.#server?.notifyKeyboardFocus(msg.connectionGen)
+    conn.sendKeyboardEnter(msg.surfaceId, msg.keys, msg.modifiers, msg.focusGen)
   }
 
   dispose(): void {

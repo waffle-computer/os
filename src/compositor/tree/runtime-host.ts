@@ -13,6 +13,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   type ConfigureSerial,
+  type HeldModifiers,
   type KeyForwardResultValue,
   type LayerEntry,
   type ResizeEdgeValue,
@@ -150,7 +151,8 @@ export class RuntimeCompositorHost {
   /** The focused window, until its app says whether one of its text fields takes typing. */
   #undecided: MountedWindow | null = null
   #inputEnabled = true
-  #keyboardEntered = false
+  /** Where the page hears the keys of the focused window, while its keyboard is entered. */
+  #keyboardDoc: Document | null = null
   #keyboardFocusGen = 0
   #hasSuspended = false
   /** A lock or move sent before the worker saw the swap belongs to the old view. */
@@ -189,7 +191,7 @@ export class RuntimeCompositorHost {
         const win = this.#focusedWayland
         if (
           this.#disposed ||
-          !this.#keyboardEntered ||
+          !this.#keyboardDoc ||
           !win ||
           win.connectionGen !== route.connectionGen ||
           win.surfaceId !== route.surfaceId ||
@@ -223,7 +225,7 @@ export class RuntimeCompositorHost {
 
     const createWorker =
       options.createWorker ??
-      (() => new Worker(new URL('../worker.ts', import.meta.url), { type: 'module' }))
+      (() => new Worker(new URL('../compositor-worker.ts', import.meta.url), { type: 'module' }))
     try {
       this.#worker = createWorker()
     } catch (error) {
@@ -416,14 +418,24 @@ export class RuntimeCompositorHost {
     )
   }
 
+  #liveMount(windowId: string): HTMLElement | undefined {
+    if (this.#disposed || !this.#inputEnabled) return
+    const win = this.#windowById.get(windowId)
+    if (!win?.mapped) return
+    const doc = win.surfaceHost.ownerDocument
+    if (this.#docs.isLive(doc) && this.#retiredHosts.get(win.surfaceHost) !== doc)
+      return win.surfaceHost
+  }
+
+  /** Only ordinary top levels have display sinks that can follow the mount to another document. */
+  canMoveWindow(windowId: string, mount: HTMLElement): boolean {
+    return !this.#stationary && this.#liveMount(windowId) === mount
+  }
+
   /** Whether `target` is the sole live IME field owned by `windowId` in its current live document. */
   ownsImeField(windowId: string, target: EventTarget | null): boolean {
-    if (this.#disposed || !this.#inputEnabled) return false
-    const win = this.#windowById.get(windowId)
-    if (!win || !win.mapped) return false
-    const doc = win.surfaceHost.ownerDocument
-    if (!this.#docs.isLive(doc) || this.#retiredHosts.get(win.surfaceHost) === doc) return false
-    return this.#ime.ownsField(windowId, target, doc)
+    const mount = this.#liveMount(windowId)
+    return mount !== undefined && this.#ime.ownsField(windowId, target, mount.ownerDocument)
   }
 
   get focusedWindowId(): string | null {
@@ -490,7 +502,7 @@ export class RuntimeCompositorHost {
     })
     if (enabled) {
       this.#ime.resume()
-      if (this.#focusedWayland && !this.#keyboardEntered)
+      if (this.#focusedWayland && !this.#keyboardDoc)
         this.#enterKeyboard(this.#focusedWayland, false)
       return
     }
@@ -588,17 +600,20 @@ export class RuntimeCompositorHost {
     if (this.#focusedWayland === next) {
       if (
         !next ||
-        (this.#keyboardEntered &&
+        (this.#keyboardDoc &&
           !this.#ime.isDead &&
           this.#ime.document === next.surfaceHost.ownerDocument)
       )
         return
     }
+    // Another desktop would not hear of their release.
+    const hearsRelease = this.#keyboardDoc === next?.surfaceHost.ownerDocument
+    const held = hearsRelease ? this.#keyboard.heldModifiers : undefined
     this.#leaveFocusedKeyboard()
     this.#focusedWayland = next
     if (!next) return
     this.#retiredHosts.delete(next.surfaceHost)
-    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
+    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus, held)
   }
 
   #leaveFocusedKeyboard(): void {
@@ -606,7 +621,7 @@ export class RuntimeCompositorHost {
       this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
       this.#releaseKeyboard()
     }
-    if (this.#focusedWayland && this.#keyboardEntered) {
+    if (this.#focusedWayland && this.#keyboardDoc) {
       this.#ime.leaveFocus()
       this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
@@ -614,11 +629,11 @@ export class RuntimeCompositorHost {
         surfaceId: this.#focusedWayland.surfaceId,
       })
     }
-    this.#keyboardEntered = false
+    this.#keyboardDoc = null
     this.#undecided = null
   }
 
-  #enterKeyboard(next: MountedWindow, takeFocus: boolean): void {
+  #enterKeyboard(next: MountedWindow, takeFocus: boolean, held?: HeldModifiers): void {
     const doc = next.surfaceHost.ownerDocument
     if (!this.#docs.watch(doc)) return
     const focusGen = ++this.#keyboardFocusGen
@@ -632,12 +647,14 @@ export class RuntimeCompositorHost {
       !this.#ime.beginFocus({ ...inputTarget(next), focusGen, windowId: next.windowId }, hostRoot)
     )
       return
-    this.#keyboardEntered = true
+    this.#keyboardDoc = doc
+    if (held) this.#keyboard.hold(held)
     this.#undecided = keepsTextField ? next : null
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       ...inputTarget(next),
       keys: this.#keyboard.heldKeycodes,
+      modifiers: this.#keyboard.modifiers,
       focusGen,
     })
     if (keepsTextField) {
@@ -650,7 +667,7 @@ export class RuntimeCompositorHost {
   }
 
   #liveFocusedWindow(): MountedWindow | null {
-    if (this.#disposed || !this.#inputEnabled || !this.#keyboardEntered) return null
+    if (this.#disposed || !this.#inputEnabled || !this.#keyboardDoc) return null
     const win = this.#focusedWayland
     if (!win) return null
     const doc = win.surfaceHost.ownerDocument
@@ -760,6 +777,10 @@ export class RuntimeCompositorHost {
   ): Promise<ClipboardExportResult> {
     if (!this.#inputEnabled) return Promise.resolve(INPUT_DISABLED)
     return this.#clipboard.confirm(writeClipboard)
+  }
+
+  discardPendingClipboardExport(): void {
+    if (this.#inputEnabled) this.#clipboard.discard()
   }
 
   dispose(): void {
@@ -1168,7 +1189,7 @@ export class RuntimeCompositorHost {
     return this.#windows.get(toplevelKey(connectionGen, parentToplevelId))?.windowId ?? null
   }
 
-  /** Edge-triggered: every request reaches the engine, which always answers with a configure. */
+  /** Collect state until mapping. Only maximize and fullscreen requests force a configure. */
   #requestToplevelState(
     connectionGen: number,
     toplevelId: number,
@@ -1234,7 +1255,7 @@ export class RuntimeCompositorHost {
   #canCross(): boolean {
     if (this.#disposed || !this.#inputEnabled || this.#pendingResumes || this.#heldWindowId)
       return false
-    if (!this.#focusedWayland || !this.#keyboardEntered || this.#keyboard.heldKeycodes.length)
+    if (!this.#focusedWayland || !this.#keyboardDoc || this.#keyboard.heldKeycodes.length)
       return false
     if (
       this.#ime.composing ||

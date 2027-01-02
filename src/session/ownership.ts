@@ -1,13 +1,13 @@
-import type { RootedFilesystem } from '@waffle-os/runtime'
+import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import {
   CONTROL,
   CURRENT,
+  FASTFETCH,
+  FASTFETCH_CONFIG_KEY,
   IMAGES,
   imagePath,
-  LEGACY_TREES,
   Mode,
-  SBIN,
-  TREES,
+  type Image,
   type Manifest,
 } from './catalog'
 import {
@@ -22,6 +22,7 @@ import {
   stat,
   sync,
 } from './disk'
+import { fixedLinks, retireImageLinks, imageLinks } from './image-links'
 import {
   directoriesChanged,
   generationPattern,
@@ -39,29 +40,6 @@ const EMPTY = '-'
 const holdPath = (id: string) => CONTROL + '/' + HOLD + id
 export const draftPath = (id: string) => CONTROL + '/' + DRAFT + id
 export const target = (id: string) => 'images/' + id
-const pointer = (name: string) => '/' + CURRENT + '/' + name
-
-async function fixed(
-  root: RootedFilesystem,
-  path: string,
-  create: boolean,
-  allowEmptyDir: boolean,
-): Promise<boolean> {
-  const entry = await stat(root, path)
-  if (entry?.kind === Kind.Link) {
-    if ((await link(root, path))?.target !== pointer(path)) throw conflict(path)
-    return false
-  }
-  if (!create) throw conflict(path)
-  if (entry) {
-    if (!allowEmptyDir || entry.kind !== Kind.Directory || (await names(root, path)).length) {
-      throw conflict(path)
-    }
-    await root.rmdir(path)
-  }
-  await root.symlink(pointer(path), path)
-  return true
-}
 
 function parseCurrentId(current: Awaited<ReturnType<typeof link>>): string | undefined {
   if (!current) return undefined
@@ -75,22 +53,11 @@ export async function selection(root: RootedFilesystem, bootstrap = false) {
   await directory(root, IMAGES, bootstrap)
   const current = await link(root, CURRENT)
   const id = parseCurrentId(current)
-  let migrated = false
-  for (const path of TREES) {
-    const fresh = bootstrap && !current
-    const migrateSbin = bootstrap && Boolean(current) && path === SBIN
-    const created = await fixed(root, path, fresh || migrateSbin, fresh)
-    if (created && migrateSbin) migrated = true
-  }
-  if (migrated) await sync(root)
+  await fixedLinks(root, bootstrap && !current)
   return { id, version: current?.version }
 }
 
-/**
- * Read-only validation before an offline `/home/user` reset. Accepts blank and pre-`.waffle`
- * disks, committed generations (including pre-`/sbin` workspaces without mutating `/sbin`), and
- * interrupted first bootstraps while rejecting malformed control or fixed-tree entries.
- */
+/** Check the selected image or interrupted bootstrap before an offline home reset. */
 export async function validateOfflineWorkspace(
   root: RootedFilesystem,
 ): Promise<{ readonly initialized: boolean }> {
@@ -99,22 +66,28 @@ export async function validateOfflineWorkspace(
   const id = parseCurrentId(await link(root, CURRENT))
   if (id) {
     await directory(root, IMAGES, false)
-    for (const path of LEGACY_TREES) await fixed(root, path, false, false)
-    if (await stat(root, SBIN)) await fixed(root, SBIN, false, false)
-    await readManifest(root, id)
+    await fixedLinks(root, false)
+    await selectedManifest(root, id)
     return { initialized: true }
   }
   if (await stat(root, IMAGES)) await directory(root, IMAGES, false)
-  for (const path of TREES) {
-    if (await stat(root, path)) await fixed(root, path, false, false)
-  }
+  await fixedLinks(root, false, true)
   return { initialized: true }
+}
+
+export async function selectedManifest(root: RootedFilesystem, id: string) {
+  const record = await readManifest(root, id)
+  await imageLinks(root, record)
+  return record
 }
 
 export async function pin(root: RootedFilesystem, record?: Manifest) {
   const current = await selection(root)
   if (current.id !== record?.generation) throw conflict(CURRENT)
-  if (current.id && JSON.stringify(await readManifest(root, current.id)) !== JSON.stringify(record))
+  if (
+    current.id &&
+    JSON.stringify(await selectedManifest(root, current.id)) !== JSON.stringify(record)
+  )
     throw conflict(CURRENT)
   return current
 }
@@ -122,29 +95,36 @@ export async function pin(root: RootedFilesystem, record?: Manifest) {
 async function journal(root: RootedFilesystem) {
   const pending = await link(root, PENDING)
   if (!pending) return
-  const [id, prior, ...extra] = pending.target.split('/')
+  const [id, prior, change, ...extra] = pending.target.split('/')
   if (
     !id ||
     !generationPattern.test(id) ||
     !prior ||
     extra.length ||
+    (change !== undefined && change !== FASTFETCH) ||
     prior === id ||
     (prior !== EMPTY && !generationPattern.test(prior))
   )
     throw conflict(PENDING)
-  return { id, prior: prior === EMPTY ? undefined : prior }
+  return { id, prior: prior === EMPTY ? undefined : prior, profileChanged: change === FASTFETCH }
 }
 
 export async function reserve(
   root: RootedFilesystem,
-  id: string,
+  record: Manifest,
   signal: AbortSignal,
-  prior?: string,
+  previous?: Manifest,
 ) {
+  const id = record.generation
   if ((await stat(root, draftPath(id))) || (await stat(root, imagePath(id))))
     throw conflict(imagePath(id))
   signal.throwIfAborted()
-  await root.symlink(id + '/' + (prior ?? EMPTY), PENDING)
+  // Recovery can retry after the discarded generation and its manifest are gone.
+  const change =
+    Boolean(previous?.payloads[FASTFETCH_CONFIG_KEY]) !==
+    Boolean(record.payloads[FASTFETCH_CONFIG_KEY])
+  const intent = id + '/' + (previous?.generation ?? EMPTY)
+  await root.symlink(change ? intent + '/' + FASTFETCH : intent, PENDING)
   await sync(root)
   signal.throwIfAborted()
   await root.mkdir(draftPath(id), { mode: Mode.Private })
@@ -174,6 +154,7 @@ async function reap(root: RootedFilesystem, path: string, signal: AbortSignal) {
 
 // Only the durable intent can authorize deletion. Keep it until the deletion itself is durable.
 export async function recover(
+  fs: Pick<RuntimeFilesystem, 'root'>,
   root: RootedFilesystem,
   selected: string | undefined,
   signal: AbortSignal,
@@ -186,9 +167,9 @@ export async function recover(
   const result = await root.reconcile(id)
   if (result.status === COMMITTED && selected !== id) throw conflict(CURRENT)
   signal.throwIfAborted()
+  const active = selected ? await selectedManifest(root, selected) : undefined
   if (selected === id) {
     await sync(root)
-    await readManifest(root, id)
     // Only the live publisher can supply the clean scan for this switch.
     if (prior && recheck) {
       if (!recheck.has(imagePath(prior))) throw conflict(PENDING)
@@ -208,6 +189,7 @@ export async function recover(
     }
   }
   signal.throwIfAborted()
+  await retireImageLinks(fs, root, active, pending.profileChanged)
   await root.unlink(PENDING)
   try {
     await sync(root)
@@ -239,29 +221,31 @@ export async function management(root: RootedFilesystem, selected: string | unde
 export type Confirmation = (paths: string[]) => Promise<boolean>
 export async function reviewRetirement(
   root: RootedFilesystem,
+  image: Image,
   record: Manifest,
   id: string,
   signal: AbortSignal,
 ) {
-  signal.throwIfAborted()
   await pin(root, record)
   if (id === record.generation) throw conflict(CURRENT)
   await identify(root, id)
   if (!(await stat(root, imagePath(id)))) return
-  const { paths, fingerprint } = await inspect(root, await readManifest(root, id), signal)
+  const previous = await readManifest(root, id)
+  const { paths, fingerprint } = await inspect(root, previous, image, signal)
   return { paths: paths.map((path) => '/' + imagePath(id) + path), fingerprint }
 }
 
 export async function retire(
   root: RootedFilesystem,
+  image: Image,
   record: Manifest,
   id: string,
   signal: AbortSignal,
   fingerprint: string | undefined,
 ) {
-  const current = await reviewRetirement(root, record, id, signal)
-  if (current?.fingerprint !== fingerprint) throw new Error('Files changed. Review them again.')
-  if (!current) return finishRetirement(root, id, signal)
+  const recheck = await reviewRetirement(root, image, record, id, signal)
+  if (fingerprint !== recheck?.fingerprint) throw new Error('Files changed. Review them again.')
+  if (!recheck) return finishRetirement(root, id, signal)
   return beginRetirement(root, id, signal)
 }
 

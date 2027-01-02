@@ -1,7 +1,8 @@
 import { expect, type Page } from '@playwright/test'
 import { installBinary, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
-import { card, glass, keys, openTerminals, PHONE, snapshot, swipeHandle } from './phone'
+import { taskbar } from './desktop-controls'
+import { appPill, card, glass, keys, openTerminals, PHONE, snapshot, swipeHandle } from './phone'
 import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -24,14 +25,14 @@ async function openKeyboard(page: Page): Promise<void> {
   await expect.poll(() => mainHeight(page)).toBe(FITTED)
 }
 
-/** Opens the overview from the pill and samples `<main>`, a window and its card in each frame. */
+/** Opens the overview from the taskbar and samples `<main>`, a window and its card in each frame. */
 function heightsWhileOpening(page: Page, frames: number) {
-  return page.evaluate(
-    async ({ frames, id }) => {
+  return appPill(page).evaluate(
+    async (button: HTMLElement, { frames, id }) => {
       const main = document.querySelector('main')!
       const front = document.querySelector<HTMLElement>(`.wos-overview [data-card-id="${id}"]`)!
       const app = document.querySelector<HTMLElement>(`[data-window-id="${id}"] .wos-win-body`)!
-      document.querySelector<HTMLElement>('.wos-top-bar [data-action="overview"]')!.click()
+      button.click()
       const samples: { main: number; app: number; card: number }[] = []
       for (let frame = 0; frame < frames; frame++) {
         await new Promise(requestAnimationFrame)
@@ -85,12 +86,14 @@ test('the overview opens at full height while the closing keyboard still covers 
   await openDesktop(page)
   const frame = windowFrame(page, FIRST_TERMINAL)
   const { y } = (await frame.boundingBox())!
+  const bar = (await taskbar(page).boundingBox())!
+  expect(bar.y + bar.height).toBe(FULL)
   const app = await frame.locator('.wos-win-body').evaluate((el: HTMLElement) => el.offsetHeight)
   await openKeyboard(page)
 
   const samples = await heightsWhileOpening(page, 5)
-  // The card shows the touch keys too, down to the bottom of the screen.
-  const full = { main: FULL, app, card: FULL - y }
+  // The card includes the touch keys and ends where the persistent taskbar begins.
+  const full = { main: FULL, app, card: bar.y - y }
   expect(samples).toEqual(samples.map(() => full))
   await expect(glass(page)).toBeVisible()
 

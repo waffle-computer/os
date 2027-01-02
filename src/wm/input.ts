@@ -10,7 +10,7 @@ import {
   type RightAltValue,
   type TypedKey,
 } from './keyboard-layout'
-import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
+import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from '../option-key'
 
 export const KeyForwardResult = {
   Ignored: 'ignored',
@@ -307,10 +307,49 @@ function shortcutLetterOf({ keyCode }: KeyEventLike): string | null {
   return isLetter ? String.fromCharCode(keyCode).toLowerCase() : null
 }
 
+/** The modifier keys that are down, and what they do. */
+export interface HeldModifiers {
+  readonly codes: readonly (readonly [code: string, evdev: number])[]
+  readonly masks: ModifierMasks
+}
+
+const COMMAND_CODES = ['MetaLeft', 'MetaRight']
+/** The keys that can have each modifier. Alt is also the key of the third level. */
+const MODIFIER_KEYS: readonly (readonly [bit: number, codes: readonly string[]])[] = [
+  [XkbModBit.Shift, ['ShiftLeft', 'ShiftRight']],
+  [XkbModBit.Control, ['ControlLeft', 'ControlRight']],
+  [XkbModBit.Mod1 | XkbModBit.Mod5, ['AltLeft', RIGHT_ALT_CODE]],
+  [XkbModBit.Mod4, COMMAND_CODES],
+]
+const MODIFIER_CODES = new Set(MODIFIER_KEYS.flatMap(([, codes]) => codes))
+
+const bitsOf = (modifiers: typeof MODIFIER_KEYS): number =>
+  modifiers.reduce((bits, [bit]) => bits | bit, 0)
+
+const withoutModifiers = (group: LayoutGroupValue): ModifierMasks => ({
+  depressed: 0,
+  latched: 0,
+  locked: 0,
+  group,
+})
+
 export interface KeyboardStateOptions {
   readonly isMac: boolean
   /** Whether what is typed goes into a text field, so Option types every character it can. */
   readonly takesText: () => boolean
+}
+
+/** What a press or release changes for an app. Each key is named by its evdev code. */
+interface KeyChange<Key> {
+  /** Keys that count as let go before this, since the browser would not tell of it. */
+  readonly ended: readonly number[]
+  readonly evdev: Key
+  readonly masks: ModifierMasks
+}
+
+export interface KeyPress extends KeyChange<number> {
+  /** Whether the key also counts as let go right after this. */
+  readonly isOver: boolean
 }
 
 /** The keys that are held, and what the keyboard types. */
@@ -318,9 +357,13 @@ export class KeyboardStateTracker {
   readonly layout: KeyboardLayout
   readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
+  /** The last key, if its press was over at once. Only its repeats are presses too. */
+  #repeatable: string | null = null
   /** What the right Alt key was at its last press, if the browser said so. */
   #rightAlt: RightAltValue | null = null
   #group: LayoutGroupValue = LayoutGroup.Typed
+  /** As of the last press or release. */
+  #masks = withoutModifiers(LayoutGroup.Typed)
 
   constructor(options: KeyboardStateOptions) {
     this.#options = options
@@ -331,17 +374,47 @@ export class KeyboardStateTracker {
     return Array.from(this.#heldCodes.values())
   }
 
+  get masks(): ModifierMasks {
+    return this.#masks
+  }
+
+  /**
+   * What can go along to the next window. Other keys stay behind: a Mac does not tell of their
+   * release while Command is down, so one could stay held for good.
+   */
+  get heldModifiers(): HeldModifiers {
+    const held = this.#modifiersWithKeys()
+    const codes = Array.from(this.#heldCodes).filter(([code]) => MODIFIER_CODES.has(code))
+    // A modifier from before the first press here has no key to let go of.
+    const depressed = this.#masks.depressed & bitsOf(held)
+    return { codes, masks: { ...this.#masks, depressed } }
+  }
+
+  #modifiersWithKeys(): typeof MODIFIER_KEYS {
+    return MODIFIER_KEYS.filter(([, codes]) => codes.some((code) => this.#heldCodes.has(code)))
+  }
+
+  /** Goes on with modifiers from before `releaseAll`. */
+  hold({ codes, masks }: HeldModifiers): void {
+    for (const [code, evdev] of codes) this.#heldCodes.set(code, evdev)
+    this.#masks = masks
+  }
+
   /** The layout has the character of the press by the time this returns. */
-  onKeyDown(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
-    if (event.repeat) return null
-    const { code, key } = event
+  onKeyDown(event: KeyEventLike): KeyPress | null {
+    const { code, key, repeat } = event
     const evdev = mapKeyboardCodeToEvdev(code)
-    if (evdev === null || this.#heldCodes.has(code)) return null
-    this.#heldCodes.set(code, evdev)
+    const isOver = this.#hidesRelease(event)
+    if (evdev === null || (repeat && !(isOver && code === this.#repeatable))) return null
+    if (!isOver && this.#heldCodes.has(code)) return null
+    const ended = this.#endHiddenReleases(event)
+    if (!isOver) this.#heldCodes.set(code, evdev)
+    if (!MODIFIER_CODES.has(code)) this.#repeatable = isOver ? code : null
     if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
     const masks = this.#pressKeypad(event, this.deriveModifiers(event))
     this.#group = this.layout.press(this.#typedKey(event, masks))
-    return { evdev, masks: { ...masks, group: this.#group } }
+    this.#masks = { ...masks, group: this.#group }
+    return { ended, evdev, masks: this.#masks, isOver }
   }
 
   /** Has the layout learn when the keypad types. Returns the modifiers with which it does. */
@@ -387,20 +460,53 @@ export class KeyboardStateTracker {
     return this.layout.shortcutCharacter(this.#typedKey(event, this.deriveModifiers(event)))
   }
 
-  onKeyUp(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
-    const evdev = this.#heldCodes.get(event.code)
-    if (evdev === undefined) return null
+  /**
+   * `evdev` is `null` for a key whose press was not told of here. It may still end a modifier that
+   * the press of another key told of.
+   */
+  onKeyUp(event: KeyEventLike): KeyChange<number | null> | null {
+    const evdev = this.#heldCodes.get(event.code) ?? null
     this.#heldCodes.delete(event.code)
-    return { evdev, masks: this.deriveModifiers(event) }
+    const before = this.#masks
+    this.#masks = this.#releaseModifiers(event)
+    const ended = this.#endHiddenReleases(event)
+    const { depressed, locked } = this.#masks
+    const hasSameMasks = depressed === before.depressed && locked === before.locked
+    if (evdev === null && ended.length === 0 && hasSameMasks) return null
+    return { ended, evdev, masks: this.#masks }
+  }
+
+  /**
+   * While Command is down, a Mac tells of no release but that of the modifier keys. An app repeats
+   * a held key until it hears of its release, so none counts as held then. The browser's repeats
+   * are presses instead, and end when the key is let go.
+   */
+  #hidesRelease({ code, metaKey }: KeyEventLike): boolean {
+    return this.#options.isMac && metaKey && !MODIFIER_CODES.has(code)
+  }
+
+  /** Ends the keys that were held before Command. Its own release does so if its press was missed. */
+  #endHiddenReleases({ code, metaKey }: KeyEventLike): readonly number[] {
+    if (!this.#options.isMac || !(metaKey || COMMAND_CODES.includes(code))) return []
+    const keys = Array.from(this.#heldCodes).filter(([held]) => !MODIFIER_CODES.has(held))
+    for (const [held] of keys) this.#heldCodes.delete(held)
+    return keys.map(([, evdev]) => evdev)
+  }
+
+  /** A release brings in no modifier. The event also has those that were left behind on entry. */
+  #releaseModifiers(event: KeyEventLike): ModifierMasks {
+    const known = MODIFIER_KEYS.filter(([bit]) => this.#masks.depressed & bit)
+    const allowed = bitsOf(known) | bitsOf(this.#modifiersWithKeys())
+    const masks = this.deriveModifiers(event)
+    return { ...masks, depressed: masks.depressed & allowed }
   }
 
   releaseAll(): { releasedKeycodes: number[]; masks: ModifierMasks } {
     const releasedKeycodes = Array.from(this.#heldCodes.values())
     this.#heldCodes.clear()
-    return {
-      releasedKeycodes,
-      masks: { depressed: 0, latched: 0, locked: 0, group: this.#group },
-    }
+    this.#repeatable = null
+    this.#masks = withoutModifiers(this.#group)
+    return { releasedKeycodes, masks: this.#masks }
   }
 
   deriveModifiers(event: KeyEventLike): ModifierMasks {
@@ -417,7 +523,7 @@ export class KeyboardStateTracker {
     if ((event.altKey && !isOption) || isHeld('AltLeft', RIGHT_ALT_CODE)) {
       depressed |= XkbModBit.Mod1
     }
-    if (event.metaKey || isHeld('MetaLeft', 'MetaRight')) depressed |= XkbModBit.Mod4
+    if (event.metaKey || isHeld(...COMMAND_CODES)) depressed |= XkbModBit.Mod4
 
     let locked = 0
     if (event.getModifierState('CapsLock')) locked |= XkbModBit.Lock

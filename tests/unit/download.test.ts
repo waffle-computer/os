@@ -1,4 +1,4 @@
-import type { PreparedReceipt } from '@waffle-os/runtime/programs'
+import { receipt } from './fixtures/receipt'
 import { afterEach, expect, test } from 'bun:test'
 import { Mode, PYTHON, PYTHON_STDLIB_KEY, type Image, type Unit } from '../../src/session/catalog'
 import { digest, encode } from '../../src/session/disk'
@@ -120,14 +120,15 @@ test.each([
 test('a digest mismatch on a complete body is not retried', async () => {
   const origin = serve(full)
   const name = 'probe'
+  const output = { bytes: BODY.length, sha256: '0'.repeat(64) }
   const unit = {
     name,
     family: name,
     base: false,
-    file: { path: '/usr/bin/' + name, mode: Mode.Executable, bytes: BODY.length, sha256: '0' },
+    file: { path: '/usr/bin/' + name, mode: Mode.Executable, ...output },
     links: [],
     payloads: [],
-    receipt: {} as PreparedReceipt,
+    receipt: receipt(output),
   } satisfies Unit
   const image = { urls: { [name]: origin.url } } as Partial<Image> as Image
   expect(await digest(BODY)).not.toBe(unit.file.sha256)
@@ -172,7 +173,7 @@ test('an already aborted signal never requests', async () => {
 test('verification keeps every library record and its bytes in archive order across turns', async () => {
   const extra = Array.from(
     { length: 600 },
-    (_, i) => [`Lib/item${i}.py`, `value = ${i}\n`] as const,
+    (_, i) => [`usr/local/lib/python3.15/item${i}.py`, `value = ${i}\n`] as const,
   )
   const entries = VALID_ENTRIES.concat(extra)
   const { compressed, descriptor } = buildTar(entries)

@@ -1,6 +1,4 @@
 export const BadgeTone = {
-  Neutral: 'neutral',
-  Accent: 'accent',
   Ok: 'ok',
   Warn: 'warn',
   Error: 'error',
@@ -20,8 +18,6 @@ export type TableCellContent = Node | string
 
 const DisplayClass = {
   Badge: 'wos-tui-badge',
-  BadgeNeutral: 'wos-tui-badge-neutral',
-  BadgeAccent: 'wos-tui-badge-accent',
   BadgeOk: 'wos-tui-badge-ok',
   BadgeWarn: 'wos-tui-badge-warn',
   BadgeError: 'wos-tui-badge-error',
@@ -38,8 +34,6 @@ const DisplayClass = {
 } as const
 
 const BADGE_TONE_CLASS: Readonly<Record<BadgeToneValue, string>> = {
-  [BadgeTone.Neutral]: DisplayClass.BadgeNeutral,
-  [BadgeTone.Accent]: DisplayClass.BadgeAccent,
   [BadgeTone.Ok]: DisplayClass.BadgeOk,
   [BadgeTone.Warn]: DisplayClass.BadgeWarn,
   [BadgeTone.Error]: DisplayClass.BadgeError,
@@ -67,19 +61,15 @@ function prefersReducedMotion(doc: Document): boolean {
   return view.matchMedia(REDUCED_MOTION_QUERY).matches
 }
 
-/** Create an WOS monospace badge pill with an optional semantic fill tone. */
-export function createBadge(
-  doc: Document,
-  text: string,
-  tone: BadgeToneValue = BadgeTone.Neutral,
-): HTMLSpanElement {
+/** Label a diagnostic result in its status color. */
+export function createBadge(doc: Document, text: string, tone: BadgeToneValue): HTMLSpanElement {
   const badge = doc.createElement('span')
   badge.className = `${DisplayClass.Badge} ${BADGE_TONE_CLASS[tone]}`
   badge.textContent = text
   return badge
 }
 
-/** Create an WOS alert banner with offset block shadow and optional status bar. */
+/** Render a firmware message as plain text. */
 export function createAlertBanner(
   doc: Document,
   text: string,

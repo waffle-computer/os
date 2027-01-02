@@ -3,7 +3,7 @@ import { sha256Hex } from '../../../scripts/release-pin'
 import { PYTHON_STDLIB_KEY, type Image } from '../../../src/session/catalog'
 import { encode } from '../../../src/session/disk'
 import { fixture } from '../fixture'
-import { buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './python-archive'
+import { buildTar, PYTHON_PATH, VALID_ENTRIES } from './python-archive'
 
 const catalog = await manifest()
 export const GREP = 'grep'
@@ -12,7 +12,7 @@ export const ALIAS = '/bin/grep'
 export const MOVED = 'home/user/search'
 export const FAILED = 'data:,'
 const { descriptor, dataUrl: archiveUrl } = buildTar(VALID_ENTRIES)
-export { archiveUrl, descriptor, PYTHON_ARGV0 }
+export { archiveUrl, descriptor, PYTHON_PATH }
 
 export function setPayloadUrl(image: Image, key: string, url: string) {
   const target = image.payloads[key]

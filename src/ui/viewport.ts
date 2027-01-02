@@ -1,5 +1,3 @@
-import { FormFactor } from '../wm'
-
 const NORMAL_SCALE = 1.01
 const TEXT_FIELD = 'input, textarea'
 const TRAVEL = '--wos-keyboard-travel'
@@ -14,7 +12,11 @@ interface ViewportElements {
 }
 
 /** Safari can pause drawing while the keyboard rises. Advance at most one step per draw. */
-function followKeyboard({ main, stage, touchKeys }: ViewportElements, signal: AbortSignal) {
+function followKeyboard(
+  { main, stage, touchKeys }: ViewportElements,
+  isMobile: () => boolean,
+  signal: AbortSignal,
+) {
   const view = main.ownerDocument.defaultView!
   const stageTravel = stage.style.getPropertyValue(TRAVEL)
   const keysTravel = touchKeys.style.getPropertyValue(TRAVEL)
@@ -34,8 +36,7 @@ function followKeyboard({ main, stage, touchKeys }: ViewportElements, signal: Ab
     if (remaining) draw(0)
   }
   signal.addEventListener('abort', stop, { once: true })
-  const enabled = () =>
-    !reduced.matches && !touchKeys.hidden && main.dataset.formFactor === FormFactor.Mobile
+  const enabled = () => !reduced.matches && !touchKeys.hidden && isMobile()
   const step = (now: number) => {
     if (signal.aborted) return
     frame = null
@@ -71,6 +72,7 @@ function editing(doc: Document): boolean {
 export function fitViewport(
   elements: ViewportElements,
   onFit: () => void,
+  isMobile: () => boolean,
   signal: AbortSignal,
 ): void {
   signal.throwIfAborted()
@@ -83,7 +85,7 @@ export function fitViewport(
     return
   }
   const { maxHeight, top } = style
-  const follow = followKeyboard(elements, signal)
+  const follow = followKeyboard(elements, isMobile, signal)
   const covered = () => viewport.height < doc.documentElement.clientHeight
   const fit = () => {
     if (signal.aborted || viewport.scale > NORMAL_SCALE) return

@@ -1,119 +1,79 @@
-import '@fontsource-variable/jetbrains-mono'
-import { BOOT_MENU_VALUE, BOOT_QUERY_PARAM } from '../bootloader/contract'
-import { reloadPage } from '../session/reload'
-import { describe } from '../session/storage'
-import type { ShellModeValue } from '../wm'
-import { setController } from './controller'
+import type { ClipboardExportResult } from '../compositor/host'
+import { openWaylandRuntime } from '../session/wayland'
+import { ShellMode } from '../shell-mode'
+import { LayerKind, type LayoutModeValue } from '../wm'
 import { defaultParts } from './defaults'
-import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
-import { createShellHost } from './page-host'
+import { DesktopStage, type DesktopOptions } from './desktop-stage'
+import type { DesktopParts, ShellTarget } from './host'
 import { storedCardLook } from './shell/card-look'
-import { resolveShellMode } from './shell/mode'
+import type { DesktopPresentation } from './shell/ui'
+import { FIRST_TERMINAL_TITLE } from './terminals'
+import './desktop.css'
 
-export {
-  desktopSnapshot,
-  exportClipboard,
-  importClipboard,
-  moveWaylandWindow,
-  openNewTerminal,
-  setLayoutMode,
-  visibleLines,
-} from './controller'
+export type { DesktopOptions, DesktopPresentation }
 
-interface PageOptions
-  extends
-    Pick<ShellOptions, 'titleBarHeightPx' | 'onPresentationError' | 'terminalAppearance'>,
-    Partial<ShellParts> {
-  readonly present?: (
-    host: ShellHost,
-    slots: ShellSlots,
-    parts: ShellParts,
-    signal: AbortSignal,
-  ) => void
-}
+let active: DesktopStage | undefined
 
-async function navigateToBootMenu(host: ShellHost): Promise<void> {
-  await host.shutdown()
-  const next = new URL(location.href)
-  next.searchParams.set(BOOT_QUERY_PARAM, BOOT_MENU_VALUE)
-  await reloadPage(
-    next.href === location.href ? () => location.reload() : () => location.assign(next.href),
-  )
-}
-
-function reportBootMenuFailure(error: unknown): void {
-  const panic = document.querySelector<HTMLElement>('#panic')
-  if (!panic) return
-  panic.hidden = false
-  panic.textContent = `Could not open boot menu\n${describe(error)}`
-}
-
-/** Only the bundled page owns these selectors, mode preference, title and browser driver. */
-export async function desktop(
-  mode: ShellModeValue = resolveShellMode(location.search, () => localStorage),
-  {
-    titleBarHeightPx,
-    terminalAppearance,
-    onPresentationError,
-    present,
-    ...overrides
-  }: PageOptions = {},
-): Promise<void> {
-  const roots = {
-    main: document.querySelector<HTMLElement>('main')!,
-    stage: document.querySelector<HTMLElement>('#desktop-stage')!,
-    console: document.querySelector<HTMLElement>('#console')!,
-    terminal: document.querySelector<HTMLElement>('#terminal')!,
-  }
-  const slots = {
-    touchKeys: document.querySelector<HTMLElement>('#keys')!,
-    status: document.querySelector<HTMLElement>('[role="status"]')!,
-  }
-  const look = storedCardLook(() => localStorage)
-  let openingBootMenu = false
-  const openBootMenu = () => {
-    if (openingBootMenu) return
-    openingBootMenu = true
-    void navigateToBootMenu(host).catch((error: unknown) => {
-      openingBootMenu = false
-      reportBootMenuFailure(error)
-    })
-  }
-  const host = createShellHost(
-    {
-      roots,
-      mode,
-      titleBarHeightPx,
-      terminalAppearance,
-      pageKeys: true,
-      onPresentationError,
-      onBootMenu: openBootMenu,
-      cardLook: look.read(),
-      onCardLookChange: (value) => look.remember(value),
+/** A windowed shell. Embedders may supply their own controls and card preferences. */
+export function desktopTarget(presentation?: DesktopPresentation, options: DesktopOptions = {}) {
+  return {
+    mode: ShellMode.Desktop,
+    desktop: { firstWindowTitle: FIRST_TERMINAL_TITLE, openWayland: openWaylandRuntime },
+    defaults: defaultParts,
+    create(context) {
+      const { signal } = context
+      signal.throwIfAborted()
+      const look = context.pageKeys ? storedCardLook(() => localStorage) : undefined
+      const stage = new DesktopStage(context, presentation, {
+        titleBarHeightPx: presentation?.titleBarHeightPx ?? options.titleBarHeightPx,
+        cardLook: options.cardLook ?? look?.read(),
+        onCardLookChange: options.onCardLookChange ?? look?.remember.bind(look),
+      })
+      active = stage
+      signal.addEventListener(
+        'abort',
+        () => {
+          if (active === stage) active = undefined
+        },
+        { once: true },
+      )
+      return stage
     },
-    { conceal: Boolean(present) },
-  )
-  const previous = document.title
-  try {
-    host.subscribeTitle((suffix) => {
-      document.title = suffix ? `Waffle OS · ${suffix}` : 'Waffle OS'
-    })
-    host.signal.addEventListener(
-      'abort',
-      () => {
-        setController(undefined)
-        document.title = previous
-      },
-      { once: true },
-    )
-    const parts = { ...defaultParts, ...overrides }
-    if (present) present(host, slots, parts, host.signal)
-    else host.attach(slots, parts)
-    await host.start()
-    if (!host.signal.aborted) setController(host.controller())
-  } catch (error) {
-    const failed = host.takeFailedStart()
-    await host.shutdown()
-    throw failed ?? error
+  } satisfies ShellTarget<DesktopParts>
+}
+
+/** The browser driver follows the stage across presentation swaps. */
+export const setLayoutMode = (mode: LayoutModeValue): void => active?.wm.setLayout(mode)
+export const openNewTerminal = (): Promise<string | null> =>
+  active?.terminals.open() ?? Promise.resolve(null)
+export const moveWaylandWindow = (windowId: string, outputId: string): Promise<boolean> =>
+  active?.waylandTransfers.move(windowId, outputId) ?? Promise.resolve(false)
+export const importClipboard = (text: string | null): void =>
+  active?.compositor?.importHostClipboardText(text)
+export function exportClipboard(
+  write?: (text: string) => Promise<void>,
+): Promise<ClipboardExportResult> {
+  if (!active) return Promise.resolve({ ok: false, error: 'Desktop unavailable' })
+  if (!active.compositor) return Promise.resolve({ ok: false, error: 'Compositor unavailable' })
+  return active.compositor.exportSelectionToHostClipboard(write)
+}
+
+export function desktopSnapshot() {
+  if (!active) return
+  const { wm, compositor } = active
+  const connection = compositor?.focusedConnectionGen ?? null
+  const cursor = connection === null ? undefined : compositor?.getAppliedCursor(connection)
+  const { engine } = wm
+  return {
+    layout: wm.layout,
+    focusedId: engine.focusedId,
+    windowIds: engine.windowIds,
+    overviewOpen: engine.layers.some((layer) => layer.kind === LayerKind.Overview),
+    cursorCss: cursor?.css ?? null,
+    cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
+    imeEnabled: compositor?.imeActive ?? false,
+    popupCount: compositor?.popupCount ?? 0,
+    waylandSurfaces: compositor?.surfaceCount ?? 0,
+    gpuBindings: compositor?.gpuBindingCount ?? 0,
   }
 }

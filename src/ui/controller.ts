@@ -1,51 +1,20 @@
-import type { ClipboardExportResult } from '../compositor/host'
-import type { LayoutModeValue, ShellModeValue } from '../wm'
-
-/** What the running shell looks like, for browser tests. */
-export interface ShellSnapshot {
-  readonly shell: ShellModeValue
-  readonly layout: LayoutModeValue
-  readonly focusedId: string | null
-  readonly windowIds: readonly string[]
-  /** What the system writes is what the user sees: Console mode's terminal, or the stage's text. */
-  readonly consoleInFront: boolean
-  /** The phone overview of app cards is open. */
-  readonly overviewOpen: boolean
-  readonly cursorCss: string | null
-  readonly cursorHotspot: { readonly x: number; readonly y: number } | null
-  readonly imeEnabled: boolean
-  readonly popupCount: number
-  readonly waylandSurfaces: number
-  readonly gpuBindings: number
-}
-
-/** The running shell's test surface; the desktop chunk re-exports the functions below. */
-export interface ShellController {
+/** Only the page's selected stage can supply terminal output to the browser driver. */
+interface PageController {
   visibleLines(): readonly string[]
-  setLayout(mode: LayoutModeValue): void
-  openTerminal(): Promise<string | null>
-  moveWaylandWindow(windowId: string, outputId: string): Promise<boolean>
-  exportClipboard(write?: (text: string) => Promise<void>): Promise<ClipboardExportResult>
-  importClipboard(text: string | null): void
-  snapshot(): ShellSnapshot
 }
 
-const UNAVAILABLE: ClipboardExportResult = { ok: false, error: 'Desktop unavailable' }
+let active: PageController | undefined
 
-let active: ShellController | undefined
-
-export function setController(controller: ShellController | undefined): void {
+export function setController(controller: PageController, signal: AbortSignal): void {
+  signal.throwIfAborted()
   active = controller
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (active === controller) active = undefined
+    },
+    { once: true },
+  )
 }
 
 export const visibleLines = (): readonly string[] => active?.visibleLines() ?? []
-export const setLayoutMode = (mode: LayoutModeValue): void => active?.setLayout(mode)
-export const openNewTerminal = (): Promise<string | null> =>
-  active?.openTerminal() ?? Promise.resolve(null)
-export const moveWaylandWindow = (windowId: string, outputId: string): Promise<boolean> =>
-  active?.moveWaylandWindow(windowId, outputId) ?? Promise.resolve(false)
-export const exportClipboard = (
-  write?: (text: string) => Promise<void>,
-): Promise<ClipboardExportResult> => active?.exportClipboard(write) ?? Promise.resolve(UNAVAILABLE)
-export const importClipboard = (text: string | null): void => active?.importClipboard(text)
-export const desktopSnapshot = (): ShellSnapshot | undefined => active?.snapshot()

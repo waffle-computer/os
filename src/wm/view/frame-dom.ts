@@ -1,5 +1,6 @@
 import { WindowKind, type WindowKindValue } from '../contract'
 import type { WindowView } from '../engine/frame'
+import type { Point } from '../engine/geometry'
 import { releaseDecoration, type FrameNodes } from './frame-parts'
 
 const FrameClass = {
@@ -18,6 +19,7 @@ export function isElement(target: EventTarget | null): target is Element {
 }
 
 const TITLE_HEIGHT = '--wos-title-height'
+const WINDOW_LEVEL = '--wos-window-level'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
  * only re-composites the window's shadow.
@@ -27,6 +29,7 @@ const NO_WILL_CHANGE = ''
 
 /** Kind classes mark live windows only; a closing frame drops its class. */
 const KIND_CLASSES: Readonly<Record<WindowKindValue, string>> = {
+  [WindowKind.App]: 'wos-app-window',
   [WindowKind.Wayland]: 'wayland-window',
   [WindowKind.Terminal]: 'wos-terminal-window',
 }
@@ -48,9 +51,31 @@ export function buildFrame(doc: Document, view: WindowView, mount: HTMLElement):
   return { frame, bar, body, grips, mount, view: null, decoration: null, retired: false }
 }
 
+/** The mount's logical corner before scrolling, independent of a slide or hidden frame's CSS. */
+export function mountOrigin(
+  layer: HTMLElement,
+  { frame, body, mount }: FrameNodes,
+  rect: Point,
+): Point {
+  const origin = layer.getBoundingClientRect()
+  // Each offset starts inside its parent's border. Terminal bodies reserve a grid stroke.
+  const bodyX = origin.left + rect.x + frame.clientLeft + body.offsetLeft
+  const bodyY = origin.top + rect.y + frame.clientTop + body.offsetTop
+  return {
+    x: bodyX + body.clientLeft + mount.offsetLeft,
+    y: bodyY + body.clientTop + mount.offsetTop,
+  }
+}
+
 function writeAppId(frame: HTMLElement, appId: string): void {
   if (appId) frame.dataset.appId = appId
   else delete frame.dataset.appId
+}
+
+// WebKit can keep the active field inside a window after visibility changes.
+export function blurWithin(frame: HTMLElement) {
+  const active = frame.ownerDocument.activeElement as HTMLElement | null
+  if (frame.contains(active) && typeof active?.blur === 'function') active.blur()
 }
 
 /**
@@ -63,7 +88,7 @@ export function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
   if (prev?.maximized !== view.maximized)
     frame.classList.toggle(FrameClass.Maximized, view.maximized)
-  if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
+  if (prev?.zIndex !== view.zIndex) frame.style.setProperty(WINDOW_LEVEL, String(view.zIndex))
   if (prev?.interacting !== view.interacting) {
     frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
   }
@@ -97,6 +122,8 @@ export function detach(nodes: FrameNodes): void {
  * frame closed mid-drag gives up its compositor layer for the exit fade.
  */
 export function retire(frame: HTMLElement, kind: WindowKindValue): void {
+  // The successor can take focus before inert blurs the outgoing client or its title bar.
+  blurWithin(frame)
   frame.style.willChange = NO_WILL_CHANGE
   delete frame.dataset.windowId
   frame.inert = true

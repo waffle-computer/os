@@ -1,11 +1,15 @@
-import type { TouchKeysBuilder } from './accessory'
+import type { DesktopBoot } from '../session/session'
+import type { ShellMode } from '../shell-mode'
 import type { TerminalAppearance } from '../terminal/appearance'
-import type { ModeParts } from './shell/parts'
-import type { CardLookValue, EngineInit, ShellModeValue, WmParts } from '../wm'
-import type { PromptPresentation } from './prompt-view'
+import type { WmParts } from '../wm'
+import type { TouchKeysBuilder } from './accessory'
 import { createShellHost as createPage } from './page-host'
+import type { PromptPresentation } from './prompt-view'
+import type { ConsoleBuilder, DesktopModeParts } from './shell/parts'
+import type { Stage, StageContext } from './stage'
 
 export type { TerminalAppearance, TerminalPalette } from '../terminal/appearance'
+export type { Stage, StageBinding, StageContext } from './stage'
 
 /** Stable resource area. The host borrows these nodes until shutdown. */
 export interface ShellRoots {
@@ -15,12 +19,10 @@ export interface ShellRoots {
   readonly terminal: HTMLElement
 }
 
-export interface ShellOptions extends Pick<EngineInit, 'titleBarHeightPx'> {
+export interface ShellOptions<P extends ShellParts> {
   readonly roots: ShellRoots
-  readonly mode: ShellModeValue
+  readonly target: ShellTarget<P>
   readonly terminalAppearance?: TerminalAppearance
-  readonly cardLook?: CardLookValue
-  onCardLookChange?(look: CardLookValue): void
   /** A mounted view failed after attach returned. It has retired and a replacement may attach. */
   onPresentationError?(cause: unknown): void
   /** Optional pre-boot firmware menu entry shown on the Halted banner. */
@@ -35,13 +37,31 @@ export interface ShellSlots {
   readonly status: HTMLElement
 }
 
-export interface ShellParts extends ModeParts, Pick<WmParts, 'frame' | 'dragHint' | 'picker'> {
+export interface ShellParts {
   readonly prompts: PromptPresentation
   readonly touchKeys: TouchKeysBuilder
 }
 
-export interface ShellHost {
-  attach(slots: ShellSlots, parts: ShellParts, signal?: AbortSignal): { dispose(): void }
+export interface DesktopParts
+  extends
+    ShellParts,
+    DesktopModeParts,
+    Pick<WmParts, 'frame' | 'dragHint' | 'picker' | 'animate'> {}
+
+export interface ConsoleParts extends ShellParts {
+  readonly consoleMode: ConsoleBuilder
+}
+
+export type ShellTarget<P extends ShellParts> = {
+  readonly defaults: P
+  create(context: StageContext): Stage<P>
+} & (
+  | { readonly mode: typeof ShellMode.Console; readonly desktop?: never }
+  | { readonly mode: typeof ShellMode.Desktop; readonly desktop: DesktopBoot }
+)
+
+export interface ShellHost<P extends ShellParts> {
+  attach(slots: ShellSlots, parts: P, signal?: AbortSignal): { dispose(): void }
   /** Resolves once boot is requested or a recoverable load error has been presented. */
   start(): Promise<void>
   /** Replace all terminal overrides. Omit the argument to restore the stock font and palette. */
@@ -50,4 +70,5 @@ export interface ShellHost {
   shutdown(): Promise<void>
 }
 
-export const createShellHost: (options: ShellOptions) => ShellHost = createPage
+export const createShellHost: <P extends ShellParts>(options: ShellOptions<P>) => ShellHost<P> =
+  createPage

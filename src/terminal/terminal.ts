@@ -1,79 +1,28 @@
-import { Terminal } from 'ghostty-webgpu'
+import { Terminal, type GhosttyWebGpuTerminalOptions } from 'ghostty-webgpu'
 import bridgeFile from 'ghostty-webgpu/bridge.wasm?url'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
 import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles, type FetchFile } from './asset'
-import { TerminalStyles, type ResolvedTerminalAppearance } from './appearance'
-import { connectInput, type TerminalPort } from './input'
-import { TerminalPicture } from './picture'
+import { TerminalStyles } from './appearance'
+import { PreparedTerminal, Proposals, type TerminalGeometry } from './parser'
+import { mountView, type ViewCallbacks, type MirrorStart } from './view'
 
-const BULK = 4096
+export type { PreparedTerminal } from './parser'
+
 const DENY = 'denied'
-const READY = 'ready'
 
-interface Callbacks extends TerminalPort {
+type RendererMode = GhosttyWebGpuTerminalOptions['rendererMode']
+
+interface Callbacks extends ViewCallbacks {
+  readonly initial: TerminalGeometry
   readonly styles?: TerminalStyles
+  readonly rendererMode?: RendererMode
   /** A terminal that is already in the container. Without it, a new one is made. */
   readonly prepared?: PreparedTerminal
   /** Ends the downloads for a new terminal. */
   readonly signal?: AbortSignal
   /** Downloads the emulator. The page can have asked for it already. */
   readonly request?: FetchFile
-  resize(cols: number, rows: number): void
-}
-
-function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, unbind: () => void) {
-  const { columns, rows } = terminal.geometry()
-  callbacks.resize(columns, rows)
-  let previousCols = columns
-  let previousRows = rows
-  const size = terminal.onResize(({ cols, rows }) => {
-    if (cols === previousCols && rows === previousRows) return
-    previousCols = cols
-    previousRows = rows
-    callbacks.resize(cols, rows)
-  })
-  const input = connectInput(terminal, callbacks)
-  const picture = new TerminalPicture(terminal, () => mount, callbacks.report)
-  return {
-    ...input,
-    get mount() {
-      return mount
-    },
-    async moveTo(parent: HTMLElement, signal: AbortSignal) {
-      await terminal.moveTo(parent, { signal })
-      mount = parent
-    },
-    async prepare() {
-      if ((await terminal.prepareSurface()) !== READY)
-        throw new Error('Terminal surface unavailable')
-    },
-    release: () => picture.release(),
-    show: () => picture.show(),
-    geometry: () => terminal.geometry(),
-    clear: () => {
-      input.keys.reset()
-      terminal.reset()
-    },
-    notice(text: string) {
-      terminal.write(`\r\n${text}\r\n`)
-      picture.refreshText()
-    },
-    async write(bytes: Uint8Array) {
-      if (bytes.length >= BULK) await terminal.writeBatched(bytes)
-      else terminal.write(bytes)
-      picture.refreshText()
-    },
-    visibleLines: () => terminal.visibleLines(),
-    dispose() {
-      unbind()
-      picture.dispose()
-      input.dispose()
-      size.dispose()
-      terminal.clear()
-      terminal.dispose()
-    },
-  }
 }
 
 let emulator: Promise<GhosttyRuntime> | undefined
@@ -96,36 +45,65 @@ function sharedEmulator(signal?: AbortSignal, request?: FetchFile): Promise<Ghos
   return emulator
 }
 
-/** A terminal that draws in `mount` and belongs to nothing yet. */
-export interface PreparedTerminal {
-  readonly mount: HTMLElement
-  readonly terminal: Terminal
-  readonly appearance: ResolvedTerminalAppearance
+/** Open a blank parser or resume a snapshot without overriding its grid or colors. */
+async function create(
+  mount: HTMLElement,
+  styles: TerminalStyles,
+  {
+    signal,
+    request,
+    rendererMode,
+    initial,
+  }: Partial<Pick<Callbacks, 'signal' | 'request' | 'rendererMode' | 'initial'>>,
+  start?: MirrorStart,
+) {
+  signal?.throwIfAborted()
+  const appearance = styles.snapshot()
+  const { font, theme } = appearance
+  const sizes = initial && new Proposals(initial, start?.proposal)
+  const state = start?.frame.state
+  const size = start?.frame ?? initial
+  const grid = size && { columns: size.cols, rows: size.rows }
+  const defaults = state ? {} : { theme, grid }
+  // Not awaited first, so that the renderer downloads while the emulator does.
+  const terminal = await Terminal.create({
+    autoFit: sizes?.offer,
+    serializable: Boolean(initial),
+    state,
+    rendererMode,
+    appearance: { ...defaults, font, backgroundOpacity: 0 },
+    clipboardWrite: () => DENY,
+    runtime: { kind: 'borrowed', runtime: sharedEmulator(signal, request) },
+  })
+  const { columns, rows } = terminal.appearance.grid
+  const prepared = new PreparedTerminal(
+    mount,
+    terminal,
+    appearance,
+    styles,
+    sizes ?? new Proposals({ cols: columns, rows }),
+    start?.grant,
+  )
+  try {
+    await prepared.open(signal)
+    if (start && !prepared.matches(start.frame)) throw new Error('Unexpected terminal state size')
+    return prepared
+  } catch (error) {
+    prepared.dispose()
+    throw error
+  }
 }
 
 /** Downloads what every terminal needs, and sets one up to draw in `mount`. */
-export async function prepareTerminal(
+export function prepareTerminal(
   mount: HTMLElement,
   styles: TerminalStyles,
   signal?: AbortSignal,
   request?: FetchFile,
+  initial?: TerminalGeometry,
 ): Promise<PreparedTerminal> {
-  const appearance = styles.snapshot()
-  const { font, theme } = appearance
-  // Not awaited first, so that the renderer downloads while the emulator does.
-  const terminal = await Terminal.create({
-    appearance: { font, theme, backgroundOpacity: 0 },
-    clipboardWrite: () => DENY,
-    runtime: { kind: 'borrowed', runtime: sharedEmulator(signal, request) },
-  })
-  try {
-    terminal.setAccessibleLabel('Waffle OS terminal')
-    await terminal.open(mount)
-  } catch (error) {
-    terminal.dispose()
-    throw error
-  }
-  return { mount, terminal, appearance }
+  // A standalone preview has no session. Ghostty owns its fit.
+  return create(mount, styles, { signal, request, initial })
 }
 
 /** Until a terminal that moved has the size of its new place. A hidden page lays nothing out. */
@@ -140,17 +118,16 @@ function resized({ ownerDocument: doc }: HTMLElement): Promise<void> | void {
 
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
   const styles = callbacks.styles ?? new TerminalStyles()
-  const { prepared } = callbacks
-  if (prepared) await resized(container)
-  const { terminal, appearance } =
-    prepared ?? (await prepareTerminal(container, styles, callbacks.signal, callbacks.request))
-  let unbind: (() => void) | undefined
+  const initial = callbacks.prepared ?? (await create(container, styles, callbacks))
   try {
-    unbind = styles.bind(terminal, appearance)
-    return connect(terminal, callbacks, container, unbind)
+    if (callbacks.prepared) await resized(container)
+    callbacks.signal?.throwIfAborted()
+    const { request, rendererMode, initial: origin } = callbacks
+    return mountView(initial, callbacks, (mount, start, signal) =>
+      create(mount, styles, { request, rendererMode, initial: origin, signal }, start),
+    )
   } catch (error) {
-    unbind?.()
-    terminal.dispose()
+    initial.dispose()
     throw error
   }
 }

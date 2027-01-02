@@ -58,6 +58,11 @@ export class HostClipboard {
     this.#generation++
     for (const waiter of this.#waiters.values()) waiter(CANCELLED)
     this.#waiters.clear()
+    this.discard()
+  }
+
+  /** Decline this copy without cancelling unrelated selection reads. */
+  discard(): void {
     if (this.#text === null) return
     this.#text = null
     this.#pending?.(false)
@@ -82,7 +87,10 @@ export class HostClipboard {
   }
 
   async export(write = writeText): Promise<ClipboardExportResult> {
-    const generation = this.#generation
+    // A fresh request supersedes the previous buttons and any write still awaiting the browser.
+    const generation = ++this.#generation
+    this.discard()
+    if (generation !== this.#generation) return CANCELLED
     const read = await this.read()
     if (generation !== this.#generation) return CANCELLED
     if (!read.ok || read.text === undefined) {
@@ -102,10 +110,11 @@ export class HostClipboard {
     ask: boolean,
   ): Promise<ClipboardExportResult> {
     const generation = this.#generation
+    const current = () => generation === this.#generation && (ask || this.hasPending)
     try {
       await writer(text)
     } catch (error) {
-      if (generation !== this.#generation) return CANCELLED
+      if (!current()) return CANCELLED
       const denied = isGestureDenial(error)
       if (denied && ask) {
         this.#text = text
@@ -119,9 +128,8 @@ export class HostClipboard {
         error: error instanceof Error ? error.message : String(error),
       }
     }
-    if (generation !== this.#generation) return CANCELLED
-    this.#text = null
-    this.#pending?.(false)
+    if (!current()) return CANCELLED
+    this.discard()
     this.#status?.('Copied Wayland selection to clipboard.')
     return { ok: true, text }
   }

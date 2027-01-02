@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { loadDesktopModule, windowFrame } from './desktop'
+import { task } from './desktop-controls'
 
 /** A phone's screen: touch, and narrow enough to show one app at a time. */
 export const PHONE = { hasTouch: true, viewport: { width: 390, height: 844 } }
@@ -39,7 +40,7 @@ export const handle = (page: Page) => page.locator('.wos-home-handle')
 export const glass = (page: Page) => page.locator('.wos-overview')
 export const card = (page: Page, id: string) => glass(page).locator(`[data-card-id="${id}"]`)
 export const keys = (page: Page) => page.getByRole('group', { name: 'Terminal keys' })
-export const appPill = (page: Page) => page.locator('.wos-top-bar [data-action="overview"]')
+export const appPill = (page: Page) => task(page, 'App overview')
 
 export async function centre(locator: Locator): Promise<Point> {
   const box = (await locator.boundingBox())!

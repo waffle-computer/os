@@ -1,15 +1,19 @@
+import { receipt } from './fixtures/receipt'
+import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { BootOutcomeKind } from '@waffle-os/runtime'
-import { BootFamily, imagePath, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
-import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
-import { DEMO_BIN_DIR } from '../../src/session/etc'
+import { BootFamily, imagePath, Mode, type Image, type Unit } from '../../src/session/catalog'
+import { decode, digest, encode, names, rooted, stat, sync, write } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
 import { Provisioner } from '../../src/session/provision'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockLocalClient } from './fixture'
+import { dualFamilyImage } from './fixtures/payloads'
 import { intercept } from './fixtures/publication'
+import { desktopBoot } from './fixtures/desktop-boot'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
 import { geometry } from './fixtures/terminal-view'
 
 async function syntheticUnit(
@@ -26,16 +30,9 @@ async function syntheticUnit(
     family,
     base: family === 'grep',
     file: { path, mode: Mode.Executable, bytes: bytes.length, sha256 },
-    links: aliases.map((alias) => ({ path: alias, target: path, kind: Link.Hard })),
+    links: aliases.map((alias) => ({ path: alias, target: path })),
     payloads: [],
-    receipt: {
-      version: 1,
-      profile: 'ordinary',
-      fork: 'continuation',
-      revision: 5,
-      interruptRevision: 43,
-      outputSha256: sha256,
-    } as unknown as Unit['receipt'],
+    receipt: receipt({ bytes: bytes.length, sha256 }, 'continuation'),
   }
   return { unit, bytes }
 }
@@ -80,7 +77,7 @@ async function bootUnitsFixture() {
   const image: Image = {
     id: 'b'.repeat(64),
     release: 'test-pid1',
-    host: 8,
+    host: HOST_INTERFACE,
     units: [init.unit, hostctl.unit, dash.unit, bash.unit, grep.unit],
     urls: {
       init: 'https://unit.test/init.wasm',
@@ -150,11 +147,12 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     expect(status.installed).toBe(4)
     expect(status.pending).toBe(1)
 
-    expect(lazyCalls).toHaveLength(1)
-    const reg = lazyCalls[0]!
-    expect(reg.spec).toEqual({ prefixes: [DEMO_BIN_DIR + '/'] })
+    expect(lazyCalls).toBeEmpty()
     const base = imagePath(status.generation)
     const info = await rooted(await disk, async (root) => {
+      expect(await names(root, 'home/user')).toEqual([])
+      expect(await stat(root, 'run/waffle-demos')).toBeUndefined()
+      expect(await stat(root, 'var/cache/waffle-demos')).toBeUndefined()
       const record = await readManifest(root, status.generation)
       expect(record.installed).toEqual(['init', 'hostctl', 'dash', 'bash', 'grep'])
       const file = await root.stat(base + '/usr/bin/grep')
@@ -178,7 +176,6 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     holdGrep.resolve()
     await liveWait
     expect(await session.status()).toMatchObject({ installed: 5, generation: status.generation })
-    expect(reg.marked).toEqual([])
     await rooted(await disk, async (root) => {
       const ready = await root.stat(base + '/usr/bin/grep')
       expect(ready.pending).toBeUndefined()
@@ -192,20 +189,22 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
         payloads.get('https://unit.test/grep.wasm')!,
       )
     })
-    const demoDir = await rooted(await disk, (root) => stat(root, DEMO_BIN_DIR.slice(1)))
-    expect(demoDir?.kind).toBe(Kind.Directory)
   } finally {
     holdGrep.resolve()
     await session.close()
     expect(pendingCalls[0]?.disposed).toBe(true)
-    expect(lazyCalls[0]?.disposed).toBe(true)
+    expect(lazyCalls).toBeEmpty()
   }
 })
 
 type BootFixture = Awaited<ReturnType<typeof bootUnitsFixture>>
-const windowCallbacks = { output() {}, onExited() {} }
+const windowCallbacks = () => ({ output: localDisplay(), onExited() {} })
 
-async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: boolean) {
+async function endFirstShell(
+  { hostHubs, session, boots }: BootFixture,
+  failed: boolean,
+  display: ReturnType<typeof firstDisplay>['display'],
+) {
   const peer = hostHubs[0]!.connect({ pid: 1, generation: 1 })
   peer.send('{"role":"init-lifecycle"}\n')
   await peer.readLine()
@@ -216,7 +215,7 @@ async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: 
       JSON.stringify({ event: 'tty-failed', tty, generation, error: 'spawn failed' }) + '\n',
     )
   } else {
-    const opening = first.open(geometry, windowCallbacks)
+    const opening = first.open(geometry, { output: display, onExited() {} })
     peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid: 7 }) + '\n')
     await (await opening)!.close()
     await peer.readLine() // close-tty
@@ -226,7 +225,7 @@ async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: 
 }
 
 async function openWindow({ session, boots }: BootFixture, peer: MockLocalClient, pid: number) {
-  const port = await session.openExtraTerminal(geometry, windowCallbacks)
+  const port = await session.openExtraTerminal(geometry, windowCallbacks())
   await peer.readLine() // open-tty
   const { tty, generation, io } = port!
   peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid }) + '\n')
@@ -245,12 +244,14 @@ test.each(['closes', 'fails to start'])(
     const { session, boots, payloads } = app
     const fetches = mockFetch(async (url) => servePayload(payloads, url))
     const starts = spyOn(Provisioner.prototype, 'start')
-    session.firstWindowTitle = 'Terminal 1'
+    const { display } = firstDisplay(geometry)
+    session.desktop = desktopBoot
+    session.prepareFirstShell = async () => display
     try {
       await session.open()
       fetches.mockClear()
       boots[0]!.consoleHandle.pushOutput(encode(LINE_EDITOR_READS))
-      const peer = await endFirstShell(app, end === 'fails to start')
+      const peer = await endFirstShell(app, end === 'fails to start', display)
       const secondPrompt = await openWindow(app, peer, 8)
       const thirdPrompt = await openWindow(app, peer, 9)
       expect(await session.status()).toMatchObject({ installed: 4, pending: 1 })
@@ -272,11 +273,30 @@ test.each(['closes', 'fails to start'])(
   },
 )
 
-test('unknown program install rejects cleanly', async () => {
-  const { session } = fixture()
-  await session.open()
-  await expect(session.installProgram('nonexistent')).rejects.toThrow('Unknown')
-  await session.close()
+test('unrelated paths and unknown programs never trigger a download or publish commands', async () => {
+  const { session, lazyCalls, disk } = fixture(dualFamilyImage({ id: 'a' }).image)
+  const fetch = mockFetch(async () => new Response(null, { status: 404 }))
+  try {
+    await session.open()
+    const registration = lazyCalls[0]!
+    const signal = new AbortController().signal
+    for (const path of [
+      '/usr/bin/missing',
+      '/home/user/wink-gears',
+      '/run/waffle-demos/wink-gears',
+    ]) {
+      await registration.materialize(path, signal)
+    }
+    await expect(session.installProgram('wink-gears')).rejects.toThrow('Unknown')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(registration.marked).toBeEmpty()
+    await rooted(await disk, async (root) => {
+      expect(await stat(root, 'run/waffle-demos')).toBeUndefined()
+      expect(await stat(root, 'var/cache/waffle-demos')).toBeUndefined()
+    })
+  } finally {
+    await session.close()
+  }
 })
 
 test('a failed boot download publishes nothing and a retry starts from a clean selection', async () => {

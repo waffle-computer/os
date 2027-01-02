@@ -7,7 +7,7 @@ import {
   CATALOG_SHA256,
   CATALOG_URL,
   RELEASE_TAG,
-  SELECTED_FAMILIES,
+  homeFamilies,
   fetchVerifiedCatalog,
   readBoundedBytes,
 } from '../../scripts/release-pin.ts'
@@ -19,7 +19,9 @@ test('readPayloadArchive unpacks a valid archive and rejects tampered digest or 
   const { compressed, descriptor } = buildTar(VALID_ENTRIES)
   const members = await readPayloadArchive(compressed, descriptor, new AbortController().signal)
   expect(members.size).toBe(VALID_ENTRIES.length)
-  expect(new TextDecoder().decode(members.get('/Lib/os.py'))).toBe('name = "posix"\n')
+  expect(new TextDecoder().decode(members.get('/usr/local/lib/python3.15/os.py'))).toBe(
+    'name = "posix"\n',
+  )
 
   const tampered = new Uint8Array(compressed)
   tampered[tampered.length - 1] = (tampered[tampered.length - 1]! + 1) & 0xff
@@ -27,7 +29,9 @@ test('readPayloadArchive unpacks a valid archive and rejects tampered digest or 
     readPayloadArchive(tampered, descriptor, new AbortController().signal),
   ).rejects.toThrow('Payload archive SHA-256 mismatch')
 
-  const traversal = buildTar(VALID_ENTRIES.concat([['Lib/../escape.py', 'bad']]))
+  const traversal = buildTar(
+    VALID_ENTRIES.concat([['usr/local/lib/python3.15/../escape.py', 'bad']]),
+  )
   await expect(
     readPayloadArchive(traversal.compressed, traversal.descriptor, new AbortController().signal),
   ).rejects.toThrow('Unsafe payload tar path')
@@ -43,7 +47,7 @@ const BLOCK = 512
 const HEADER_CHECKSUM = 148
 const HEADER_TYPE = 156
 const SPACE = 0x20
-/** `Lib/os.py` is the first member. Its 15 bytes leave the rest of the second block as padding. */
+/** `usr/local/lib/python3.15/os.py` is the first member. Its 15 bytes leave the rest of the second block as padding. */
 const FIRST_PADDING = BLOCK + 15
 
 function sealHeader(header: Uint8Array) {
@@ -69,7 +73,7 @@ function unpackEdited(edit: (tar: Uint8Array) => Uint8Array | void) {
 
 // The first and last byte of every range that must be zero, in the header of the first member.
 const RESERVED_BYTES = [157, 256, 265, 344, 500, 511]
-const NAME_PADDING_BYTES = [10, 99]
+const NAME_PADDING_BYTES = [VALID_ENTRIES[0]![0].length + 1, 99]
 const PREFIX_PADDING_BYTES = [346, 499]
 
 test('readPayloadArchive rejects one nonzero byte anywhere the tar must be zero', async () => {
@@ -149,7 +153,7 @@ test('program delivery URLs can change without changing image identity, but home
   const mirror = { ...catalog, assetBase: mirrorBase }
   await expect(buildImage(mirror)).rejects.toThrow('Unexpected profile origin')
 
-  const programs = SELECTED_FAMILIES.filter((name) => name !== BTOP)
+  const programs = homeFamilies(catalog).filter((name) => name !== BTOP)
   const primary = await buildImage(catalog, programs)
   const mirrored = await buildImage(mirror, programs)
   expect(mirrored.id).toBe(primary.id)

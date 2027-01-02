@@ -1,7 +1,9 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
-import { LayoutMode, ShellMode, type LayoutModeValue } from '../../src/wm'
+import { ShellMode } from '../../src/shell-mode'
+import { LayoutMode } from '../../src/wm'
 import { command, rendered, submit } from './console'
 import { FIRST_TERMINAL, rectOf, windowFrame } from './desktop'
+import { task as taskButton } from './desktop-controls'
 import { expectNoDrag, take } from './drag'
 import { cross, preview } from './desktop-crossing'
 import {
@@ -16,23 +18,72 @@ import {
 } from './workspace'
 
 const Desktop = { Main: 'Main desktop', Second: 'Desktop 2' } as const
-const emptyAction = (page: Page) => page.locator('.wos-desktop-hint button')
-const chooser = (page: Page) => page.getByRole('combobox', { name: 'Move to…' })
+const launcherButton = (page: Page) =>
+  page.getByRole('button', { name: 'Waffle OS menu', exact: true })
+const launcherMenu = (page: Page) => page.getByRole('menu', { name: 'Waffle OS menu' })
+const item = (page: Page, name: string) =>
+  launcherMenu(page).getByRole('menuitem', { name, exact: true })
+const moveItem = (page: Page, to: string) => item(page, 'Move terminal to ' + to)
 const mounts = (page: Page) => page.locator('.wos-terminal-mount[data-terminal-id]')
-const layout = (page: Page, mode: LayoutModeValue) =>
-  page.locator(`.wos-top-layout[data-layout="${mode}"]`)
+const layer = (page: Page) => page.locator('.wos-wm')
+
+async function openLauncher(page: Page) {
+  await page.bringToFront()
+  await launcherButton(page).click()
+  const launcher = launcherMenu(page)
+  await expect(launcher).toBeVisible()
+  await expect(item(page, 'Command bar')).toBeFocused()
+  return launcher
+}
 
 async function requestDesktop(main: Page) {
-  await main.getByRole('button', { name: 'Waffle OS', exact: true }).click()
-  await main.getByRole('menuitem', { name: 'Open desktop' }).click()
+  await openLauncher(main)
+  await item(main, 'Open desktop').click()
+}
+
+async function move(page: Page, to: string) {
+  await openLauncher(page)
+  await moveItem(page, to).click()
+  await expect(launcherMenu(page)).toBeHidden()
+}
+
+async function noSecondary(page: Page) {
+  const menu = await openLauncher(page)
+  await expect(moveItem(page, Desktop.Second)).toHaveCount(0)
+  await expect(item(page, 'Show ' + Desktop.Second)).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+}
+
+async function noLaunch(page: Page, desktop: (typeof Desktop)[keyof typeof Desktop]) {
+  const taskbar = page.getByRole('navigation', { name: 'Taskbar' })
+  await expect(taskbar).toBeVisible()
+  await expect(taskbar.getByRole('button', { name: 'Terminal', exact: true })).toHaveCount(0)
+  await openLauncher(page)
+  await expect(item(page, 'New terminal')).toHaveCount(0)
+  await item(page, 'Command bar').click()
+  const search = page.getByRole('combobox', { name: 'Search commands' })
+  await expect(search).toBeFocused()
+  await expect(page.getByRole('option', { name: /^New terminal$/i })).toHaveCount(0)
+  const terminal = page.getByRole('option', { name: /^Terminal$/i })
+  // Only the primary desktop offers the Terminal preferences.
+  if (desktop === Desktop.Main) await expect(terminal).toHaveAccessibleDescription('Settings')
+  else await expect(terminal).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(search).toBeHidden()
 }
 
 async function secondDesktop(main: Page, request = () => requestDesktop(main)) {
   // Observe requests passively. Routing the opener can stall the popup's CSS in Chromium.
   const [second] = await Promise.all([main.waitForEvent('popup'), request()])
-  await expect(second.getByRole('toolbar', { name: 'Desktop' })).toBeVisible()
-  await expect(chooser(main)).toBeEnabled()
+  await expect(launcherButton(second)).toBeVisible()
+  await expect(layer(second)).toHaveCount(1)
+  await expect(second.locator('.wos-top-bar, .wos-launcher, .wos-top-layout')).toHaveCount(0)
   await expect(mounts(second)).toHaveCount(0)
+  await openLauncher(main)
+  await expect(moveItem(main, Desktop.Second)).toBeEnabled()
+  await item(main, 'Show ' + Desktop.Second).click()
+  await expect(launcherMenu(main)).toBeHidden()
   return second
 }
 
@@ -97,7 +148,114 @@ async function checkInput(main: Page, owner: Page, pid: string, count: number) {
   )
 }
 
-test('Move to… keeps one running Bash before either desktop has pointer coordinates', async ({
+test('Main can leave full screen while a secondary terminal has focus', async ({ page }) => {
+  const pid = await startShell(page)
+  const second = await secondDesktop(page)
+  await page.bringToFront()
+  await page.keyboard.press('Alt+Shift+F')
+  const exit = page.getByRole('button', { name: 'Exit full screen' })
+  await expect(exit).toBeVisible()
+  await openLauncher(second)
+  await item(second, 'New terminal').click()
+  await expect(windowFrame(second, 'terminal-2')).toHaveClass(/is-focused/)
+  await expect(mounts(second).locator('.ghostty-webgpu-input')).toBeFocused()
+  await expect(second.getByRole('button', { name: 'Exit full screen' })).toHaveCount(0)
+  await expect(exit).toBeVisible()
+  await exit.click()
+  await expect(exit).toHaveCount(0)
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveClass(/is-focused/)
+  await checkInput(page, page, pid, 1)
+  await second.close()
+})
+
+async function chooseTerminalTask(owner: Page, action: string) {
+  await owner.bringToFront()
+  await taskButton(owner, 'Terminal').click({ button: 'right' })
+  const menu = owner.getByRole('menu', { name: 'Terminal', exact: true })
+  await expect(menu.getByRole('menuitem', { name: action, exact: true })).toBeFocused()
+  await owner.keyboard.press('Enter')
+  await expect(menu).toHaveCount(0)
+}
+
+test('a taskbar right click offers terminal actions for its own desktop', async ({ page }) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  try {
+    await chooseTerminalTask(page, 'Focus window')
+    await expect(taskButton(page, 'Terminal')).toHaveAttribute('aria-current', 'true')
+    await chooseTerminalTask(second, 'New terminal')
+    await expect(mounts(second)).toHaveAttribute('data-terminal-id', 'terminal-2')
+    await expect(mounts(page)).toHaveAttribute('data-terminal-id', FIRST_TERMINAL)
+  } finally {
+    await second.close()
+  }
+})
+
+test('a secondary wallpaper menu dismisses on a blank press and on Escape after blur', async ({
+  page,
+}) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  await second.bringToFront()
+  const stage = second.locator('#desktop-stage')
+  const show = () => stage.click({ button: 'right', position: { x: 12, y: 12 } })
+  const menu = second.getByRole('menu', { name: 'Desktop', exact: true })
+  await show()
+  await expect(menu).toBeVisible()
+  const { width, height } = (await stage.boundingBox())!
+  await stage.click({ position: { x: width - 12, y: height - 12 } })
+  await expect(menu).toBeHidden()
+  await show()
+  await expect(menu.getByRole('menuitem').first()).toBeFocused()
+  await menu.getByRole('menuitem').first().blur()
+  expect(await second.evaluate(() => document.activeElement === document.body)).toBe(true)
+  await second.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await second.close()
+})
+
+test('only user activation opens a desktop, and the host lock covers its terminal', async ({
+  page,
+}) => {
+  const pid = await startShell(page)
+  const before = page.context().pages().length
+  const menu = await openLauncher(page)
+  await item(page, 'Open desktop').dispatchEvent('click')
+  await expect(menu).toBeHidden()
+  expect(page.context().pages()).toHaveLength(before)
+
+  const second = await secondDesktop(page)
+  await move(page, Desktop.Second)
+  await expectTerminal(second, page)
+  await openLauncher(second)
+  await expect(item(second, 'Open desktop')).toHaveCount(0)
+  await item(second, 'Command bar').click()
+  const search = second.getByRole('combobox', { name: 'Search commands' })
+  await expect(search).toBeFocused()
+  await second.keyboard.press('Escape')
+  await expect(search).toBeHidden()
+  await expectTerminal(second)
+
+  await openLauncher(page)
+  await item(page, 'Lock screen').click()
+  const lock = page.getByRole('dialog', { name: 'Locked' })
+  await expect(lock).toBeVisible()
+  await expect(second.locator('main')).toHaveJSProperty('inert', true)
+  await expect(mounts(second)).toBeHidden()
+  await second.bringToFront()
+  await second.keyboard.press('Alt+Shift+Enter')
+  await second.keyboard.type('stray')
+  await page.bringToFront()
+  await lock.locator('.lock-clock').click()
+  await lock.getByRole('button', { name: 'Unlock' }).click()
+  await expect(second.locator('main')).toHaveJSProperty('inert', false)
+  await expectTerminal(second, page)
+  await checkInput(page, second, pid, 1)
+  await second.close()
+  await expectTerminal(page)
+})
+
+test('Moving a terminal keeps one running Bash before either desktop has pointer coordinates', async ({
   page,
 }) => {
   const pid = await startShell(page)
@@ -107,7 +265,7 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
     if (SESSION_MODULE.test(request.url())) boots.push(request.url())
   })
   const second = await secondDesktop(page)
-  await chooser(page).selectOption({ label: Desktop.Second })
+  await move(page, Desktop.Second)
   await expectTerminal(second, page)
   // A key delivered to the empty source must not prefix the next Bash command.
   await page.bringToFront()
@@ -115,17 +273,19 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
   await second.bringToFront()
   await checkInput(page, second, pid, 1)
 
-  await layout(second, LayoutMode.Tiling).click()
-  await expect(layout(second, LayoutMode.Tiling)).toHaveAttribute('aria-pressed', 'true')
-  await expect(layout(page, LayoutMode.Floating)).toHaveAttribute('aria-pressed', 'true')
-  await layout(page, LayoutMode.Scrolling).click()
-  await expect(layout(page, LayoutMode.Scrolling)).toHaveAttribute('aria-pressed', 'true')
-  await expect(layout(second, LayoutMode.Tiling)).toHaveAttribute('aria-pressed', 'true')
+  await second.keyboard.press('Alt+Shift+Space')
+  await second.keyboard.press('Alt+Shift+Space')
+  await expect(layer(second)).toHaveAttribute('data-wm-mode', LayoutMode.Tiling)
+  await expect(layer(page)).toHaveAttribute('data-wm-mode', LayoutMode.Floating)
+  await page.bringToFront()
+  await page.keyboard.press('Alt+Shift+Space')
+  await expect(layer(page)).toHaveAttribute('data-wm-mode', LayoutMode.Scrolling)
+  await expect(layer(second)).toHaveAttribute('data-wm-mode', LayoutMode.Tiling)
 
-  await chooser(second).selectOption({ label: Desktop.Main })
+  await move(second, Desktop.Main)
   await expectTerminal(page, second)
   await checkInput(page, page, pid, 2)
-  await chooser(page).selectOption({ label: Desktop.Second })
+  await move(page, Desktop.Second)
   await expectTerminal(second, page)
   await checkInput(page, second, pid, 3)
   expect(boots).toEqual([])
@@ -133,26 +293,26 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
   await expect(second.locator('script')).toHaveCount(0)
   await second.close()
   await expectTerminal(page)
-  await expect(chooser(page)).toBeHidden()
+  // No WM command between recovery and the first click. The task must already own the new mount.
+  const task = page
+    .getByRole('navigation', { name: 'Taskbar' })
+    .getByRole('button', { name: 'Terminal', exact: true })
+  await task.click()
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeHidden()
+  await task.click()
+  await expectTerminal(page)
+  await noSecondary(page)
   await checkInput(page, page, pid, 4)
   expect(await session.evaluate((original, live) => original === live, await current(page))).toBe(
     true,
   )
 })
 
-async function openLauncher(page: Page) {
-  await page.bringToFront()
-  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
-  const launcher = page.locator('.wos-launcher')
-  await expect(launcher).toBeVisible()
-  return launcher
-}
-
 /** Terminal 1 is on the second desktop and focused there, under the launcher of the main one. */
 async function launcherOverSecond(page: Page, setUp?: (second: Page) => Promise<void>) {
   const pid = await startShell(page)
   const second = await secondDesktop(page)
-  await chooser(page).selectOption({ label: Desktop.Second })
+  await move(page, Desktop.Second)
   await expectTerminal(second, page)
   await setUp?.(second)
   const launcher = await openLauncher(page)
@@ -204,17 +364,20 @@ test('a terminal of the second desktop that opens under the launcher leaves it o
   await startShell(page)
   const second = await secondDesktop(page)
   await second.bringToFront()
-  // The launcher opens while the terminal's early field still has the focus.
-  const held = await second.evaluate(async () => {
-    document.querySelector<HTMLElement>('.wos-top-new-term')!.click()
-    const early = () => document.activeElement?.matches('[data-terminal-id] > textarea.sr-only')
-    while (!early()) await new Promise(requestAnimationFrame)
+  await openLauncher(second)
+  // Trigger both actions in one task before the view can take over from its stand-in.
+  const held = await item(second, 'New terminal').evaluate((button: HTMLButtonElement) => {
+    button.click()
+    const field = document.activeElement
+    if (!field?.matches('[data-terminal-id] > textarea.sr-only')) return false
     const main = window.opener as Window
-    main.document.querySelector<HTMLElement>('.wos-top-launcher')!.click()
-    return early()
+    main.document
+      .querySelector<HTMLElement>('[aria-label="Waffle OS menu"][aria-haspopup="menu"]')!
+      .click()
+    return document.activeElement === field
   })
   expect(held).toBe(true)
-  const launcher = page.locator('.wos-launcher')
+  const launcher = launcherMenu(page)
   await expect(launcher).toBeVisible()
   await expect(mounts(second).locator('canvas').first()).toBeVisible()
   await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
@@ -233,9 +396,9 @@ test('Tab into a terminal of the second desktop gives it the keyboard over the l
   await startShell(page)
   const second = await secondDesktop(page)
   await second.bringToFront()
-  const create = second.locator('.wos-top-new-term')
   for (const count of [1, 2]) {
-    await create.click()
+    await openLauncher(second)
+    await item(second, 'New terminal').click()
     await expect(mounts(second).locator('canvas')).toHaveCount(count)
   }
   await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
@@ -243,7 +406,7 @@ test('Tab into a terminal of the second desktop gives it the keyboard over the l
 
   const launcher = await openLauncher(page)
   await second.bringToFront()
-  await create.focus()
+  await launcherButton(second).focus()
   await expect(launcher).toBeVisible()
   const inTerminal = () =>
     second.evaluate(() => Boolean(document.activeElement?.closest('[data-terminal-id]')))
@@ -274,8 +437,7 @@ async function followShell(page: Page) {
   const second = await secondDesktop(main)
   await second.setViewportSize({ width: 1760, height: 720 })
   await rendered(second)
-  await expect(second.getByRole('button', { name: '+ Term' })).toBeDisabled()
-  await expect(emptyAction(second)).toBeDisabled()
+  await noLaunch(second, Desktop.Second)
   return { pid, main, second, currentGrant: () => grant.evaluate((live) => live()) }
 }
 
@@ -284,9 +446,9 @@ test('a follower moves the same grant to a second desktop and recovers it on clo
 }) => {
   test.setTimeout(180_000)
   const { pid, main, second, currentGrant } = await followShell(page)
-  await chooser(main).selectOption({ label: Desktop.Second })
+  await move(main, Desktop.Second)
   await expectTerminal(second, main)
-  await expect(emptyAction(main)).toBeDisabled()
+  await noLaunch(main, Desktop.Main)
   await main.bringToFront()
   await submit(main, 'echo stale >>~/stray')
   await second.bringToFront()
@@ -313,13 +475,30 @@ test('dragging then dismissing a follower window retires only its grant', async 
   await expectTerminal(second, main)
   await checkInput(main, second, pid, 1)
   expect(await currentGrant()).toBe(true)
+  // A follower keeps its desktops only while it has a grant. Leave a second shell on Main
+  // so the empty popup can still receive keys after the dragged copy closes.
+  await openLauncher(page)
+  await item(page, 'New terminal').click()
+  const other = 'terminal-2'
+  await expect(windowFrame(main, other)).toBeVisible()
+  await second.bringToFront()
   await windowFrame(second, FIRST_TERMINAL).getByRole('button', { name: 'Close window' }).click()
   await expect(mounts(second)).toHaveCount(0)
   await expect.poll(currentGrant).toBe(false)
   await second.bringToFront()
   await submit(second, 'echo stale >>~/stray')
-  await second.close()
+  await main.bringToFront()
+  await mounts(main).click()
+  await command(main, 'echo kept-$((1 + 1))', 'kept-2')
+
+  // With the last grant gone, the follower tears down the popup itself.
+  const closed = second.waitForEvent('close')
+  await windowFrame(main, other).getByRole('button', { name: 'Close window' }).click()
+  await closed
   await expect(mounts(main)).toHaveCount(0)
+  await page.bringToFront()
+  await windowFrame(page, other).getByRole('button', { name: 'Close window' }).click()
+  await expectTerminal(page)
   await checkInput(page, page, pid, 2)
   await command(page, 'test ! -e ~/stray && echo $mark-$$-$n', `live-${pid}-2`)
 })
@@ -338,7 +517,7 @@ test('a blocked popup can retry and an uncalibrated outside release leaves Bash 
   await requestDesktop(page)
   const retry = page.getByRole('button', { name: 'Retry' })
   await expect(retry).toBeVisible()
-  await expect(chooser(page)).toBeHidden()
+  await noSecondary(page)
   const second = await secondDesktop(page, () => retry.click())
   await expect(retry).toBeHidden()
   await page.bringToFront()

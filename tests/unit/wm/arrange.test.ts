@@ -9,7 +9,6 @@ import {
   Refusal,
   Region,
   ResizeEdge,
-  ShellMode,
   SplitAxis,
   WindowStateKey,
   WmCommandKind,
@@ -36,7 +35,7 @@ const beside = (id: string, windowId: string, side: DirectionValue): ArrangeComm
   id,
   to: { kind: DestinationKind.Beside, windowId, side },
 })
-const half = (id: string, region: RegionValue): ArrangeCommand => ({
+const placeIn = (id: string, region: RegionValue): ArrangeCommand => ({
   kind: WmCommandKind.Place,
   id,
   to: { kind: DestinationKind.Region, region },
@@ -105,7 +104,7 @@ function every(id: string, other: string): ArrangeCommand[] {
   return [
     ...Object.values(Direction).map((direction) => step(id, direction)),
     ...Object.values(Direction).map((side) => beside(id, other, side)),
-    ...Object.values(Region).map((region) => half(id, region)),
+    ...Object.values(Region).map((region) => placeIn(id, region)),
     at(id, 10, 20),
     swap(id, other),
     ...Object.values(SplitAxis).flatMap((axis) => [size(id, axis, -1), size(id, axis, 1)]),
@@ -139,6 +138,17 @@ function rowsAnswer(create: () => EngineHarness): void {
     }
   })
 
+  test('successive commands in one pass keep a minimized sibling in its slot', () => {
+    const h = create()
+    h.engine.run([
+      { kind: WmCommandKind.ToggleState, id: 'b', state: WindowStateKey.Minimized },
+      swap('a', 'd'),
+      step('a', Left),
+    ])
+    expect(h.engine.windowIds).toEqual(['d', 'b', 'a', 'c'])
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.windowIds).toEqual(['d', 'a', 'c'])
+  })
+
   test('two windows trade places', () => {
     const h = create()
     expect(run(h, swap('a', 'd'))).toEqual({ kind: ArrangeResultKind.Swapped, other: 'd' })
@@ -155,7 +165,7 @@ function rowsAnswer(create: () => EngineHarness): void {
       step('a', Up),
       step('a', Down),
       beside('a', 'c', Up),
-      half('a', Region.LeftHalf),
+      placeIn('a', Region.LeftHalf),
       at('a', 10, 20),
       size('a', SplitAxis.Vertical, 1),
     ]
@@ -253,6 +263,13 @@ describe('Arranging in Tiling', () => {
     }
   })
 
+  test('quarters and thirds cannot split the root of the tile tree', () => {
+    const h = open(LayoutMode.Tiling, 'a', 'b')
+    for (const region of [Region.TopLeftQuarter, Region.RightThird]) {
+      expect(run(h, placeIn('a', region))).toEqual(refused(Refusal.WrongLayout))
+    }
+  })
+
   test('a window takes half of the desktop', () => {
     const halves = [
       { region: Region.LeftHalf, rect: { x: 12, y: 12, width: 622, height: 696 } },
@@ -262,15 +279,15 @@ describe('Arranging in Tiling', () => {
     ]
     for (const { region, rect } of halves) {
       const h = tiled()
-      expect(run(h, half('c', region))).toEqual({ kind: ArrangeResultKind.Region, region })
+      expect(run(h, placeIn('c', region))).toEqual({ kind: ArrangeResultKind.Region, region })
       expect(rectOf(h, 'c')).toEqual(rect)
-      expect(run(h, half('c', region))).toEqual(refused(Refusal.AlreadyThere))
+      expect(run(h, placeIn('c', region))).toEqual(refused(Refusal.AlreadyThere))
     }
   })
 
   test('a window alone has nothing to share the desktop with', () => {
     const h = open(LayoutMode.Tiling, 'a')
-    expect(run(h, half('a', Region.LeftHalf))).toEqual(refused(Refusal.NothingThere))
+    expect(run(h, placeIn('a', Region.LeftHalf))).toEqual(refused(Refusal.NothingThere))
     expect(run(h, step('a', Left))).toEqual(refused(Refusal.NothingThere))
     expect(run(h, size('a', SplitAxis.Horizontal, 1))).toEqual(refused(Refusal.AtLimit))
   })
@@ -340,7 +357,7 @@ describe('Arranging in Tiling', () => {
       viewport: { ...DEFAULT_VIEWPORT, width: 400 },
     })
     h.engine.run([addWayland('a', SIZE), addWayland('b', SIZE)])
-    run(h, half('b', Region.RightHalf))
+    run(h, placeIn('b', Region.RightHalf))
     expect(rectOf(h, 'a')!.width).toBeLessThan(240)
     expect(run(h, size('a', SplitAxis.Horizontal, 1))).toEqual(refused(Refusal.AtLimit))
     expect(run(h, size('a', SplitAxis.Horizontal, -1))).toEqual(refused(Refusal.AtLimit))
@@ -408,7 +425,7 @@ describe('Arranging in Floating', () => {
 
   test('windows overlap, so none has a place beside another', () => {
     const h = open(LayoutMode.Floating, 'a', 'b')
-    for (const command of [beside('a', 'b', Left), half('a', Region.LeftHalf), swap('a', 'b')]) {
+    for (const command of [beside('a', 'b', Left), swap('a', 'b')]) {
       expect(run(h, command)).toEqual(refused(Refusal.WrongLayout))
     }
   })
@@ -463,15 +480,16 @@ describe('When nothing can be arranged', () => {
     const h = open(LayoutMode.Floating, 'a', 'b')
     h.engine.run([fill('b', WindowStateKey.Maximized)])
     expect(run(h, step('b', Left))).toEqual(refused(Refusal.Filled))
+    expect(run(h, placeIn('b', Region.LeftThird))).toEqual(refused(Refusal.Filled))
     expect(run(h, size('b', SplitAxis.Horizontal, 1))).toEqual(refused(Refusal.Filled))
     expect(run(h, step('a', Left)).kind).toBe(ArrangeResultKind.Moved)
   })
 
-  test('Console mode has no arrangement', () => {
+  test('arrangement commands cannot move or restore a minimized window', () => {
     const h = open(LayoutMode.Scrolling, 'a', 'b')
-    h.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
+    h.engine.run([{ kind: WmCommandKind.ToggleState, id: 'a', state: WindowStateKey.Minimized }])
     for (const command of every('a', 'b')) {
-      expect(run(h, command)).toEqual(refused(Refusal.WrongLayout))
+      expect(run(h, command)).toEqual(refused(Refusal.Closed))
     }
   })
 

@@ -21,6 +21,8 @@ import {
   fakeFooter,
   moveBy,
   rectOf,
+  windowLevel,
+  windowTop,
 } from './harness'
 
 const SIZE = { width: 400, height: 300 }
@@ -150,12 +152,12 @@ describe('FrameView', () => {
     expect(h.layoutApplied).toBe(applied + 1)
 
     // A focus change rewrites classes and z-order only; it is not a layout change.
-    const zIndex = first.style.zIndex
+    const zIndex = windowLevel(first)
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
     h.clock.tick()
     expect(first.classList.contains('is-focused')).toBe(true)
     expect(h.frameOf('wl-2').classList.contains('is-focused')).toBe(false)
-    expect(first.style.zIndex).not.toBe(zIndex)
+    expect(windowLevel(first)).not.toBe(zIndex)
     expect(h.layoutApplied).toBe(applied + 1)
   })
 
@@ -220,7 +222,7 @@ describe('FrameView', () => {
     expect(layer.scrollLeft).toBe(0)
   })
 
-  test('a free strip keeps the user scroll until its target or front window changes', () => {
+  test('a free strip keeps the user scroll until its target changes or a layer closes', () => {
     const { h, layer } = fiveWindows()
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }])
     const target = scrollingLayout(h)
@@ -237,19 +239,18 @@ describe('FrameView', () => {
       },
     }
     const userScroll = target - 100
-    layer.scrollLeft = userScroll
-    const steps: readonly WmCommand[] = [
-      panel,
-      { kind: WmCommandKind.LayerEscape },
-      addWayland('wl-6', SIZE, { focus: false }),
-    ]
-    for (const step of steps) {
-      if (step.kind === WmCommandKind.AddWindow) h.mount(step)
-      else h.engine.run([step])
+    const expectAt = (left: number) => {
       h.clock.tick()
       expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft).toBe(target)
-      expect(layer.scrollLeft).toBe(userScroll)
+      expect(layer.scrollLeft).toBe(left)
     }
+    layer.scrollLeft = userScroll
+    h.mount(addWayland('wl-6', SIZE, { focus: false }))
+    expectAt(userScroll)
+    h.engine.run([panel])
+    expectAt(userScroll)
+    h.engine.run([{ kind: WmCommandKind.LayerEscape }])
+    expectAt(target)
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-2' }])
     h.clock.tick()
     expect(layer.scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
@@ -330,7 +331,7 @@ describe('Window chrome', () => {
     h.mount(addTerminal('term-2'))
     h.clock.tick()
     expect(h.engine.focusedId).toBe('term-2')
-    const z = (id: string) => Number(h.frameOf(id).style.zIndex)
+    const z = (id: string) => windowLevel(h.frameOf(id))
     h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
     h.clock.tick()
     expect(h.engine.focusedId).toBe('term-1')
@@ -353,6 +354,29 @@ describe('Window chrome', () => {
 })
 
 describe('Window motion', () => {
+  test('overlays clear a maximized column even while it fades above a shorter stack', () => {
+    const h = createViews({ layout: LayoutMode.Scrolling })
+    // Only the two foreground clients need mounts. The engine assigns every column a rank.
+    h.engine.run(Array.from({ length: 510 }, (_, i) => addTerminal(`column-${i}`)))
+    h.mount(addTerminal('next'))
+    h.mount(addTerminal('front', { requested: { maximized: true } }))
+    const layer = h.root.children[0]!
+    const front = h.frameOf('front')
+    const rank = h.engine.frame.get().windows.get('front')!.zIndex
+    expect(rank).toBeGreaterThan(1003)
+    expect(windowLevel(front)).toBe(rank)
+    expect(windowTop(layer)).toBe(rank)
+
+    h.doc.defaultView.prefersReducedMotion = false
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'front' }])
+    h.clock.tick()
+    expect(front.classList.contains('is-leaving')).toBe(true)
+    expect(windowLevel(h.frameOf('next'))).toBeLessThan(rank)
+    expect(windowTop(layer)).toBeGreaterThanOrEqual(windowLevel(front))
+    front.animations.at(-1)!.finish()
+    expect(front.parentElement).toBeNull()
+  })
+
   test('windows fade in on open and out on close, then detach', () => {
     const h = createViews()
     h.doc.defaultView.prefersReducedMotion = false
@@ -519,6 +543,26 @@ describe('Window motion', () => {
     expect(frame.parentElement).toBeNull()
   })
 
+  test('the current presentation can turn off window motion without overriding reduced motion', () => {
+    const h = createViews()
+    h.presentation.abort()
+    let enabled = false
+    h.output.present(
+      { ...defaultWindowParts, footer: fakeFooter(h), animate: () => enabled },
+      h.abort.signal,
+    )
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('without'))
+    expect(h.frameOf('without').animations).toHaveLength(0)
+    enabled = true
+    h.mount(addTerminal('with'))
+    expect(h.frameOf('with').animations.length).toBeGreaterThan(0)
+    h.doc.defaultView.prefersReducedMotion = true
+    h.mount(addTerminal('system'))
+    expect(h.frameOf('system').animations).toHaveLength(0)
+    h.abort.abort()
+  })
+
   test('reduced motion animates nothing and detaches closed windows at once', () => {
     const h = createViews()
     h.mount(addTerminal('term-1'))
@@ -627,17 +671,20 @@ describe('the place of a window', () => {
         { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
         h.abort.signal,
       )
-      expect(atRest()).toBe(inStrip - target - 50)
+      // The strip can be used again, so it goes to the front window.
+      expect(atRest()).toBe(inStrip - target)
       h.abort.abort()
       expect(h.views.placeOf('wl-1')).toBeNull()
     })
 
-    test('is where the user stops the strip', () => {
+    test('keeps the keyboard destination when an earlier scrollend arrives mid-slide', () => {
       const { h, moveTo, atRest, inStrip, target } = open()
       moveTo(target + 50)
       const { layoutApplied } = h
       h.root.children[0]!.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
-      expect(atRest()).toBe(inStrip - target - 50)
+      expect(atRest()).toBe(inStrip - target)
+      h.doc.defaultView.runTimers()
+      expect(atRest()).toBe(inStrip - target)
       expect(h.layoutApplied).toBe(layoutApplied + 1)
     })
   })

@@ -8,18 +8,17 @@ const WORKER_URL_PATTERN =
   /new Worker\(\s*new URL\(\s*['"`](?:\.\/|\/?assets\/)([^'"`#?]+\.js)['"`]/g
 const BARE_EXPORT_PATTERN = /^export\s*(?:\{|\*)/m
 
-/** The only Worker that ships split: its GPU replay loads when a guest opens the GPU. */
 const DISPLAY_WORKER_PREFIX = 'service-worker-'
+const PROGRAM_WORKER_PREFIX = 'worker-'
+const GRAPHICS_CHUNK = /^\.\/calls-[\w-]+\.js$/
 
 const EXPECTED_WORKER_PREFIXES = [
-  'fs-worker-',
-  'process-owner-worker-',
+  'compositor-worker-',
+  'disk-worker-',
   DISPLAY_WORKER_PREFIX,
-  'preview1-worker-',
-  'notification-worker-',
-  'opfs-io-worker-',
+  'runner-',
   'support-',
-  'worker-',
+  PROGRAM_WORKER_PREFIX,
 ] as const
 
 const transpiler = new Bun.Transpiler({ loader: 'js' })
@@ -85,13 +84,24 @@ function findWorkerBackImports(
   return violations
 }
 
-test('every worker ships as one file except the display service', () => {
+test('only the display service and the program Worker can load more scripts', () => {
   const scripts = readAssetScripts()
   const split = discoverWorkerEntries(scripts).filter(
     (entry) => transpiler.scan(scripts.get(entry) ?? '').imports.length > 0,
   )
 
-  expect(split).toEqual([expect.stringMatching(new RegExp(`^${DISPLAY_WORKER_PREFIX}`))])
+  expect(split).toEqual([
+    expect.stringMatching(new RegExp(`^${DISPLAY_WORKER_PREFIX}`)),
+    expect.stringMatching(new RegExp(`^${PROGRAM_WORKER_PREFIX}`)),
+  ])
+  const program = scripts.get(split[1]!)!
+  const { imports } = transpiler.scan(program)
+  expect(imports).toEqual([{ kind: 'dynamic-import', path: expect.stringMatching(GRAPHICS_CHUNK) }])
+  const graphics = scripts.get(basename(imports[0]!.path))
+  expect(graphics).toBeDefined()
+  const client = transpiler.scan(graphics!)
+  expect(client.imports).toEqual([])
+  expect(client.exports.toSorted()).toEqual(['append', 'close', 'completions', 'open', 'payload'])
 })
 
 test('emitted worker entries emit zero export clauses and are never imported by other chunks', () => {

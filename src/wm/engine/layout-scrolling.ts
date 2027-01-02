@@ -1,6 +1,7 @@
 import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
 import { DestinationKind, Direction, WmCommandKind, type Drop } from './commands'
-import { LayoutConst, nearestTo, type Point } from './geometry'
+import type { OutputView, WindowView } from './frame'
+import { computeWorkArea, LayoutConst, nearestTo, type Point } from './geometry'
 import { overlayFills } from './layout-fill'
 import {
   Presentation,
@@ -54,6 +55,54 @@ export interface ScrollingLayoutResult {
   readonly scrollLeftForFocus: number
 }
 
+/** Center a column in the usable area, stopping at the strip's padded ends. */
+function columnOffset(rect: WindowRect, work: WindowRect, maxScroll: number): number {
+  const center = rect.x - work.x - Math.round((work.width - rect.width) / 2)
+  return Math.min(Math.max(0, center), maxScroll)
+}
+
+export interface ScrollableOutput extends OutputView {
+  readonly activeId: string
+  readonly scrollLeft: number
+  readonly stripWidth: number
+}
+
+/** Only the desktop scrolling policy supplies offsets. A filled window owns the viewport. */
+export function canPan(output: OutputView): output is ScrollableOutput {
+  return (
+    output.scrollLeft !== null &&
+    output.stripWidth !== null &&
+    output.stripWidth > output.viewport.width &&
+    output.activeId !== null &&
+    output.windowIds.length > 1 &&
+    !output.scrollPinned
+  )
+}
+
+/** Which column would focus put closest to this offset? A short stroke can ask for one step. */
+export function columnAtScroll(
+  output: ScrollableOutput,
+  windows: ReadonlyMap<string, WindowView>,
+  left: number,
+  advance: boolean,
+): string {
+  const { activeId, scrollLeft, stripWidth, viewport, windowIds } = output
+  const work = computeWorkArea(viewport)
+  const maxScroll = stripWidth - viewport.width
+  let nearest = activeId
+  let distance = Math.abs(left - scrollLeft)
+  for (const id of windowIds) {
+    const rect = windows.get(id)!.rect
+    const away = Math.abs(left - columnOffset(rect, work, maxScroll))
+    if (away >= distance) continue
+    nearest = id
+    distance = away
+  }
+  if (nearest !== activeId || !advance) return nearest
+  const next = windowIds.indexOf(activeId) + Math.sign(left - scrollLeft)
+  return windowIds[next] ?? activeId
+}
+
 export function computeScrollingColumns(
   windowIds: readonly string[],
   focusedId: string | null,
@@ -65,27 +114,23 @@ export function computeScrollingColumns(
   const pad = LayoutConst.DesktopPaddingPx
   const colHeight = Math.max(MIN_COLUMN_HEIGHT, workArea.height - pad * 2)
   let cursorX = workArea.x + pad
-  let scrollLeftForFocus = 0
 
   for (const id of windowIds) {
     const frac = widthFractions.get(id) ?? DEFAULT_SCROLL_FRACTION
     const width = columnWidth(workArea, frac)
     const rect: WindowRect = { x: cursorX, y: workArea.y + pad, width, height: colHeight }
     rects.set(id, rect)
-    if (id === focusedId) {
-      const centerTarget = cursorX - workArea.x - Math.round((workArea.width - width) / 2)
-      scrollLeftForFocus = Math.max(0, centerTarget)
-    }
     cursorX += width + gap
   }
 
   const totalWidth = Math.max(workArea.width, cursorX - workArea.x - gap + pad)
   const maxScroll = Math.max(0, totalWidth - workArea.width)
+  const focused = focusedId === null ? undefined : rects.get(focusedId)
   return {
     rects,
     totalWidth,
     maxScroll,
-    scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
+    scrollLeftForFocus: focused ? columnOffset(focused, workArea, maxScroll) : 0,
   }
 }
 

@@ -1,4 +1,4 @@
-import { FailedLoad, type ObserveLoad } from '../session/load'
+import type { ObserveLoad } from '../session/load'
 import {
   describe,
   Phase,
@@ -10,8 +10,8 @@ import {
   type State,
 } from '../session/state'
 import { requiredLoad } from '../update/load'
-import { ShellMode, type ShellModeValue } from '../wm/contract'
-import { cleanBootUrl, errorText, type BootSession } from './contract'
+import type { ShellModeValue } from '../shell-mode'
+import { bootFailure, cleanBootUrl, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 
 const FOLLOWING_LEAD_DEFAULT = 'Waffle OS is running in another tab.'
@@ -35,7 +35,6 @@ const WAIT_FALLBACK_TEXT: Readonly<Record<Wait, string>> = {
   [Wait.StorageHandoff]: 'Waiting for storage handles to close...',
   [Wait.PreviousOwner]: 'Waiting for the previous owner to release storage...',
   [Wait.SuspendedLeader]: 'Waiting for a suspended tab to release storage...',
-  [Wait.OldPage]: 'Waiting for an older tab to close...',
   [Wait.Leader]: 'Waffle OS is starting in another tab.',
   [Wait.OtherVersion]: 'Another tab runs a different version of Waffle OS.',
 }
@@ -98,7 +97,7 @@ export type ResetViewState =
     }
   | {
       readonly stage: typeof ResetStage.Booting
-      readonly targetLabel: string
+      readonly mode: ShellModeValue
       readonly previous: ResetDoneStage
     }
 
@@ -277,6 +276,11 @@ function nextViewForSessionChange(
     const text = progressMessageForState(sessionState)
     return text && text !== current.message ? { stage: ResetStage.Running, message: text } : null
   }
+  if (current.stage === ResetStage.Failed) {
+    // The Session may prove a runtime file expired after resetOfflineHome already returned.
+    if (sessionState.phase !== Phase.Failed || sessionState.closing) return null
+    return sessionState.remedy === Remedy.Reload ? classifyFailedState(sessionState) : null
+  }
   if (current.stage === ResetStage.Unavailable) {
     return isCleanClosed(sessionState)
       ? { stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn }
@@ -307,6 +311,14 @@ export async function navigatePostResetBoot(options: CleanBootNavigationOptions)
   )
 }
 
+/** A retry ends the Session attempt. Leaving Reset also retires its runtime file check. */
+function resetLoads(observe: ObserveLoad, view: AbortSignal): ObserveLoad {
+  if (!observe.file) return observe
+  const scoped: ObserveLoad = (owner, load, signal) => observe(owner, load, signal)
+  scoped.file = (error, attempt) => observe.file?.(error, AbortSignal.any([attempt, view]))
+  return scoped
+}
+
 /** Build the Reset workspace state-machine controller bridged to `Session` via `loadSession`. */
 export function createResetController(options: ResetControllerOptions): ResetController {
   const loadSessionFn =
@@ -314,8 +326,9 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     (async (): Promise<BootSession> => {
       throw new Error('Workspace session loader is unavailable.')
     })
-  const observeLoad = options.observeLoad ?? requiredLoad
   const subView = new AbortController()
+  const observeLoad = resetLoads(options.observeLoad ?? requiredLoad, subView.signal)
+  const failure = bootFailure(subView.signal, options.onStaleLoad)
 
   let state: ResetViewState = { stage: ResetStage.Confirm }
   let inFlight = false
@@ -333,6 +346,7 @@ export function createResetController(options: ResetControllerOptions): ResetCon
 
   function handleState(sessionState: State): void {
     if (subView.signal.aborted) return
+    if (state.stage === ResetStage.Failed && session?.state !== sessionState) return
     const next = nextViewForSessionChange(state, sessionState, inFlight)
     if (next) publish(next)
   }
@@ -352,19 +366,6 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     )
   }
 
-  async function reportLoadError(cause: unknown): Promise<null> {
-    if (subView.signal.aborted) return null
-    if (cause instanceof FailedLoad && (await cause.verified)) {
-      if (!subView.signal.aborted) options.onStaleLoad?.(describe(cause.error))
-      return null
-    }
-    if (cause instanceof FailedLoad) cause.stop()
-    const error = cause instanceof FailedLoad ? cause.error : cause
-    inFlight = false
-    publish({ stage: ResetStage.Failed, message: describe(error) })
-    return null
-  }
-
   async function ensureSession(): Promise<BootSession | null> {
     options.onSessionTouched(session)
     if (session) return session
@@ -375,12 +376,17 @@ export function createResetController(options: ResetControllerOptions): ResetCon
       options.onSessionTouched(loaded)
       return loaded
     } catch (cause) {
-      return reportLoadError(cause)
+      await failure.report(cause, (error) => {
+        inFlight = false
+        publish({ stage: ResetStage.Failed, message: describe(error) })
+      })
+      return null
     }
   }
 
   async function runOfflineReset(): Promise<void> {
     if (inFlight || subView.signal.aborted) return
+    failure.clear()
     inFlight = true
     publish({
       stage: ResetStage.Running,
@@ -469,10 +475,8 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     if (inFlight || subView.signal.aborted) return
     if (state.stage !== ResetStage.ResetDone && state.stage !== ResetStage.ErasedDone) return
     const previous: ResetDoneStage = state.stage
-    const targetLabel =
-      mode === ShellMode.Console ? 'Starting /dev/console...' : 'Starting Desktop...'
     inFlight = true
-    publish({ stage: ResetStage.Booting, targetLabel, previous })
+    publish({ stage: ResetStage.Booting, mode, previous })
     try {
       await options.onBoot(mode)
     } catch (error) {
@@ -482,16 +486,21 @@ export function createResetController(options: ResetControllerOptions): ResetCon
         publish(reconcileFailureState(error.sessionState, session?.state ?? error.sessionState))
         return
       }
-      publish({ stage: previous, bootError: errorText(error) })
+      publish({ stage: previous, bootError: describe(error) })
     }
   }
 
   return {
     getState: () => state,
     canLeave: () => canLeaveReset(state, inFlight),
-    confirmReset: runOfflineReset,
+    async confirmReset() {
+      if (state.stage === ResetStage.Confirm) await runOfflineReset()
+    },
     confirmErase,
-    retryReset: runOfflineReset,
+    async retryReset() {
+      if (state.stage !== ResetStage.Failed && state.stage !== ResetStage.ResetFailed) return
+      await runOfflineReset()
+    },
     closeSession,
     startFresh,
     reloadUpdate,

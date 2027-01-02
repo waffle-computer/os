@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { closeWaylandWindow, command } from './console'
+import { closeWaylandWindow, command, screen as terminalScreen } from './console'
 import {
   buildMenuGuestWasm,
   buildPopupFarAwayGuestWasm,
@@ -14,6 +14,7 @@ import {
   POPUP_SIZE,
 } from './popup-guests'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, openTerminalWindow } from './desktop'
+import { closeButton } from './desktop-controls'
 import { PHONE, restingBox, snapshot, swipeHandle } from './phone'
 import { clickWindow, runGuest, shownSurfaces, startGuest } from './shown-surfaces'
 import { test } from './workspace'
@@ -22,6 +23,17 @@ const POPUP = '.wayland-popup'
 const WINDOW_LAYER = { 10: ['10 red at 0,0'] }
 /** With the popup, whose picture has the window's red patch in its middle. */
 const BOTH = { ...WINDOW_LAYER, 50: ['50 red at 0,0'] }
+
+/** A popup centred on the window's top left corner covers the Close button. */
+async function closeWindowUnderPopup(page: Page) {
+  const frame = page.locator('.wayland-window')
+  const close = closeButton(frame)
+  await expect(close).toBeVisible()
+  await close.press('Enter')
+  await expect(frame).toHaveCount(0)
+  await expect(page.locator(POPUP)).toHaveCount(0)
+  await expect.poll(() => terminalScreen(page)).toMatch(/~ \$$/)
+}
 
 test('a popup shows the subsurfaces that its first commit brings', async ({ page }) => {
   await runGuest(page, await buildPopupSubsurfaceGuestWasm())
@@ -33,7 +45,7 @@ test('a popup shows the subsurfaces that its first commit brings', async ({ page
     })
   await expect(page.locator(POPUP)).toBeVisible()
 
-  await closeWaylandWindow(page)
+  await closeWindowUnderPopup(page)
   await command(page, 'pwd', '/home/user')
 })
 
@@ -119,7 +131,7 @@ test('a client may wait for its popup before it draws the window', async ({ page
   await expect.poll(() => shownSurfaces(page)).toEqual(BOTH)
   expect(await popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
 
-  await closeWaylandWindow(page)
+  await closeWindowUnderPopup(page)
   await command(page, 'pwd', '/home/user')
 })
 

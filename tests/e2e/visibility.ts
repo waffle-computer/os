@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { submit } from './console'
+import { VISIBILITY_CHANGE } from './trusted-visibility'
 import { current, halted, ready } from './workspace'
 
 // Desktop engines resolve the default `auto` policy to never parking, so these tests ask for it.
@@ -28,12 +29,12 @@ export async function parkWhenHidden(page: Page) {
 /** Emulate the page going to the background or coming back, as a tab switch reports it. */
 export async function setVisibility(page: Page, visibility: Visibility) {
   await page.evaluate(
-    ({ value, hidden }) => {
+    ({ value, hidden, type }) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value })
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => value === hidden })
-      document.dispatchEvent(new Event('visibilitychange'))
+      document.dispatchEvent(new Event(type))
     },
-    { value: visibility, hidden: Visibility.Hidden },
+    { value: visibility, hidden: Visibility.Hidden, type: VISIBILITY_CHANGE },
   )
 }
 

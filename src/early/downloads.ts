@@ -1,4 +1,5 @@
 import { automaticGpuBackends } from '../../node_modules/ghostty-webgpu/dist/render/shared/backend-order.js'
+import { ShellMode, type ShellModeValue } from '../shell-mode'
 import { FIRST_FILES_ID, type EarlyFiles, type EarlyProgram } from './contract'
 
 interface EarlyDownload {
@@ -14,6 +15,7 @@ interface EarlyPage {
   ended: boolean
   /** Names the versions of the programs for `INSTALLED_KEY`. */
   readonly programs: string
+  select?: (mode: ShellModeValue) => void
 }
 
 declare global {
@@ -47,13 +49,12 @@ export function rememberPrograms(): void {
 }
 
 /**
- * Settles once the script is there or has failed. A failed link leaves the page: an import adds no
+ * Settles once the file is there or has failed. A failed link leaves the page: an import adds no
  * link of its own beside it, and has to ask for the file again and report the failure itself.
  */
-function script(path: string): Promise<void> {
+function preload(path: string, how: Pick<HTMLLinkElement, 'rel'> & { as?: string }): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()
-  const link = document.createElement('link')
-  link.rel = 'modulepreload'
+  const link = Object.assign(document.createElement('link'), how)
   link.crossOrigin = ''
   link.href = path
   link.onload = () => resolve()
@@ -64,6 +65,10 @@ function script(path: string): Promise<void> {
   document.head.append(link)
   return promise
 }
+
+const script = (path: string) => preload(path, { rel: 'modulepreload' })
+/** For a file that a library downloads with its own plain `fetch`, which then takes this download. */
+const fetched = (path: string) => preload(path, { rel: 'preload', as: 'fetch' })
 
 function download({ downloads }: EarlyPage, file: string): Promise<Response> | undefined {
   const url = new URL(file, location.href).href
@@ -83,14 +88,38 @@ async function arrival(page: EarlyPage, file: string): Promise<void> {
     .catch(() => {})
 }
 
-/** The terminal shows first, so the many files of the system may not share the line with its own. */
-async function ask(page: EarlyPage, files: EarlyFiles): Promise<void> {
+async function askTerminal(page: EarlyPage, files: EarlyFiles): Promise<void> {
   if (page.ended) return
-  const renderer = files.renderers[automaticGpuBackends()[0]!] ?? []
-  const scripts = files.terminal.concat(renderer).map(script)
+  const scripts = files.terminal.map(script)
   const downloads = files.downloads.concat(files.supportWorker)
   await Promise.all(scripts.concat(downloads.map((file) => arrival(page, file))))
+}
+
+async function askDesktop(
+  page: EarlyPage,
+  { desktop }: EarlyFiles,
+  terminal: Promise<void>,
+): Promise<void> {
   if (page.ended) return
+  const renderer = desktop.renderers[automaticGpuBackends()[0]!] ?? []
+  await Promise.all(desktop.pixels.concat(renderer).map(script).concat(terminal))
+  if (page.ended) return
+  for (const file of desktop.display) void script(file)
+}
+
+/** The terminal shows first, so the many files of the system may not share the line with its own. */
+async function ask(page: EarlyPage, files: EarlyFiles, paint: Promise<void>): Promise<void> {
+  const terminal = paint.then(() => askTerminal(page, files))
+  let desktop: Promise<void> | undefined
+  page.select = (mode) => {
+    delete page.select
+    if (mode !== ShellMode.Desktop) return
+    desktop = paint.then(() => askDesktop(page, files, terminal))
+  }
+  await terminal
+  await desktop
+  if (page.ended) return
+  void fetched(files.kernel)
   for (const path of files.system) void script(path)
   if (installed(page.programs)) return
   for (const { url } of files.programs) void download(page, url)
@@ -102,6 +131,7 @@ async function ask(page: EarlyPage, files: EarlyFiles): Promise<void> {
  * the background draws no frame, so it asks for nothing ahead.
  */
 export function askForFirstFiles(): void {
+  if (globalThis.waffleEarly && !globalThis.waffleEarly.ended) return
   const list = document.getElementById(FIRST_FILES_ID)?.textContent
   if (!list) return
   const files = JSON.parse(list) as EarlyFiles
@@ -111,7 +141,14 @@ export function askForFirstFiles(): void {
   globalThis.waffleEarly = page
   window.addEventListener('pagehide', cancelEarlyDownloads)
   // WebKit can hold back a page's first frame for the scripts that it has asked for by then.
-  requestAnimationFrame(() => setTimeout(() => void ask(page, files)))
+  const paint = Promise.withResolvers<void>()
+  void ask(page, files, paint.promise)
+  requestAnimationFrame(() => setTimeout(paint.resolve))
+}
+
+/** Commit at most once per start. The choice and first paint can arrive in either order. */
+export function selectFirstFiles(mode: ShellModeValue): void {
+  globalThis.waffleEarly?.select?.(mode)
 }
 
 function take(url: string): EarlyDownload | undefined {
@@ -160,6 +197,7 @@ export function cancelEarlyDownloads(): void {
   const page = globalThis.waffleEarly
   if (!page) return
   page.ended = true
+  delete page.select
   for (const early of page.downloads.values()) early?.stop.abort()
   page.downloads.clear()
 }

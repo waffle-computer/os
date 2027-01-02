@@ -10,7 +10,7 @@ const OTHER_TAB = 'another tab'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
-const HelperReply = { Held: 'held', Released: 'released', Removed: 'removed' } as const
+const HelperReply = { Held: 'held', Released: 'released' } as const
 const HelperCommand = { Release: 'release' } as const
 // Two 20 s handoff budgets (the first attempt and its one automatic retry) plus boot.
 const SETTLE_TIMEOUT_MS = 75_000
@@ -72,15 +72,14 @@ async function expectNoOtherTabBlamed(page: Page) {
 
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing
 // page's storage worker can after its lock is gone.
-async function holdHandle(helper: Page, file: string) {
+async function holdHandle(helper: Page, missing?: string) {
   await navigate(helper, MISSING)
-  const dir = await volumePath(helper)
+  const file = missing ?? (await volumePath(helper))
   const result = await helper.evaluate(
-    ({ file, dir, reply, command, key, contention }) => {
+    ({ file, reply, command, key, contention }) => {
       const source = `
         async function hold(file) {
-          let directory = await navigator.storage.getDirectory()
-          for (const name of ${JSON.stringify(dir)}) directory = await directory.getDirectoryHandle(name)
+          const directory = await navigator.storage.getDirectory()
           const handle = await directory.getFileHandle(file)
           for (;;) {
             try {
@@ -114,16 +113,14 @@ async function holdHandle(helper: Page, file: string) {
     },
     {
       file,
-      dir,
       contention: CONTENTION,
       reply: HelperReply,
       command: HelperCommand,
       key: STALE_WORKER,
     },
   )
-  const path = dir.concat(file).join('/')
-  if (result !== HelperReply.Held) throw new Error(`${path}: ${result}`)
-  return path
+  if (result !== HelperReply.Held) throw new Error(`${file}: ${result}`)
+  return file
 }
 
 function releaseHandle(helper: Page) {
@@ -140,29 +137,42 @@ function releaseHandle(helper: Page) {
   )
 }
 
-// Delete the volume's `meta` and keep its extents, as a partial site clear can. The closed page's
-// storage worker may still hold `meta` for a moment, so retry until it lets go.
-async function removeMeta(helper: Page) {
-  await navigate(helper, MISSING)
-  return helper.evaluate(
-    async ({ dir, removed, contention }) => {
-      let directory = await navigator.storage.getDirectory()
-      for (const name of dir) directory = await directory.getDirectoryHandle(name)
-      for (;;) {
-        try {
-          await directory.removeEntry('meta')
-          break
-        } catch (error) {
-          if (!(error instanceof DOMException) || error.name !== contention) throw error
-          await new Promise((resolve) => setTimeout(resolve, 100))
+const RootState = { Torn: 'torn', Foreign: 'foreign' } as const
+type RootState = (typeof RootState)[keyof typeof RootState]
+
+/**
+ * Spoils both root records of this test's closed volume. Torn ones keep their format marker, foreign
+ * ones lose it.
+ */
+async function spoilRoots(page: Page, state: RootState) {
+  const file = await volumePath(page)
+  const session = await current(page)
+  await session.evaluate((s) => s.close())
+  await navigate(page, MISSING)
+  await page.evaluate(
+    async ({ name, isForeign }) => {
+      const blockBytes = 4096
+      const markerBytes = 8
+      const directory = await navigator.storage.getDirectory()
+      const handle = await directory.getFileHandle(name)
+      const before = await handle.getFile()
+      const roots = new Uint8Array(await before.slice(0, 2 * blockBytes).arrayBuffer())
+      const writer = await handle.createWritable({ keepExistingData: true })
+      try {
+        for (const offset of [0, blockBytes]) {
+          const at = isForeign ? offset : offset + markerBytes
+          await writer.seek(at)
+          await writer.write(isForeign ? 'foreign!' : Uint8Array.of(roots[at]! + 1))
         }
+        await writer.close()
+      } catch (error) {
+        await writer.abort().catch(() => {})
+        throw error
       }
-      const names: string[] = []
-      for await (const name of directory.keys()) names.push(name)
-      return { reply: removed, names }
     },
-    { dir: await volumePath(helper), removed: HelperReply.Removed, contention: CONTENTION },
+    { name: file, isForeign: state === RootState.Foreign },
   )
+  return file
 }
 
 function untilHandoffWait(page: Page) {
@@ -194,9 +204,9 @@ async function expectHandoffTimeout(app: Page, path: string) {
 }
 
 // Hold `file` from a stale worker, open the app in a new page and wait until it reports the wait.
-async function bootPastStaleHandle(context: BrowserContext, page: Page, file: string) {
+async function bootPastStaleHandle(context: BrowserContext, page: Page) {
   await open(page)
-  const path = await holdHandle(page, file)
+  const path = await holdHandle(page)
   await recordStatus(context)
   const app = await context.newPage()
   await navigate(app, '/')
@@ -210,21 +220,19 @@ async function bootPastStaleHandle(context: BrowserContext, page: Page, file: st
 
 test('the stale handle worker reports a missing file', async ({ page }) => {
   await open(page)
-  await expect(holdHandle(page, 'missing')).rejects.toThrow('/missing: NotFoundError')
+  await expect(holdHandle(page, 'missing')).rejects.toThrow('missing: NotFoundError')
 })
 
-for (const file of ['meta', 'e0']) {
-  test(`a stale ${file} handle held forever waits, then fails with the browser's text`, async ({
-    context,
-    page,
-  }) => {
-    const { app, path } = await bootPastStaleHandle(context, page, file)
-    await expectHandoffTimeout(app, path)
-  })
-}
+test('a stale volume handle held forever waits, then fails with the browser’s text', async ({
+  context,
+  page,
+}) => {
+  const { app, path } = await bootPastStaleHandle(context, page)
+  await expectHandoffTimeout(app, path)
+})
 
-test('a stale meta handle released during the wait boots to Ready', async ({ context, page }) => {
-  const { app } = await bootPastStaleHandle(context, page, 'meta')
+test('a stale volume handle released during the wait boots to Ready', async ({ context, page }) => {
+  const { app } = await bootPastStaleHandle(context, page)
   expect(await releaseHandle(page)).toBe(HelperReply.Released)
   await ready(app)
   const state = await settled(app)
@@ -256,9 +264,9 @@ test('clearing all site data under a stale handle and reloading at once reaches 
 }) => {
   await recordStatus(context)
   await open(page)
-  // The helper gets `meta` only once the app's runtime has let go of it, so after the clear
+  // The helper gets the file only once the app's runtime has let go of it, so after the clear
   // nothing but the held handle is left in the old bucket.
-  await holdHandle(page, 'meta')
+  await holdHandle(page)
   await clearSiteData(context, page, 'all')
   await navigate(page, '/', { waitUntil: 'commit' })
   await ready(page)
@@ -276,7 +284,7 @@ test('clearing site data the way DevTools does and reloading reaches Ready', asy
   await expectNoOtherTabBlamed(page)
 })
 
-test('a workspace with extents but no meta offers erase, which boots a fresh workspace', async ({
+test('a workspace with two damaged root records offers erase, which boots a fresh workspace', async ({
   context,
   page,
 }) => {
@@ -287,10 +295,7 @@ test('a workspace with extents but no meta offers erase, which boots a fresh wor
   expect(
     await session.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase')),
   ).toBeDefined()
-  const removed = await removeMeta(page)
-  expect(removed.reply).toBe(HelperReply.Removed)
-  expect(removed.names).not.toContain('meta')
-  expect(removed.names.length).toBeGreaterThan(0)
+  await spoilRoots(page, RootState.Torn)
 
   const app = await context.newPage()
   await navigate(app, '/')
@@ -310,4 +315,33 @@ test('a workspace with extents but no meta offers erase, which boots a fresh wor
   const fresh = await current(app)
   const survivor = await fresh.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase'))
   expect(survivor).toBeUndefined()
+})
+
+test('a workspace in a format that the runtime does not know stays as it is, and only Retry is offered', async ({
+  context,
+  page,
+}) => {
+  await open(page)
+  const file = await spoilRoots(page, RootState.Foreign)
+  const content = () =>
+    page.evaluate(async (name) => {
+      const root = await navigator.storage.getDirectory()
+      const bytes = await (await (await root.getFileHandle(name)).getFile()).arrayBuffer()
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+    }, file)
+  const before = await content()
+
+  const app = await context.newPage()
+  await navigate(app, '/')
+  await phase(app).toBe(Phase.Failed)
+  const failed = await settled(app)
+  expect(failed.code).toBe(VfsErrorCode.UnsupportedFormat)
+  expect(failed.remedy).toBeUndefined()
+  expect(failed.message).toMatch(
+    /^This version of Waffle OS cannot open the workspace\. .*this file is not a volume\.$/,
+  )
+  await expect(confirmBar(app, 'error').getByRole('button')).toHaveText(['Retry'])
+  await expectNoHostPrompt(app)
+  await app.close()
+  expect(await content()).toEqual(before)
 })

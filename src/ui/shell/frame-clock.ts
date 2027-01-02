@@ -67,12 +67,15 @@ export class DesktopClock implements FrameClock {
     if (this.#visibilityListeners.size > 0) this.#notifyVisibility()
     else this.#isHidden = this.#computeHidden()
     signal.throwIfAborted()
-    this.#visibilityListeners.add(listener)
+    const notify = (hidden: boolean) => {
+      if (!signal.aborted) listener(hidden)
+    }
+    this.#visibilityListeners.add(notify)
     this.#syncMainObserver()
     signal.addEventListener(
       'abort',
       () => {
-        this.#visibilityListeners.delete(listener)
+        this.#visibilityListeners.delete(notify)
         this.#syncMainObserver()
       },
       { once: true },
