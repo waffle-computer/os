@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { task } from '../e2e/desktop-controls'
-import { withPersistentContext } from '../e2e/workspace'
+import { persistentTest as wallpaperTest } from './persistent-test'
 
 const PREFERENCES = 'waffle.desktop.preferences'
 const CACHE = 'waffle.desktop.wallpaper'
@@ -13,18 +13,6 @@ type UploadAction = 'Add wallpaper' | 'Replace image'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const myImage = (page: Page) => button(page, 'My image')
-
-// WebKit's in-memory context can drop Cache Storage entries on reload while
-// retaining localStorage. Give each wallpaper test its own empty disk profile.
-const wallpaperTest = test.extend({
-  context: async ({ playwright, browserName, baseURL, launchOptions, reducedMotion }, use) =>
-    withPersistentContext(
-      playwright[browserName],
-      { ...launchOptions, baseURL, reducedMotion },
-      use,
-    ),
-  page: async ({ context }, use) => use(context.pages()[0] ?? (await context.newPage())),
-})
 
 async function openAppearance(page: Page) {
   await task(page, 'Settings').click()

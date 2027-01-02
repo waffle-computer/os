@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { unpackTar } from 'modern-tar'
 import { openPreview, task } from './files-preview'
+import { persistentTest as test } from './persistent-test'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
