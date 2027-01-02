@@ -72,6 +72,12 @@ function writeAppId(frame: HTMLElement, appId: string): void {
   else delete frame.dataset.appId
 }
 
+// WebKit can keep the active field inside a window after visibility changes.
+function blurWithin(frame: HTMLElement) {
+  const active = frame.ownerDocument.activeElement as HTMLElement | null
+  if (frame.contains(active) && typeof active?.blur === 'function') active.blur()
+}
+
 /**
  * Writes only what changed between two views of one window. Returns whether the window's
  * geometry, visibility or chrome changed (what `layoutApplied` listeners measure).
@@ -96,7 +102,10 @@ export function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView
   if (moved) frame.style.translate = `${rect.x}px ${rect.y}px`
   if (resizedX) frame.style.width = `${rect.width}px`
   if (resizedY) frame.style.height = `${rect.height}px`
-  if (shown) frame.hidden = !view.visible
+  if (shown) {
+    if (prev?.visible) blurWithin(frame)
+    frame.hidden = !view.visible
+  }
   if (chrome) {
     frame.classList.toggle(FrameClass.Borderless, view.borderless)
     frame.style.setProperty(TITLE_HEIGHT, `${view.titleBarHeightPx}px`)
@@ -117,8 +126,7 @@ export function detach(nodes: FrameNodes): void {
  */
 export function retire(frame: HTMLElement, kind: WindowKindValue): void {
   // The successor can take focus before inert blurs the outgoing client or its title bar.
-  const active = frame.ownerDocument.activeElement as HTMLElement | null
-  if (frame.contains(active) && typeof active?.blur === 'function') active.blur()
+  blurWithin(frame)
   frame.style.willChange = NO_WILL_CHANGE
   delete frame.dataset.windowId
   frame.inert = true
