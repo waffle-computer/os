@@ -531,7 +531,9 @@ test.each(['Ctrl-C', 'Ctrl then c'])(
       const held = ['\x1b[A', 'echo ', 'fresh', '新', '\r']
       const live = ['\x01', 'c', 'barrier']
       expect(tty.writes).toEqual([held.join('')].concat(live).map(bytes))
-      expect(typed.mock.calls.map(([chunk]) => chunk)).toEqual(['\x03'].concat(held, live).map(bytes))
+      expect(typed.mock.calls.map(([chunk]) => chunk)).toEqual(
+        ['\x03'].concat(held, live).map(bytes),
+      )
       expect(leader.writes).toBeEmpty()
     } finally {
       proceed.resolve()
