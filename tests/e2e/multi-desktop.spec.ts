@@ -55,7 +55,7 @@ async function noSecondary(page: Page) {
   await expect(menu).toBeHidden()
 }
 
-async function noLaunch(page: Page) {
+async function noLaunch(page: Page, desktop: (typeof Desktop)[keyof typeof Desktop]) {
   const taskbar = page.getByRole('navigation', { name: 'Taskbar' })
   await expect(taskbar).toBeVisible()
   await expect(taskbar.getByRole('button', { name: 'Terminal', exact: true })).toHaveCount(0)
@@ -64,7 +64,11 @@ async function noLaunch(page: Page) {
   await item(page, 'Command bar').click()
   const search = page.getByRole('combobox', { name: 'Search commands' })
   await expect(search).toBeFocused()
-  await expect(page.getByRole('option', { name: /^(New )?Terminal$/i })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: /^New terminal$/i })).toHaveCount(0)
+  const terminal = page.getByRole('option', { name: /^Terminal$/i })
+  // Only the primary desktop offers the Terminal preferences.
+  if (desktop === Desktop.Main) await expect(terminal).toHaveAccessibleDescription('Settings')
+  else await expect(terminal).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(search).toBeHidden()
 }
@@ -154,6 +158,7 @@ test('Main can leave full screen while a secondary terminal has focus', async ({
   await openLauncher(second)
   await item(second, 'New terminal').click()
   await expect(windowFrame(second, 'terminal-2')).toHaveClass(/is-focused/)
+  await expect(mounts(second).locator('.ghostty-webgpu-input')).toBeFocused()
   await expect(second.getByRole('button', { name: 'Exit full screen' })).toHaveCount(0)
   await expect(exit).toBeVisible()
   await exit.click()
@@ -359,17 +364,17 @@ test('a terminal of the second desktop that opens under the launcher leaves it o
   await startShell(page)
   const second = await secondDesktop(page)
   await second.bringToFront()
-  // The launcher opens while the terminal's early field still has the focus.
   await openLauncher(second)
-  const held = await item(second, 'New terminal').evaluate(async (button: HTMLButtonElement) => {
+  // Trigger both actions in one task before the view can take over from its stand-in.
+  const held = await item(second, 'New terminal').evaluate((button: HTMLButtonElement) => {
     button.click()
-    const early = () => document.activeElement?.matches('[data-terminal-id] > textarea.sr-only')
-    while (!early()) await new Promise(requestAnimationFrame)
+    const field = document.activeElement
+    if (!field?.matches('[data-terminal-id] > textarea.sr-only')) return false
     const main = window.opener as Window
     main.document
       .querySelector<HTMLElement>('[aria-label="Waffle OS menu"][aria-haspopup="menu"]')!
       .click()
-    return early()
+    return document.activeElement === field
   })
   expect(held).toBe(true)
   const launcher = launcherMenu(page)
@@ -432,7 +437,7 @@ async function followShell(page: Page) {
   const second = await secondDesktop(main)
   await second.setViewportSize({ width: 1760, height: 720 })
   await rendered(second)
-  await noLaunch(second)
+  await noLaunch(second, Desktop.Second)
   return { pid, main, second, currentGrant: () => grant.evaluate((live) => live()) }
 }
 
@@ -443,7 +448,7 @@ test('a follower moves the same grant to a second desktop and recovers it on clo
   const { pid, main, second, currentGrant } = await followShell(page)
   await move(main, Desktop.Second)
   await expectTerminal(second, main)
-  await noLaunch(main)
+  await noLaunch(main, Desktop.Main)
   await main.bringToFront()
   await submit(main, 'echo stale >>~/stray')
   await second.bringToFront()
@@ -470,13 +475,30 @@ test('dragging then dismissing a follower window retires only its grant', async 
   await expectTerminal(second, main)
   await checkInput(main, second, pid, 1)
   expect(await currentGrant()).toBe(true)
+  // A follower keeps its desktops only while it has a grant. Leave a second shell on Main
+  // so the empty popup can still receive keys after the dragged copy closes.
+  await openLauncher(page)
+  await item(page, 'New terminal').click()
+  const other = 'terminal-2'
+  await expect(windowFrame(main, other)).toBeVisible()
+  await second.bringToFront()
   await windowFrame(second, FIRST_TERMINAL).getByRole('button', { name: 'Close window' }).click()
   await expect(mounts(second)).toHaveCount(0)
   await expect.poll(currentGrant).toBe(false)
   await second.bringToFront()
   await submit(second, 'echo stale >>~/stray')
-  await second.close()
+  await main.bringToFront()
+  await mounts(main).click()
+  await command(main, 'echo kept-$((1 + 1))', 'kept-2')
+
+  // With the last grant gone, the follower tears down the popup itself.
+  const closed = second.waitForEvent('close')
+  await windowFrame(main, other).getByRole('button', { name: 'Close window' }).click()
+  await closed
   await expect(mounts(main)).toHaveCount(0)
+  await page.bringToFront()
+  await windowFrame(page, other).getByRole('button', { name: 'Close window' }).click()
+  await expectTerminal(page)
   await checkInput(page, page, pid, 2)
   await command(page, 'test ! -e ~/stray && echo $mark-$$-$n', `live-${pid}-2`)
 })

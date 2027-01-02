@@ -239,7 +239,8 @@ export class Desktop {
     this.#layer.hidden = true
     for (const node of this.#suspended) node.inert = false
     this.#suspended.clear()
-    if (this.#owned?.id === Panel.Lock) this.wm.views.setExclusiveInput(null)
+    const unlocking = this.#owned?.id === Panel.Lock
+    if (unlocking) this.wm.views.setExclusiveInput(null)
     this.#registration?.abort()
     this.#registration = undefined
     this.#owned = undefined
@@ -248,6 +249,8 @@ export class Desktop {
     const owner = previous?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
     if (previous && this.#surface.contains(previous) && (!owner || owner === id))
       previous.focus({ preventScroll: true })
+    // The lock covers every desktop. Ordinary panels return focus only within their own.
+    if (!unlocking && id && this.wm.engine.get(id)?.output !== this.spaces.outputId) return
     if (this.#ownsFocus()) this.services.restoreFocus()
   }
   #ownsFocus() {

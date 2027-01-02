@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { build } from 'vite'
 import type { SecondaryDesktopDocument } from '../../src/ui/desktop-document'
 import { navigate } from './navigation'
@@ -49,6 +49,14 @@ test.beforeEach(async ({ page }) => {
   await navigate(page, '/document-fixture')
   // A page route still active on the opener can strand its about:blank child's stylesheets.
   await page.unroute('**/document-fixture')
+  // The built page sets the height of main in inline CSS, before the desktop bundles load.
+  await page.evaluate(
+    (html) => {
+      const index = new DOMParser().parseFromString(html, 'text/html')
+      document.head.prepend(...index.head.querySelectorAll('style'))
+    },
+    readFileSync('dist/index.html', 'utf8'),
+  )
   await page.addScriptTag({ content: code })
   await page.evaluate(setup)
 })
@@ -106,11 +114,13 @@ test('the opener observes an empty styled child and retires its geometry on clos
     kind: 'uncertain',
   })
   expect(start.height).toBeGreaterThan(0)
-  await child.setViewportSize({ width: 650, height: 493 })
+  const size = { width: 650, height: 493 }
+  await child.setViewportSize(size)
   await expect
     .poll(() => page.evaluate(() => window.revisions.at(-1)))
     .toBeGreaterThan(start.revision)
-  expect(await page.evaluate(() => window.secondary.read()?.layoutWidth)).toBe(650)
+  expect(await page.evaluate(() => window.secondary.read()?.layoutWidth)).toBe(size.width)
+  expect(await child.locator('#desktop-stage').boundingBox()).toMatchObject(size)
   await child.close()
   await page.waitForFunction(() => window.secondary.lifetime.aborted)
   expect(await page.evaluate(() => window.secondary.read())).toBeUndefined()

@@ -47,6 +47,17 @@ export class LayerElements {
     return inside
   }
 
+  /** A closing layer can still hold DOM focus while the engine restores its selection. */
+  focusedElsewhere(doc: Document): boolean {
+    for (const elements of this.#elements.values()) {
+      for (const element of elements) {
+        const owner = element.ownerDocument
+        if (owner && owner !== doc && element.contains(owner.activeElement)) return true
+      }
+    }
+    return false
+  }
+
   /** A headless layer belongs to Main. A displayed layer follows its registered document. */
   belongsToDocument(layerId: string, doc: Document, output: string): boolean {
     const elements = this.#elements.get(layerId)

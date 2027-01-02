@@ -357,6 +357,8 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
 
   #mayTakeFocus(id: string | null, explicit: boolean): boolean {
     const doc = id === null ? undefined : this.wm.views.mountOf(id)?.ownerDocument
+    // Returning focus across documents can take the keyboard from a popup's next action.
+    if (!explicit && doc && this.wm.views.layerElements.focusedElsewhere(doc)) return false
     if (this.#following) return this.terminals.canFocus(doc, explicit)
     return explicit || mayTakeFocus(this.page.roots, doc)
   }
