@@ -545,12 +545,20 @@ for (const name of [PageLoad.Desktop, PageLoad.Presentation]) {
 
 test('a missing page after F2 offers Reload only when the user chooses a target', async ({
   page,
+  browserName,
 }) => {
   test.setTimeout(HANG_CAP)
   await using site = await switchSite(stages, PageLoad.Page, Scenario.Isolated)
+  // The proxy must not get a chance to answer before WebKit reports the navigation.
+  const url = site.origin + '/'
+  let documentsAtRequest: number | undefined
+  page.once('request', (request) => {
+    if (request.url() === url) documentsAtRequest = site.documents
+  })
   const requested = page.waitForRequest(site.origin + site.target)
-  await navigate(page, site.origin + '/', { waitUntil: 'commit' })
+  await navigate(page, url, { waitUntil: 'commit' })
   await requested
+  if (browserName === 'webkit' && process.platform === 'linux') expect(documentsAtRequest).toBe(0)
   const desktop = page.getByRole('button', { name: /Boot Desktop/ })
   await expect(desktop).toHaveAttribute('data-selected', 'true')
   await page.keyboard.press('F2')

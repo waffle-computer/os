@@ -12,7 +12,8 @@
         "@waffle-os/prompt": "https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz",
         "@waffle-os/runtime": "0.0.215",
         "fuzzysort": "4.1.0",
-        "ghostty-webgpu": "0.3.59",
+        "ghostty-webgpu": "0.3.61",
+        "modern-tar": "0.8.7",
         "smol-toml": "1.9.1",
       },
       "devDependencies": {
@@ -483,7 +484,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.59", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-RVPOJlNL1j+b1CoV6VR4+9PLvOfZ9AW6THTv5jYvwf+ts8Vku+201VHJ/7AJLMFV55javOG+xe/Q3wzQ6aQxfA=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.61", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-UbcHxwqL8Hd1RMbmSr4833r5fUWTkRAopfhbzz6FUVKkvaLO5kRS8OaVplG7fvsyBItSPU/VzRkxBEbd6Y9O+Q=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
 
@@ -548,6 +549,8 @@
     "magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
 
     "merge-anything": ["merge-anything@5.1.7", "", { "dependencies": { "is-what": "^4.1.8" } }, "sha512-eRtbOb1N5iyH0tkQDAoQ4Ipsp/5qSR79Dzrz8hEPxRX10RWWR/iQXdoKmBSRCThY1Fh5EhISDtpSc93fpxUniQ=="],
+
+    "modern-tar": ["modern-tar@0.8.7", "", {}, "sha512-q17gyzLiCw2wf/Rcl5c3EA5ynB2hOHb5+qMpbaILOQBaTiBx9bumfXC5sMk0wQrVoLtlBhW77dJTnLArlczsGg=="],
 
     "mri": ["mri@1.2.0", "", {}, "sha512-tzzskb3bG8LvYGFF/mDTpq3jpI6Q9wc3LEmBaghu+DdCssd1FakN7Bc0hVNmEyGq1bq3RgfkCb3cmQLpNPOroA=="],
 

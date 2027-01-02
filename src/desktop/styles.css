@@ -172,7 +172,12 @@
     }
   }
 }
+/* An embedded SVG can follow Safari's color scheme instead of the desktop's. */
+:is(.desktop-top, .desktop-layer) .waffle-mark {
+  filter: brightness(0) invert(var(--mark-invert, 1));
+}
 .waffle-desktop[data-mode='light'] {
+  --mark-invert: 0;
   --fg: var(--foreground);
   --sub: var(--foreground);
   --subtle: color-mix(in srgb, var(--foreground) 78%, transparent);

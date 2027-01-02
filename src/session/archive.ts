@@ -7,9 +7,9 @@ import {
   validPayloadPath,
   validPayloadPlacement,
   type PayloadDescriptor,
-} from './catalog'
-import { digest } from './disk'
-import { withPageTurns } from './page-turn'
+} from './catalog.ts'
+import { digest } from './disk.ts'
+import { withPageTurns } from './page-turn.ts'
 
 const MOUNTED_OS_PY = PYTHON_LIBRARY + 'os.py'
 const MOUNTED_GENERATED = PYTHON_LIBRARY + 'lib-dynload/'

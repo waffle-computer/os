@@ -16,6 +16,8 @@ interface Observations {
   configure?: ToplevelConfigureSpec
   answers?: number
   pointer?: { x: number; y: number }
+  disconnected?: boolean
+  compositorError?: boolean
 }
 
 declare global {
@@ -35,6 +37,8 @@ function observe({ input, output }: MessageTypes) {
   window.edges = edges
   let pending: { id: number; answers: number } | undefined
   function received({ data }: MessageEvent<WorkerOutMessage>) {
+    if (data?.type === output.ClientDisconnected) edges.disconnected = true
+    if (data?.type === output.Error) edges.compositorError = true
     if (data?.type !== output.SurfaceCommit) return
     pending = { id: data.commitId, answers: data.payload.answers }
   }
@@ -56,6 +60,20 @@ function observe({ input, output }: MessageTypes) {
 
 export function observeEdges(page: Page) {
   return page.addInitScript(observe, { input: WorkerInType, output: WorkerOutType })
+}
+
+export function phoneWindow() {
+  const windows = document.querySelectorAll('.wayland-window')
+  const rect = windows.length === 1 ? windows[0]!.getClientRects()[0] : undefined
+  const { configure, answers, disconnected, compositorError } = window.edges
+  return {
+    windows: windows.length,
+    box: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+    requested: configure?.wmSerial,
+    answers,
+    disconnected,
+    compositorError,
+  }
 }
 
 function geometry(m: ShadowMargins) {

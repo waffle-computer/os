@@ -13,7 +13,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliDecompressSync, gunzipSync } from 'node:zlib'
+import { brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib'
+import { stageFiles } from '../../scripts/preview-inventory.ts'
 import type { preview } from '../../scripts/preview-server.ts'
 import { sha256Hex } from '../../scripts/release-pin.ts'
 import { parseStageArgs, stagePreview } from '../../scripts/stage-preview.ts'
@@ -98,6 +99,27 @@ test('A survives B and a server restage, then expires at C', async () => {
   ])
 })
 
+test('hashed programs and archives remain available after an update', async () => {
+  const { root, sourceDir, assets } = setup()
+  const previous = join(root, 'previous')
+  const target = join(root, 'next')
+  const archive = gzipSync(Buffer.alloc(1024))
+  const files = [
+    [`${sha256Hex(wasm)}.wasm`, wasm],
+    [`${sha256Hex(archive)}.tgz`, archive],
+  ] as const
+  for (const [name, bytes] of files) writeFileSync(join(assets, name), bytes)
+  await stagePreview({ sourceDir, target: previous })
+  for (const [name] of files) rmSync(join(assets, name))
+  await stagePreview({ sourceDir, target, previous })
+  const url = await serve(target)
+  for (const [name, bytes] of files) {
+    const response = await fetch(new URL(`/assets/${name}`, url))
+    expect(response.headers.get('Cache-Control')).toContain('immutable')
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+  }
+})
+
 test('collisions with shared and retiring assets both fail', async () => {
   const { root, sourceDir, assets, b } = await pair()
   for (const file of ['worker-AAAAAAAA.js', 'mono.woff2']) {
@@ -160,7 +182,7 @@ test('reconstruct the stamped inventory from all originals before trusting a pre
   await invalid()
 })
 
-test('reject links, precompressed inputs, noncanonical names and oversized originals', async () => {
+test('reject links, precompressed inputs, noncanonical names and oversized metadata', async () => {
   const { root, sourceDir, assets } = setup()
   const stage = () => stagePreview({ sourceDir, target: join(root, 'out') })
   for (const name of ['app.js.br', 'file.gz', '%2e.js', 'app?.js', 'a\\b.js']) {
@@ -175,9 +197,21 @@ test('reject links, precompressed inputs, noncanonical names and oversized origi
   symlinkSync(root, extra)
   await expect(stage()).rejects.toThrow()
   rmSync(extra)
-  writeFileSync(extra, '')
-  truncateSync(extra, 256 * 1024 * 1024 + 1)
-  await expect(stage()).rejects.toThrow('limits')
+  truncateSync(join(sourceDir, 'index.html'), 1024 * 1024 + 1)
+  await expect(stage()).rejects.toThrow('Invalid preview metadata file')
+})
+
+test('the stage scan accepts large files and still limits the file count', () => {
+  const { assets } = setup()
+  const file = 'large.wasm'
+  writeFileSync(join(assets, file), '')
+  truncateSync(join(assets, file), 256 * 1024 * 1024 + 1)
+  const files = stageFiles(assets)
+  expect(files).toContain(file)
+  for (let i = files.length; i < 10_000; i++) writeFileSync(join(assets, String(i)), '')
+  expect(stageFiles(assets)).toHaveLength(10_000)
+  writeFileSync(join(assets, 'extra'), '')
+  expect(() => stageFiles(assets)).toThrow('Preview exceeds 10000 files')
 })
 
 test('the first update requires an explicit matching list of original asset hashes', async () => {

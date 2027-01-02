@@ -68,6 +68,7 @@ const STATIC_NOTICES = [
   ['@fontsource-variable/geist/LICENSE.txt', 'node_modules/@fontsource-variable/geist/LICENSE'],
   ['tailwindcss/LICENSE.txt', 'node_modules/tailwindcss/LICENSE'],
   ['desktop/themes.txt', 'src/desktop/themes/LICENSE.txt'],
+  ['desktop/icons.txt', 'src/desktop/icons/LICENSE.txt'],
 ] as const
 
 const LIBRARIES = 'notices/desktop/libraries.txt'

@@ -42,8 +42,8 @@ export class DesktopRoots {
       signal.throwIfAborted()
       // The guest writes concurrently. Rooted creation assigns root ownership,
       // and only file unlink can check the source version in the mutation.
-      const { list, kind, read, removeFile, watch } = files
-      return { list, kind, read, removeFile, watch, dispose }
+      const { list, kind, read, download, removeFile, watch } = files
+      return { list, kind, read, download, removeFile, watch, dispose }
     } catch (error) {
       await dispose()
       throw error
