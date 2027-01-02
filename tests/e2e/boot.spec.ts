@@ -294,6 +294,7 @@ test.describe('warm power transitions', () => {
   }) => {
     test.setTimeout(180_000)
     await open(page)
+    const terminal = page.locator('#terminal textarea')
     await command(page, 'touch saved')
 
     // Piped stdin (`echo y | reset`) and pressing global Enter MUST NOT confirm host reset!
@@ -311,6 +312,7 @@ test.describe('warm power transitions', () => {
     await submit(page, 'reboot')
     await expect.poll(() => screen(page)).not.toContain('touch saved')
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
 
     // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
@@ -319,13 +321,16 @@ test.describe('warm power transitions', () => {
     await expect(confirmBar(page, 'halted')).toContainText('System halted (CPU stopped).')
     await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
 
     // Poweroff enters halted state and boots again on Enter.
     await submit(page, 'poweroff')
     await halted(page)
+    await expect(confirmBar(page, 'halted')).toBeFocused()
     await page.keyboard.press('Enter')
     await ready(page)
+    await expect(terminal).toBeFocused()
     await command(page, 'ls', 'saved')
   })
 })

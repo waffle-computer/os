@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/shell-mode'
 import { command, installBinary, submit } from './console'
 import { watchResources } from './console-resources'
-import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { openSystemMenu, systemButton, systemItem, task } from './desktop-controls'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
@@ -544,7 +544,7 @@ test('selecting a Desktop follower window takes typing from its editor', async (
 test('Console controls and shortcuts select only granted shells and reclaim typing on request', async ({
   page,
 }) => {
-  const leader = await openDesktop(page)
+  await openDesktop(page)
   await command(page, 'term=one; echo $term', 'one')
   const other = await page.context().newPage()
   await shellConsumer(other, ShellMode.Console)
@@ -559,8 +559,15 @@ test('Console controls and shortcuts select only granted shells and reclaim typi
   await expect(next).toBeHidden()
   await expect(button(other, 'Type here')).toBeDisabled()
   await editor.fill('kept')
-  await openTerminalWindow(page, leader)
+  // In Firefox the first focus request can reactivate the leader with its old caret.
+  // Open the new shell from the menu so the leader has the keyboard before it opens.
+  await page.bringToFront()
+  await openSystemMenu(page)
+  await systemItem(page, 'New terminal').click()
+  await ready(page)
+  await expect(windowFrame(page, 'terminal-2').locator('textarea')).toBeFocused()
   await command(page, 'term=two; echo $term', 'two')
+  await other.bringToFront()
   await expect(next).toBeVisible()
   await expect(next).toBeEnabled()
   await expect(editor).toBeFocused()

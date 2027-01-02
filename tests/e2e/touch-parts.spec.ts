@@ -229,6 +229,8 @@ test('a replacement console grant drops the old Ctrl latch and pending touch', a
   await expect(modifier(other)).toHaveAttribute('aria-pressed', 'false')
   await send('click', 8)
   await other.keyboard.type('x')
+  // An accepted touch focuses its target, so check the replacement before tapping End.
+  await expect(other.locator('#terminal textarea')).toBeFocused()
   await button(other, 'End').tap()
   await other.keyboard.type('y')
   await expect.poll(() => screen(page)).toMatch(/121$/)

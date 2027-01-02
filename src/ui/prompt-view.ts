@@ -109,6 +109,9 @@ function bind(part: PromptPart, options: PromptOptions, signal: AbortSignal): Pr
       current = null
       for (const remove of release) remove()
       release = []
+      // Firefox can keep the hidden banner focused through the host's next focus check.
+      if (!prompt && doc.activeElement === root) root.blur()
+      if (signal.aborted) return
       part.update(prompt)
       if (signal.aborted || (prompt && !prompt.isCurrent())) return
       current = prompt
