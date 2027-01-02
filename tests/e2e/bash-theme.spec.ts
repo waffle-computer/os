@@ -68,7 +68,7 @@ async function unmatched(canvas: Locator, cols: number, rows: number, lines: str
     return { text, color, x, y }
   })
   await using shot = await screenshotCanvas(canvas)
-  return shot.evaluate(mismatchedColors, { cols, rows, samples })
+  return await shot.evaluate(mismatchedColors, { cols, rows, samples })
 }
 
 test('switching themes recolors the welcome, Git details and both results in the same terminal', async ({
