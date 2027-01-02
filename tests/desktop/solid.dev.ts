@@ -470,3 +470,28 @@ test('Enter in the command bar focuses the file preview and Escape returns to th
   const folder = page.getByRole('list', { name: 'Folder contents' })
   await expect(folder.getByRole('button', { name, exact: true })).toBeVisible()
 })
+
+test('Appearance shows the pending wallpaper without Solid diagnostics', async ({ page }) => {
+  await openDesktop(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const release = Promise.withResolvers<void>()
+  await page.route('**/stills/tokyo-night-1-winding-road.webp', async (route) => {
+    await release.promise
+    await route.continue()
+  })
+  const road = button('Winding road')
+  try {
+    await road.press('Enter')
+    await expect(road).toHaveAttribute('aria-busy', 'true')
+    await expect(road.getByText('Loading')).toBeVisible()
+  } finally {
+    release.resolve()
+  }
+  await expect(road).toHaveAttribute('aria-pressed', 'true')
+  await button('All 24 themes').click()
+  await button('Nord').click()
+  await expect(button('Nord')).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  await expect(button('All 24 themes')).toBeFocused()
+})

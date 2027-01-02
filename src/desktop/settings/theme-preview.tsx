@@ -1,8 +1,12 @@
-import { Show } from 'solid-js'
 import type { Theme } from '../preferences'
-import { Tick } from './tick'
+import { ChoiceFeedback } from './choice-feedback'
 
-export function ThemePreview(props: { theme: Theme; selected: boolean }) {
+export function ThemePreview(props: {
+  theme: Theme
+  selected: boolean
+  busy: boolean
+  failed: boolean
+}) {
   const colors = () => props.theme.colors
   return (
     <span class='settings-preview' aria-hidden='true'>
@@ -22,9 +26,7 @@ export function ThemePreview(props: { theme: Theme; selected: boolean }) {
           <span style={{ background: colors().magenta }} />
         </span>
       </span>
-      <Show when={props.selected}>
-        <Tick />
-      </Show>
+      <ChoiceFeedback selected={props.selected} busy={props.busy} failed={props.failed} />
     </span>
   )
 }

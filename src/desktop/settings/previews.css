@@ -224,24 +224,50 @@
   margin-right: auto;
 }
 
-.settings-panel:has(.gallery-heading) {
+.settings-panel:has(.appearance) {
   padding-top: 0;
   scroll-padding-top: 68px;
 }
 
-.waffle-settings .appearance .gallery-heading {
-  position: sticky;
-  top: 0;
+.waffle-settings .appearance .choice-heading {
+  position: relative;
   z-index: 1;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  padding: 16px var(--gutter);
-  margin: 0 calc(-1 * var(--gutter)) 18px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  height: 54px;
+  margin: 0 calc(-1 * var(--gutter)) 6px;
+  padding: 0 var(--gutter);
 
-  & button {
-    justify-self: start;
+  & > :empty {
+    position: absolute;
+  }
+
+  & [role='alert'] {
+    color: var(--red);
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  &.gallery-heading,
+  &:has([role]:not(:empty)) {
+    position: sticky;
+    top: 0;
+    background: var(--bg);
+  }
+
+  &:not(.gallery-heading) button {
+    order: 1;
+  }
+
+  &.gallery-heading {
+    height: 60px;
+    justify-content: start;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  &.gallery-heading h3:not(.sr-only) {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
   }
 }
 
@@ -298,5 +324,54 @@
   .settings-themes .settings-preview,
   .waffle-settings .settings-photos button {
     aspect-ratio: 1.9;
+  }
+}
+
+.choice-feedback,
+.wall-source {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  background: #000a;
+  font-weight: 560;
+  pointer-events: none;
+}
+
+.choice-feedback {
+  inset: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.choice-feedback + .settings-tick {
+  top: 4px;
+  bottom: auto;
+  right: 4px;
+}
+
+.wall-source {
+  bottom: 4px;
+  left: 4px;
+  border-radius: 5px;
+  min-height: 20px;
+  padding: 2px 4px;
+  font-size: 11px;
+  max-width: calc(100% - 8px);
+  line-height: 1.1;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .waffle-settings[data-motion='true'] .choice-feedback svg {
+    animation: settings-loading 800ms linear infinite;
+  }
+}
+
+@keyframes settings-loading {
+  to {
+    transform: rotate(1turn);
   }
 }
