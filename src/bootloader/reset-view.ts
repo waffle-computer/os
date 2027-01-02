@@ -8,6 +8,7 @@ import {
   type ResetControllerOptions,
   type ResetViewState,
 } from './reset'
+import { guardResetPresses } from './reset-input'
 import {
   AlertTone,
   createActionButton,
@@ -35,18 +36,6 @@ export type ResetKeyActionValue = (typeof ResetKeyAction)[keyof typeof ResetKeyA
 export function resolveResetKey(key: string, allowBack: boolean): ResetKeyActionValue | null {
   if (key === BootKey.Escape && allowBack) return ResetKeyAction.Back
   return null
-}
-
-function buildResetButton(
-  doc: Document,
-  action: ResetActionValue,
-  label: string,
-  onClick: () => void,
-): HTMLButtonElement {
-  const destructive = action === ResetAction.Confirm || action === ResetAction.Erase
-  const button = createButton(doc, { label, destructive, onClick })
-  button.dataset[BootDataset.Action] = action
-  return button
 }
 
 function buildDetailParagraph(doc: Document, detail: string): HTMLParagraphElement {
@@ -113,16 +102,22 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
 
   const { frame, status, bottomBar } = createBootFrame(doc, BootView.Reset, content)
 
-  let loaderAbort: AbortController | null = null
+  let stage = new AbortController()
   let activeProgressLabel: HTMLSpanElement | null = null
   let initialFocusButton: HTMLButtonElement | null = null
   let renderedStage: string | null = null
   let doneButtons: readonly HTMLButtonElement[] = []
 
-  function stopLoader(): void {
-    loaderAbort?.abort()
-    loaderAbort = null
-    activeProgressLabel = null
+  function buildResetButton(
+    action: ResetActionValue,
+    label: string,
+    onClick: () => void,
+  ): HTMLButtonElement {
+    const destructive = action === ResetAction.Confirm || action === ResetAction.Erase
+    const button = createButton(doc, { label, destructive, onClick })
+    if (destructive || action === ResetAction.Retry) guardResetPresses(button, stage.signal)
+    button.dataset[BootDataset.Action] = action
+    return button
   }
 
   function leave(): void {
@@ -135,31 +130,27 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     readonly row: HTMLElement
     readonly label: HTMLSpanElement
   } {
-    stopLoader()
-    loaderAbort = new AbortController()
     const row = doc.createElement('div')
     row.className = 'boot-status-row boot-reset-progress'
     row.setAttribute('aria-live', 'polite')
     const label = doc.createElement('span')
     label.textContent = text
-    row.append(createBlockLoader(doc, loaderAbort.signal), label)
+    row.append(createBlockLoader(doc, stage.signal), label)
     return { row, label }
   }
 
   function renderDoneStage(message: string, bootError: string | undefined): RenderedStage {
     const bootDesktop = buildResetButton(
-      doc,
       ResetAction.BootDesktop,
       'Boot Desktop',
       () => void controller.bootTarget(ShellMode.Desktop),
     )
     const bootConsole = buildResetButton(
-      doc,
       ResetAction.BootConsole,
       'Boot Console',
       () => void controller.bootTarget(ShellMode.Console),
     )
-    const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
+    const back = buildResetButton(ResetAction.Back, 'Back to menu', leave)
     doneButtons = [bootDesktop, bootConsole, back]
     const children: Node[] = [
       createAlertBanner(doc, message, AlertTone.Ok),
@@ -184,7 +175,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     primary: HTMLButtonElement,
     focusPrimary: boolean,
   ): RenderedStage {
-    const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
+    const back = buildResetButton(ResetAction.Back, 'Back to menu', leave)
     const children: Node[] = [createAlertBanner(doc, message, tone)]
     if (detail) children.push(buildDetailParagraph(doc, detail))
     children.push(createButtonGroup(doc, [primary, back]))
@@ -198,9 +189,8 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
 
   function renderStage(state: ResetViewState): RenderedStage {
     if (state.stage === ResetStage.Confirm) {
-      const cancel = buildResetButton(doc, ResetAction.Cancel, 'Cancel', leave)
+      const cancel = buildResetButton(ResetAction.Cancel, 'Cancel', leave)
       const confirm = buildResetButton(
-        doc,
         ResetAction.Confirm,
         'Reset /home/user',
         () => void controller.confirmReset(),
@@ -253,7 +243,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
 
     if (state.stage === ResetStage.Following) {
-      const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
+      const back = buildResetButton(ResetAction.Back, 'Back to menu', leave)
       return {
         title: stageTitle(state),
         children: [
@@ -266,9 +256,8 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
 
     if (state.stage === ResetStage.EraseConfirm) {
-      const back = buildResetButton(doc, ResetAction.Back, 'Back to menu', leave)
+      const back = buildResetButton(ResetAction.Back, 'Back to menu', leave)
       const erase = buildResetButton(
-        doc,
         ResetAction.Erase,
         'Erase damaged workspace',
         () => void controller.confirmErase(),
@@ -289,13 +278,11 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
 
     if (state.stage === ResetStage.ResetFailed) {
       const retry = buildResetButton(
-        doc,
         ResetAction.Retry,
         'Retry reset',
         () => void controller.retryReset(),
       )
       const close = buildResetButton(
-        doc,
         ResetAction.CloseSession,
         'Close session',
         () => void controller.closeSession(),
@@ -324,7 +311,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
 
     if (state.stage === ResetStage.StartFresh) {
       const fresh = buildResetButton(
-        doc,
         ResetAction.StartFresh,
         'Start fresh',
         () => void controller.startFresh(),
@@ -334,7 +320,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
 
     if (state.stage === ResetStage.Reload) {
       const reload = buildResetButton(
-        doc,
         ResetAction.Reload,
         'Reload',
         () => void controller.reloadUpdate(),
@@ -343,7 +328,6 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
     }
 
     const retry = buildResetButton(
-      doc,
       ResetAction.Retry,
       'Retry reset',
       () => void controller.retryReset(),
@@ -366,7 +350,9 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
       activeProgressLabel.textContent = state.message
       return
     }
-    stopLoader()
+    stage.abort()
+    stage = new AbortController()
+    activeProgressLabel = null
     renderedStage = state.stage
     const mode = state.stage === ResetStage.Booting ? state.mode : undefined
     resetBootStatus(status, mode)
@@ -399,7 +385,7 @@ export function createResetView(options: ResetViewOptions): ResetViewHandle {
   })
 
   function dispose(): void {
-    stopLoader()
+    stage.abort()
     controller.dispose()
   }
 

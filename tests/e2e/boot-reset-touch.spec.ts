@@ -19,7 +19,7 @@ async function expectEmptyWorkspace(page: Page) {
   expect(empty).toBe(true)
 }
 
-/** Chromium can move a click from the original contact onto a nearby control. */
+/** Chromium can adjust the touch target. WebKit can adjust just the later click. */
 async function checkContact(page: Page, chromium: boolean) {
   const cdp = chromium ? await page.context().newCDPSession(page) : undefined
   const tap = async (x: number, y: number) => {
@@ -37,8 +37,34 @@ async function checkContact(page: Page, chromium: boolean) {
     expect(box.height).toBeGreaterThanOrEqual(45)
     await tap(box.x + box.width / 2, box.y - 3)
     await expect(confirm).toBeEnabled()
+    await expect(confirm).not.toBeFocused()
   } finally {
     await cdp?.detach()
+  }
+}
+
+/** Block session loading until the intended activation, then require exactly one real reset. */
+async function watchReset(page: Page) {
+  const session = entry(PageLoad.Session)
+  let allowSession = false
+  let loads = 0
+  await page.route('**' + session, (route) => {
+    loads++
+    return allowSession ? route.continue() : route.abort()
+  })
+  await navigate(page, '/?boot=menu')
+  const files = page.locator(`meta[name="${META_PREFIX}${PageLoad.Session}"]`)
+  expect((await files.getAttribute('content'))?.split(' ')[0]).toBe(session)
+  await expectEmptyWorkspace(page)
+
+  return async (activate: () => Promise<void>) => {
+    expect(loads).toBe(0)
+    allowSession = true
+    await activate()
+    await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.', {
+      timeout: BOOT_TIMEOUT_MS,
+    })
+    expect(loads).toBe(1)
   }
 }
 
@@ -50,26 +76,36 @@ for (const viewport of [
     browserName,
     page,
   }) => {
-    const session = entry(PageLoad.Session)
-    let allowSession = false
-    let loads = 0
-    await page.route('**' + session, (route) => {
-      loads++
-      return allowSession ? route.continue() : route.abort()
-    })
     await page.setViewportSize(viewport)
-    await navigate(page, '/?boot=menu')
-    const files = page.locator(`meta[name="${META_PREFIX}${PageLoad.Session}"]`)
-    expect((await files.getAttribute('content'))?.split(' ')[0]).toBe(session)
-    await expectEmptyWorkspace(page)
+    const finish = await watchReset(page)
     await checkContact(page, browserName === 'chromium')
-    expect(loads).toBe(0)
+    await finish(() => page.getByRole('button', { name: /^Reset \/home\/user$/i }).tap())
+  })
+}
 
-    allowSession = true
-    await page.getByRole('button', { name: /^Reset \/home\/user$/i }).tap()
-    await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.', {
-      timeout: BOOT_TIMEOUT_MS,
+/** Touch implicitly captures a pointer. Exercise the same release outside with a mouse. */
+async function releaseOutside(page: Page) {
+  const confirm = page.getByRole('button', { name: /^Reset \/home\/user$/i })
+  await confirm.evaluate((button: HTMLButtonElement) => {
+    button.addEventListener('pointerdown', (event) => button.setPointerCapture(event.pointerId), {
+      once: true,
     })
-    expect(loads).toBe(1)
+  })
+  const box = (await confirm.boundingBox())!
+  const x = box.x + box.width / 2
+  await page.mouse.move(x, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(x, box.y - 3)
+  await page.mouse.up()
+  await expect(confirm).toBeEnabled()
+  return confirm
+}
+
+for (const input of ['mouse', 'Space']) {
+  test(`a captured release outside Reset leaves it available for ${input}`, async ({ page }) => {
+    const finish = await watchReset(page)
+    await page.getByRole('button', { name: /Reset workspace/ }).tap()
+    const confirm = await releaseOutside(page)
+    await finish(() => (input === 'mouse' ? confirm.click() : confirm.press(input)))
   })
 }
