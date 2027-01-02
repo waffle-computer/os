@@ -180,7 +180,7 @@ test('all built files have one verdict and Console preloads and update evidence 
     new RegExp(`<script type="application/json" id="${FIRST_FILES_ID}">([^]*?)</script>`),
   )
   const early = JSON.parse(match![1]!) as EarlyFiles
-  const shared = early.terminal.concat(early.system, early.supportWorker, early.downloads)
+  const shared = early.terminal.concat(early.system, early.supportWorker, early.downloads, early.kernel)
   const owners = [
     PageLoad.Bootloader,
     PageLoad.Page,

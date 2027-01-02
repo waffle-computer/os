@@ -121,7 +121,7 @@ async function firstFilesTag(
   const files = { ...firstFiles(bundle, entry, support), programs: await firstPrograms() }
   checkConsoleFiles(
     graph,
-    files.terminal.concat(files.downloads, files.supportWorker, files.system),
+    files.terminal.concat(files.downloads, files.supportWorker, files.kernel, files.system),
   )
   return {
     tag: 'script',
