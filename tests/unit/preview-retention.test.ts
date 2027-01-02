@@ -211,7 +211,7 @@ test('the stage scan accepts large files and still limits the file count', () =>
   for (let i = files.length; i < 10_000; i++) writeFileSync(join(assets, String(i)), '')
   expect(stageFiles(assets)).toHaveLength(10_000)
   writeFileSync(join(assets, 'extra'), '')
-  expect(() => stageFiles(assets)).toThrow('limits')
+  expect(() => stageFiles(assets)).toThrow('Preview exceeds 10000 files')
 })
 
 test('the first update requires an explicit matching list of original asset hashes', async () => {

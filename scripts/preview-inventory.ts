@@ -21,7 +21,6 @@ import {
 } from './preview-build.ts'
 import { sha256Hex } from './release-pin.ts'
 
-const MAX_STAGE_BYTES = 256 * 1024 * 1024
 const MAX_FILES = 10_000
 // Reject mixed builds before copying assets from a new or previous stage.
 const NON_PRODUCT_TREES = new Set(['demos', 'desktop', 'desktop-preview', 'tests'])
@@ -40,7 +39,6 @@ interface BuildAssets {
 
 export function stageFiles(root: string): string[] {
   const files: string[] = []
-  let bytes = 0
   function visit(path: string) {
     if (path.includes('\\')) throw new Error(`Invalid preview path: ${path}`)
     const file = join(root, path)
@@ -51,10 +49,7 @@ export function stageFiles(root: string): string[] {
     }
     if (!info.isFile() || info.nlink !== 1) throw new Error(`Expected regular file: ${file}`)
     files.push(path)
-    bytes += info.size
-    if (files.length > MAX_FILES || bytes > MAX_STAGE_BYTES) {
-      throw new Error('Preview exceeds stage limits')
-    }
+    if (files.length > MAX_FILES) throw new Error(`Preview exceeds ${MAX_FILES} files`)
   }
   visit('')
   return files
