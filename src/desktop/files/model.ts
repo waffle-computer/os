@@ -184,6 +184,10 @@ export class FilesModel {
     this.update({ error: undefined })
   }
 
+  get download() {
+    return this.port.download
+  }
+
   get canCreate() {
     return this.port.create !== undefined
   }

@@ -1,13 +1,20 @@
 import { Show } from 'solid-js'
 import FilePlus2 from '@lucide/solid/icons/file-plus-corner'
 import FolderPlus from '@lucide/solid/icons/folder-plus'
+import Download from '@lucide/solid/icons/download'
+import type { useDownload } from './use-download'
 import Pencil from '@lucide/solid/icons/pencil'
 import Trash2 from '@lucide/solid/icons/trash'
 import type { FileEntry } from '../../session/home/files'
 import type { FilesModel } from './model'
 import { Action, type Begin, removable } from './utils/edit'
 
-export function Actions(props: { model: FilesModel; entry?: FileEntry; begin: Begin }) {
+export function Actions(props: {
+  model: FilesModel
+  entry?: FileEntry
+  begin: Begin
+  download: ReturnType<typeof useDownload>
+}) {
   return (
     <Show when={props.entry ?? props.model.canCreate}>
       <div class='wf-actions'>
@@ -26,6 +33,18 @@ export function Actions(props: { model: FilesModel; entry?: FileEntry; begin: Be
           >
             <FolderPlus size={16} />
           </button>
+        </Show>
+        <Show when={props.model.download && props.entry}>
+          {(entry) => (
+            <button
+              aria-label='Download'
+              title='Download'
+              disabled={Boolean(props.download.state())}
+              onClick={() => void props.download.start(entry())}
+            >
+              <Download size={15} />
+            </button>
+          )}
         </Show>
         <Show when={props.model.canRename && props.entry}>
           {(entry) => (
