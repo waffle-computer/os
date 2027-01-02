@@ -74,12 +74,7 @@ export async function bootImage(
   signal: AbortSignal,
   { pinned, desktop, mayInitializeHome, onFilesystemReady, request }: BootImageOptions,
 ) {
-  await prepare(
-    runtime,
-    signal,
-    () => (mayInitializeHome() ? image.homeDefault : undefined),
-    onFilesystemReady,
-  )
+  await prepare(runtime, signal, () => (mayInitializeHome() ? image : undefined), onFilesystemReady)
   signal.throwIfAborted()
   const fs = runtime.filesystem
   let { record, held } = await rooted(fs, async (root) => {

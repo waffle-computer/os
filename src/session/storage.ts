@@ -1,6 +1,6 @@
 import { Kind, rooted, stat, sync } from './disk'
 import { pin, validateOfflineWorkspace } from './ownership'
-import type { HomeDefault, Manifest } from './catalog'
+import type { Image, Manifest } from './catalog'
 import { HOME_ENTRY, HOME_PARENT, initializeHome } from './home/initialize'
 import {
   Errno,
@@ -209,7 +209,7 @@ export function assertOpfs(filesystem: RuntimeFilesystem): void {
 export async function prepare(
   runtime: Runtime,
   signal: AbortSignal,
-  initial: () => HomeDefault | undefined,
+  initial: () => Pick<Image, 'homeDefault'> | undefined,
   onReady?: () => void,
 ) {
   const { filesystem } = runtime
@@ -222,7 +222,7 @@ export async function prepare(
   if (!exists) await filesystem.mkdirp(HOME)
   signal.throwIfAborted()
   const settings = initial()
-  if (settings) await initializeHome(filesystem, settings, signal)
+  if (settings) await initializeHome(filesystem, settings.homeDefault, signal)
 }
 
 async function checkHome(root: RootedFilesystem) {
