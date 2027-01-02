@@ -1,27 +1,18 @@
-import Braces from '@lucide/solid/icons/braces'
 import Ellipsis from '@lucide/solid/icons/ellipsis'
-import FileCode2 from '@lucide/solid/icons/file-code-corner'
-import FileText from '@lucide/solid/icons/file-text'
-import Folder from '@lucide/solid/icons/folder'
 import Trash2 from '@lucide/solid/icons/trash'
 import X from '@lucide/solid/icons/x'
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createStore,
-  For,
-  Match,
-  onSettled,
-  Show,
-  Switch,
-} from 'solid-js'
-import { type FileEntry, Kind } from '../../session/home/files'
-import { Action, Actions, type Begin, type Edit, EditForm } from './actions'
+import { createEffect, createMemo, createSignal, createStore, For, onSettled, Show } from 'solid-js'
+import type { FileEntry } from '../../session/home/files'
+import { Actions } from './actions'
+import { EditForm } from './edit-form'
+import { Glyph } from './glyph'
 import { fileType } from './list'
 import type { FilesModel, FilesState } from './model'
-import { Places, Toolbar } from './navigation'
+import { Places } from './places'
+import { Preview } from './preview'
 import type { BindFileItem } from './shortcuts'
+import { Toolbar } from './toolbar'
+import { Action, type Begin, type Edit } from './utils/edit'
 import './files.css'
 
 const ESCAPE = 'Escape'
@@ -29,34 +20,6 @@ const ESCAPE = 'Escape'
 interface FilesProps {
   model: FilesModel
   bindItem: BindFileItem
-}
-
-function Glyph(props: { entry: FileEntry }) {
-  return (
-    <Switch
-      fallback={
-        <span class='wf-sheet'>
-          <FileText size={23} />
-        </span>
-      }
-    >
-      <Match when={props.entry.kind === Kind.Directory}>
-        <span class='wf-folder'>
-          <Folder size={18} />
-        </span>
-      </Match>
-      <Match when={props.entry.name.endsWith('.json')}>
-        <span class='wf-sheet wf-json'>
-          <Braces size={23} />
-        </span>
-      </Match>
-      <Match when={props.entry.name.endsWith('.ts')}>
-        <span class='wf-sheet wf-code'>
-          <FileCode2 size={23} />
-        </span>
-      </Match>
-    </Switch>
-  )
 }
 
 function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
@@ -110,40 +73,6 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
         </button>
       </Show>
     </li>
-  )
-}
-
-/** The host can restore focus after mounting a previously open preview. */
-export function focusFiles(root: HTMLElement) {
-  const preview = root.querySelector<HTMLElement>('.wf-preview')
-  const target = preview && !preview.closest('[inert]') ? preview : root
-  target.focus({ preventScroll: true })
-}
-
-function Preview(props: { name: string; text: string; canFocus?: () => boolean }) {
-  let element!: HTMLElement
-  onSettled(() => {
-    const doc = element.ownerDocument
-    if (!element.isConnected || !doc.hasFocus() || props.canFocus?.() === false) return
-    // Removing the file button leaves focus on the body. Respect a newer focus choice.
-    const { activeElement, body } = doc
-    if (activeElement === body || activeElement?.contains(element))
-      element.focus({ preventScroll: true })
-  })
-  return (
-    <section
-      class='wf-preview'
-      aria-label={props.name}
-      tabindex={-1}
-      ref={(node) => {
-        element = node
-      }}
-    >
-      <strong>
-        <bdi>{props.name}</bdi>
-      </strong>
-      <pre>{props.text}</pre>
-    </section>
   )
 }
 
