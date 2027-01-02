@@ -2,6 +2,7 @@ import { test, expect } from 'bun:test'
 import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { HaltReason, Phase, type State } from '../../src/session/state'
 import { fixture, type MockLocalClient } from './fixture'
+import { localDisplay } from './fixtures/terminal-display'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -169,7 +170,7 @@ for (const mode of [PowerAction.Reboot, PowerAction.PowerOff]) {
     const open = (onExited = () => {}) =>
       session.openExtraTerminal(
         { cols: 80, rows: 24 },
-        { output: () => {}, onExited, onFailed: (message) => failures.push(message) },
+        { output: localDisplay(), onExited, onFailed: (message) => failures.push(message) },
       )
     const first = (await open())!
     await peer.readLine()

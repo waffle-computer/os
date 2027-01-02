@@ -2,6 +2,7 @@ import { PageLoad } from '../../scripts/update-contract'
 import type { MirrorSet, Session, ShellFailure } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { describe, Phase } from '../session/state'
+import type { TerminalDisplay } from '../session/terminal-display'
 import { ShellMode } from '../shell-mode'
 import type { HostedKeys } from '../shortcuts'
 import type { View } from '../terminal/terminal'
@@ -161,12 +162,12 @@ class ConsoleStage implements Stage<ConsoleParts> {
   }
 
   connected(session: Session): void {
-    const { columns, rows } = this.#view!.geometry()
-    session.resize(columns, rows)
+    const { cols, rows } = this.#view!.proposal()
+    session.resize(cols, rows)
   }
 
-  write(bytes: Uint8Array): Promise<void> | undefined {
-    return this.#view?.write(bytes)
+  get output(): TerminalDisplay {
+    return this.#view!
   }
 
   clear(): void {
@@ -174,6 +175,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
     if (!view) return
     const reset = () => {
       view.clear()
+      this.#mirrors.uncover()
       this.#resetPending = false
     }
     if (!this.#field) return reset()
@@ -184,6 +186,7 @@ class ConsoleStage implements Stage<ConsoleParts> {
 
   visibleLines(): readonly string[] {
     if (this.#mirrors.following) return this.#mirrors.visibleLines()
+    if (this.#resetPending) return []
     return this.#view?.visibleLines() ?? []
   }
 

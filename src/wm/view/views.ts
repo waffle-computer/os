@@ -34,6 +34,8 @@ export type MoveRefusalValue = (typeof MoveRefusal)[keyof typeof MoveRefusal]
 
 interface Registration {
   readonly key: symbol
+  /** A client can outlive the operation picked up from this mount. */
+  pickup?: symbol
   /** Only the unfocused member of a reserved pair has a control registration. */
   readonly control?: Registration
   readonly mounted?: () => boolean
@@ -191,6 +193,13 @@ export class WmViews {
   mountKey(id: string): symbol | undefined {
     const mount = this.#mounts.get(id)
     return mount && this.#registered.get(mount)?.key
+  }
+
+  /** Retire a held drag or deferred drop without replacing the registered window. */
+  invalidateOutputDrops(id: string, mount: HTMLElement): void {
+    if (this.#mounts.get(id) !== mount) return
+    const registration = this.#registered.get(mount)
+    if (registration) registration.pickup = undefined
   }
 
   registered(id: string, mount: HTMLElement): string | undefined {
@@ -648,6 +657,8 @@ export class WmViews {
     const win = engine.get(windowId)
     if (!mount || !onOutputDrop || win?.kind !== WindowKind.Terminal) return null
     const registration = this.#registered.get(mount)
+    if (!registration) return null
+    const pickup = (registration.pickup ??= Symbol())
     // A read can synchronously retire an attachment. Keep the original set for this gesture.
     const attached = Array.from(this.#views, ([id, view]) => ({
       id,
@@ -659,6 +670,7 @@ export class WmViews {
     const registered = () =>
       mount.isConnected &&
       this.#registered.get(mount) === registration &&
+      registration.pickup === pickup &&
       stages.length === this.#views.size &&
       stages.every((stage) => this.#views.get(stage.id)?.layer === stage.layer)
     const source = stages.find((stage) => stage.id === win.output)

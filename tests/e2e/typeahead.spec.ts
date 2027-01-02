@@ -48,14 +48,19 @@ async function driveTerminal(s: Fixture, args: TypeAhead) {
     bindReply: (send: TerminalIo['reply'] | undefined) => {
       reply = send
     },
-    output: (bytes: Uint8Array) => {
-      output += decoder.decode(bytes, { stream: true })
-      if (!answered && output.includes(args.query)) {
-        if (!reply) throw new Error('Cursor query before the reply binding')
-        answered = true
-        void reply(encoder.encode(args.answer)).catch(finished.reject)
-      }
-      if (output.includes(args.until)) finished.resolve()
+    // This text consumer has no screen state to offer another tab.
+    output: {
+      applySize() {},
+      serialize: () => undefined,
+      write(bytes: Uint8Array) {
+        output += decoder.decode(bytes, { stream: true })
+        if (!answered && output.includes(args.query)) {
+          if (!reply) throw new Error('Cursor query before the reply binding')
+          answered = true
+          void reply(encoder.encode(args.answer)).catch(finished.reject)
+        }
+        if (output.includes(args.until)) finished.resolve()
+      },
     },
     onExited: () => finished.reject(new Error(`The shell exited after ${output}`)),
   }

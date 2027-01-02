@@ -17,6 +17,7 @@ const OPEN_FAILED = 'desktop-open-failed'
 export class DesktopChoices {
   hint = ''
   #registration?: symbol
+  #grant?: AbortSignal
   #outputs: readonly DesktopOutput[] = []
   #items?: DesktopDestination[]
 
@@ -68,18 +69,22 @@ export class DesktopChoices {
       !terminals.transfers.available(id, mount)
     ) {
       this.#registration = undefined
+      this.#grant = undefined
       this.#items = undefined
       this.#outputs = []
       return
     }
     const others = this.#others()
+    const grant = terminals.visible(id)?.grant
     if (
       this.#registration === registration &&
+      this.#grant === grant &&
       others.length === this.#outputs.length &&
       others.every((output, index) => this.#outputs[index] === output)
     )
       return this.#items
     this.#registration = registration
+    this.#grant = grant
     this.#outputs = others
     this.#items = others.map((target) => {
       const item: DesktopDestination = {
@@ -91,6 +96,7 @@ export class DesktopChoices {
             wm.engine.focusedId === null ||
             this.desktop.lifetime.aborted ||
             wm.views.mountKey(id) !== registration ||
+            grant?.aborted ||
             !this.#items?.includes(item)
           )
             return

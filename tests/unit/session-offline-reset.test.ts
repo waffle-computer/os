@@ -35,6 +35,7 @@ import { fixture, RELOAD, type FakePresence } from './fixture'
 import { retirement, type Retirement } from './fixtures/retirement'
 import { ControlledOwner } from './fixtures/runtime-owner'
 import { homeDisk, initialEntries, mounts } from './home-disk'
+import { mirrorDisplay } from './fixtures/terminal-display'
 import { View } from './fixtures/terminal-view'
 
 type Harness = ReturnType<typeof fixture>
@@ -487,7 +488,7 @@ test('when another tab leads, offline reset skips mirroring, blocks promotion, l
   view.publish({ console: remote.id, extras: [] })
   view.grant(remote)
   presence.view = view
-  harness.session.output = () => {}
+  harness.session.output = mirrorDisplay()
 
   presence.follow(PresenceWait.Leader)
   // Even if the leader leaves immediately after Follower arrives, this tab must not promote into /sbin/init.

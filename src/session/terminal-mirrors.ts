@@ -1,5 +1,7 @@
 import {
+  Errno,
   PresenceRole,
+  VfsErrnoError,
   type JsonValue,
   type RemoteTerminal,
   type RuntimeView,
@@ -7,7 +9,8 @@ import {
 import type { PresenceMembership } from './presence-membership'
 import type { ManagedTerminalPort } from './terminals/local-terminals'
 import type { ShellSignal } from './shell-startup'
-import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import type { MirrorDisplay, TerminalGeometry } from './terminal-display'
+import { TerminalIo } from './terminal-io'
 
 export interface MirrorSet {
   readonly console?: ShellSignal
@@ -21,7 +24,8 @@ export interface MirroredTerminalOffer {
   /** Consumed once. A withdrawn offer cannot open a later copy. */
   open(
     geometry: TerminalGeometry,
-    output: OutputSink,
+    display: MirrorDisplay,
+    changed: () => void,
   ): Pick<ManagedTerminalPort, 'io' | 'close'> | null
   close(): void
 }
@@ -36,9 +40,11 @@ interface Source {
 
 interface Binding {
   readonly remote: RemoteTerminal
+  readonly source: Source
   offer?: MirroredTerminalOffer
-  signal?: ShellSignal
+  console?: { readonly display: MirrorDisplay; readonly signal: ShellSignal }
   io?: TerminalIo
+  draining?: boolean
   closing?: Promise<void>
 }
 
@@ -80,12 +86,13 @@ function targets({ membership, view, leader, dismissed }: Source, windowed: bool
     const remote = grants.get(id)
     if (remote && !remote.readOnly) wanted.set(remote, !windowed && id === published.console)
   }
-  return wanted
+  return { wanted, grants, console: windowed ? null : published.console }
 }
 
 /** Owns only the local ends of a follower's grants. Presence owns the view itself. */
 export class TerminalMirrors {
   private source?: Source
+  private revision = 0
   private readonly live = new Map<RemoteTerminal, Binding>()
   private readonly retired = new WeakSet<RemoteTerminal>()
   private readonly drains = new Set<Promise<void>>()
@@ -126,7 +133,6 @@ export class TerminalMirrors {
       this.source = undefined
       if (prior.view.onStateChange === prior.changed) prior.view.onStateChange = undefined
       if (prior.view.onTerminalsChange === prior.changed) prior.view.onTerminalsChange = undefined
-      for (const binding of this.live.values()) void this.retire(binding)
     }
     if (membership && view) {
       const changed = () => {
@@ -140,24 +146,27 @@ export class TerminalMirrors {
   }
 
   refresh(): void {
+    // Aborting a parser can synchronously replace grants and publish a newer snapshot.
+    const revision = ++this.revision
     const source = this.source
-    const wanted = source && targets(source, this.windowed())
+    const next = source && targets(source, this.windowed())
     for (const binding of this.live.values()) {
-      const primary = wanted?.get(binding.remote)
-      if (primary !== Boolean(binding.signal) || (primary && !this.primary.output))
-        void this.retire(binding)
+      if (!this.retain(binding, next)) void this.retire(binding)
+      if (revision !== this.revision) return
     }
     let console: ShellSignal | undefined
     const extras: MirroredTerminalOffer[] = []
-    for (const [remote, primary] of wanted ?? []) {
-      if (this.retired.has(remote)) continue
-      const binding = this.live.get(remote) ?? { remote }
-      if (source?.dismissed.has(remote.id)) {
+    for (const [remote, primary] of next?.wanted ?? []) {
+      if (!source || this.retired.has(remote)) continue
+      const binding = this.live.get(remote) ?? { remote, source }
+      if (source.dismissed.has(remote.id)) {
         void this.retire(binding)
+        if (revision !== this.revision) return
         continue
       }
       if (primary) console = this.attachConsole(binding)
       else extras.push(this.offer(binding))
+      if (revision !== this.revision) return
     }
     const prior = this.snapshot
     if (
@@ -170,12 +179,32 @@ export class TerminalMirrors {
     this.changed()
   }
 
+  /** A removed grant can still have a final answer. Keep its mount until the reader settles. */
+  private retain(binding: Binding, next: ReturnType<typeof targets>): boolean {
+    const { remote, source, io } = binding
+    if (!next || source !== this.source) return false
+    if (binding.console && binding.console.display !== this.primary.output) return false
+    const primary = Boolean(binding.console)
+    if (!binding.draining && next.wanted.get(remote) === primary) return true
+    // A replacement or explicit presentation change can overtake an unfinished read.
+    if (!io || next.grants.has(remote.id)) return false
+    if (primary && next.console && next.console !== remote.id) return false
+    next.wanted.set(remote, primary)
+    if (!binding.draining) {
+      binding.draining = true
+      void io.drainMirror()
+    }
+    return true
+  }
+
   private attachConsole(binding: Binding): ShellSignal | undefined {
-    if (binding.signal) return binding.signal
-    if (this.drains.size || !this.primary.output) return
+    if (binding.console) return binding.console.signal
+    const display = this.primary.output
+    if (this.drains.size || !display || !('frame' in display)) return
     this.mirrored = true
-    binding.signal = this.attach(binding, this.primary)
-    return binding.signal
+    const signal = this.attach(binding, this.primary, display, this.changed)
+    binding.console = { display, signal }
+    return signal
   }
 
   private offer(binding: Binding): MirroredTerminalOffer {
@@ -186,11 +215,10 @@ export class TerminalMirrors {
     binding.offer = {
       id: remote.id,
       title: remote.title,
-      open: (geometry, output) => {
+      open: (geometry, display, changed) => {
         if (this.live.get(remote) !== binding || binding.io) return null
         const io = new TerminalIo(geometry)
-        io.output = output
-        this.attach(binding, io)
+        this.attach(binding, io, display, changed)
         return { io, close }
       },
       close: () => void close(),
@@ -198,19 +226,39 @@ export class TerminalMirrors {
     return binding.offer
   }
 
-  private attach(binding: Binding, io: TerminalIo): ShellSignal {
+  private attach(
+    binding: Binding,
+    io: TerminalIo,
+    display: MirrorDisplay,
+    changed: () => void,
+  ): ShellSignal {
     this.live.set(binding.remote, binding)
     binding.io = io
     io.onEnd = () => this.ended(binding)
     io.onError = (error) => this.ended(binding, { error })
-    return io.attachMirror(binding.remote)
+    return io.attachMirror(
+      binding.remote,
+      display,
+      binding.source.membership.terminalFormat,
+      () => {
+        if (this.live.get(binding.remote) === binding) changed()
+      },
+    )
   }
 
   private ended(binding: Binding, failure?: { error: unknown }): void {
     if (this.live.get(binding.remote) !== binding) return
     void this.retire(binding)
     this.refresh()
-    if (failure) this.failed(failure.error)
+    if (!failure) return
+    const { error } = failure
+    if (
+      binding.draining &&
+      error instanceof VfsErrnoError &&
+      (error.errno === Errno.EACCES || error.errno === Errno.EPIPE)
+    )
+      return
+    this.failed(error)
   }
 
   private dismiss(binding: Binding): Promise<void> {
@@ -230,15 +278,17 @@ export class TerminalMirrors {
     if (io) {
       io.onEnd = undefined
       io.onError = undefined
-      if (io !== this.primary) io.output = undefined
     }
-    const closing = io ? io.closeImmediate() : Promise.resolve().then(() => remote.close())
-    const drain = closing.catch(this.failed).finally(() => {
+    // A parser's abort listener can announce a replacement synchronously. Reserve
+    // the drain first so that replacement cannot attach to a retiring primary.
+    const closing = Promise.withResolvers<void>()
+    const drain = closing.promise.catch(this.failed).finally(() => {
       this.drains.delete(drain)
       if (!this.drains.size && this.source) this.refresh()
     })
     binding.closing = drain
     this.drains.add(drain)
+    closing.resolve(io ? io.closeImmediate() : Promise.resolve().then(() => remote.close()))
     return drain
   }
 

@@ -1,11 +1,11 @@
 import {
   PresenceRole,
-  type joinWorkspace,
   type LeaderRuntime,
   type PresenceStartup,
   type PresenceState,
   type WorkspacePresence,
 } from '@waffle-os/runtime/workspaces'
+import type { Platform } from './session-contract'
 import { WORKSPACE } from './storage'
 
 function ignore(): void {}
@@ -25,6 +25,7 @@ export interface MembershipHost {
  * Leaving aborts `signal`, which every boot this membership started runs under.
  */
 export class PresenceMembership {
+  readonly terminalFormat: string
   private readonly controller = new AbortController()
   private readonly presence: WorkspacePresence
   /** A successful leave settles teardown even when the membership itself failed. */
@@ -34,8 +35,12 @@ export class PresenceMembership {
   ended = false
 
   /** Throws when the page cannot take part, such as without Web Locks. */
-  constructor(join: typeof joinWorkspace, host: MembershipHost) {
-    this.presence = join(WORKSPACE, { start: (startup) => host.lead(this, startup) })
+  constructor(platform: Pick<Platform, 'joinWorkspace' | 'terminalFormat'>, host: MembershipHost) {
+    this.terminalFormat = platform.terminalFormat
+    this.presence = platform.joinWorkspace(WORKSPACE, {
+      terminalFormat: this.terminalFormat,
+      start: (startup) => host.lead(this, startup),
+    })
     const report = (state: PresenceState) => {
       if (this.ended) return
       if (state.role !== PresenceRole.Ended) {

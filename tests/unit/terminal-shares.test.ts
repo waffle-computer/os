@@ -17,6 +17,7 @@ import {
 } from './fixture'
 import { desktopBoot } from './fixtures/desktop-boot'
 import { encode, geometry, replay, reply } from './fixtures/terminal-view'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
 
 afterEach(() => mock.restore())
 
@@ -49,7 +50,11 @@ function lease() {
 async function leader(early = true, desktop?: DesktopBoot) {
   const app = fixture()
   const { session, boots } = app
-  session.desktop = desktop
+  const screen = firstDisplay()
+  if (desktop) {
+    session.desktop = desktop
+    session.prepareFirstShell = async () => screen.display
+  }
   const { presence, opened } = await joining(app)
   const bind = spyOn(HostControlServer, 'bind')
   const first = lease()
@@ -64,11 +69,11 @@ async function leader(early = true, desktop?: DesktopBoot) {
   const started = ({ slavePath: tty, generation }: MockBootedTerminalHandle) =>
     report({ event: LifecycleEvent.TtyStarted, tty, generation, pid: 4 })
   const boot = boots[0]!
-  return { ...app, presence, first, session, boot, started, report }
+  return { ...app, presence, first, session, boot, started, report, screen }
 }
 
 const empty = { console: null, extras: [] }
-const open = { output: () => {}, onExited: () => {} }
+const open = { output: localDisplay(), onExited: () => {} }
 
 for (const early of [true, false]) {
   test(`lease ${early ? 'before' : 'after'} Ready publishes only ready shells and serves again on resume`, async () => {
@@ -113,15 +118,15 @@ for (const early of [true, false]) {
 }
 
 test('Desktop shares its first login window under its title and keeps the system console private', async () => {
-  const { session, first, boot, started } = await leader(true, desktopBoot)
+  const { session, first, boot, started, screen } = await leader(true, desktopBoot)
   try {
     const login = session.firstShell!
     const tty = boot.extraHandles[0]!
-    const opening = login.open(geometry, open)
+    const opening = login.open(geometry, { ...open, output: screen.display })
     started(tty)
     await opening
     const printed = Promise.withResolvers<void>()
-    session.output = () => printed.resolve()
+    session.output = { write: () => printed.resolve() }
     boot.consoleHandle.pushOutput(replay)
     await printed.promise
     expect(first.current()).toBeEmpty()
@@ -187,10 +192,10 @@ test('a query is answered once before open returns, with partial reply writes an
     ...open,
     title: 'Terminal 1',
     bindReply: (answer) => bindings.push(answer),
-    output: async () => {
+    output: localDisplay(async () => {
       await bindings.at(-1)!(reply)
       answered.resolve()
-    },
+    }),
   })
   await hold.sending
   const tty = boot.extraHandles[0]!
@@ -274,7 +279,7 @@ test('an output rejection before the opener resolves owns retirement through lat
   const events: string[] = []
   const opening = session.openExtraTerminal(geometry, {
     bindReply: (answer) => events.push(answer ? 'bound' : 'cleared'),
-    output: () => Promise.reject(new Error('reader failed')),
+    output: localDisplay(() => Promise.reject(new Error('reader failed'))),
     onFailed: (reason) => events.push(reason),
     onExited: () => {
       events.push('exit')

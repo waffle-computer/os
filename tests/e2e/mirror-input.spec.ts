@@ -1,8 +1,5 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
-import type { MirroredTerminalOffer } from '../../src/session/session'
-import type { OutputSink } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered, shellPid, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
@@ -15,11 +12,10 @@ import {
   task,
 } from './desktop-controls'
 import { softType } from './early'
+import { rejoinMirror } from './mirror-gate'
 import { raw } from './raw'
-import { setVisibility, Visibility } from './visibility'
 import {
   BOOT_TIMEOUT_MS,
-  confirmBar,
   current,
   follower,
   mirrorReady,
@@ -67,47 +63,24 @@ async function lateCommit(page: Page) {
   })
 }
 
-async function disconnect(other: Page) {
-  await setVisibility(other, Visibility.Hidden)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
-}
-
-/** Intercept the display sink before the host consumes the new offer. */
-async function delayReplay(other: Page, console: boolean) {
-  const session = await current(other)
-  return session.evaluateHandle((s, primary) => {
-    const release = Promise.withResolvers<void>()
-    let entered = false
-    const delay =
-      (write: OutputSink): OutputSink =>
-      async (bytes) => {
-        entered = true
-        await release.promise
-        await write(bytes)
-      }
-    const output = s.output!
-    const changed = s.onChange!
-    const intercept = (offer: MirroredTerminalOffer) => {
-      s.onChange = changed
-      const open = offer.open
-      offer.open = (geometry, write) => open(geometry, delay(write))
-    }
-    if (primary) s.output = delay(output)
-    else
-      s.onChange = (state) => {
-        const offer = s.mirrors?.extras[0]
-        if (offer) intercept(offer)
-        changed(state)
-      }
-    return {
-      entered: () => entered,
-      resume() {
-        if (primary) s.output = output
-        s.onChange = changed
-        release.resolve()
-      },
-    }
-  }, console)
+/** Native IME can miss an inert target. Deliver a late edit to the actual replacement too. */
+function unadmittedEdit(node: Element, before: Element) {
+  if (!(node instanceof HTMLTextAreaElement) || node === before)
+    throw new Error('Missing replacement input')
+  const inert = Boolean(node.closest('[inert]'))
+  const edit = { bubbles: true, cancelable: true, data: '遅' }
+  const started = node.dispatchEvent(new CompositionEvent('compositionstart', edit))
+  node.value = edit.data
+  const accepted = node.dispatchEvent(
+    new InputEvent('input', {
+      ...edit,
+      inputType: 'insertCompositionText',
+      isComposing: true,
+    }),
+  )
+  const remaining = node.value
+  const ended = node.dispatchEvent(new CompositionEvent('compositionend', edit))
+  return { inert, started, accepted, remaining, ended }
 }
 
 for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
@@ -121,19 +94,28 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     const other = await follower(page, shellUrl('/', mode))
     await mirrorReady(other)
     const cdp = await other.context().newCDPSession(other)
-    await disconnect(other)
-    const gate = await delayReplay(other, mode === ShellMode.Console)
-    try {
-      await setVisibility(other, Visibility.Visible)
-      await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
-      await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
-      await compose(cdp, '未')
-      await cdp.send('Input.insertText', { text: '未' })
-    } finally {
-      await gate.evaluate((g) => g.resume())
-    }
-    await mirrorReady(other)
+    const mount = other.locator(mode === ShellMode.Console ? '#terminal' : '.wos-terminal-window')
+    const field = mount.locator('textarea.ghostty-webgpu-input')
+    await using original = await field.elementHandle()
+    const extra = mode === ShellMode.Desktop
+    await rejoinMirror(other, {
+      extra,
+      blocked: async () => {
+        await compose(cdp, '未')
+        await cdp.send('Input.insertText', { text: '未' })
+        const rejected = await field.evaluate(unadmittedEdit, original)
+        expect(rejected).toEqual({
+          inert: true,
+          started: false,
+          accepted: false,
+          remaining: '',
+          ended: false,
+        })
+        await expect(field).toHaveValue('')
+      },
+    })
     await rendered(other)
+    await expect(field).toBeFocused()
     await softType(other, 'x')
     await expect.poll(() => screen(page)).toMatch(/x$/)
     expect((await screen(page)).split('\n').at(-1)).toBe('~ $ x')
@@ -141,10 +123,12 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await compose(cdp, '')
     await softType(other, 'y')
     await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
+    await using previous = await field.elementHandle()
     await compose(cdp, '旧')
-    await disconnect(other)
-    await setVisibility(other, Visibility.Visible)
-    await mirrorReady(other)
+    await expect(field).toHaveValue(/旧$/)
+    await rejoinMirror(other, { extra })
+    await expect(field).toBeFocused()
+    expect(await field.evaluate((node, old) => node !== old, previous)).toBe(true)
     await lateCommit(other)
     await softType(other, 'z')
     await expect.poll(() => screen(page)).toMatch(/z$/)
@@ -338,16 +322,24 @@ test('a follower waiting notice leaves an outside field focused on reattachment'
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  await disconnect(other)
-  const outside = await other.evaluateHandle(() => {
+  await using outside = await other.evaluateHandle(() => {
     const field = document.createElement('input')
+    field.style.cssText = 'position: fixed; top: 50%; left: 50%; z-index: 1'
     document.body.append(field)
-    field.focus()
     return field
   })
-  await setVisibility(other, Visibility.Visible)
-  await mirrorReady(other)
-  expect(await outside.evaluate((field) => document.activeElement === field)).toBe(true)
+  const focused = () => outside.evaluate((field) => document.activeElement === field)
+  await rejoinMirror(other, {
+    waiting: async () => {
+      await outside.click()
+      expect(await focused()).toBe(true)
+    },
+    blocked: async () => {
+      expect(await focused()).toBe(true)
+    },
+  })
+  await rendered(other)
+  expect(await focused()).toBe(true)
   await other.keyboard.type('outside')
   expect(await outside.evaluate((field) => field.value)).toBe('outside')
 })

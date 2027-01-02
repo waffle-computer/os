@@ -17,9 +17,10 @@ type Grant = ShellSignal | MirroredTerminalOffer
 interface Mirror {
   readonly grant: Grant
   readonly mount: HTMLElement
+  readonly lifetime?: AbortController
   view?: View
   port?: NonNullable<ReturnType<MirroredTerminalOffer['open']>>
-  target?: KeyTarget
+  shown?: KeyTarget & { readonly grant: AbortSignal }
 }
 
 function readiness({ grant, port }: Mirror) {
@@ -34,6 +35,7 @@ export class ConsoleMirrors {
   #entries: Mirror[] = []
   #selected?: Mirror
   #focus?: AbortController
+  #uncover?: () => void
 
   constructor(
     private readonly context: StageContext,
@@ -53,7 +55,7 @@ export class ConsoleMirrors {
   }
 
   get canCycle(): boolean {
-    return this.#entries.length > 1
+    return Boolean(this.#destination(1))
   }
 
   get shell(): ShellReadiness {
@@ -64,13 +66,13 @@ export class ConsoleMirrors {
 
   visibleLines(): readonly string[] {
     const selected = this.#selected
-    if (!selected || !this.#current(selected)) return []
+    if (!selected || !this.#presented(selected)) return []
     return selected.view?.visibleLines() ?? []
   }
 
   keyTarget(): KeyTarget | undefined {
     const selected = this.#selected
-    if (selected && this.#accepts(selected)) return selected.target
+    if (selected && this.#accepts(selected)) return selected.shown
   }
 
   #current(entry: Mirror): boolean {
@@ -81,12 +83,22 @@ export class ConsoleMirrors {
     return Boolean(session.mirrors?.extras.includes(grant))
   }
 
+  #selectable(entry: Mirror): boolean {
+    return readiness(entry) !== ShellReadiness.Ended && this.#current(entry)
+  }
+
+  #presented(entry: Mirror) {
+    const { shown, view } = entry
+    if (entry !== this.#selected || !shown || shown.grant.aborted) return
+    if (view?.grant !== shown.grant || readiness(entry) === ShellReadiness.Starting) return
+    if (this.#current(entry)) return shown
+  }
+
   #accepts(entry: Mirror): boolean {
     return (
-      entry === this.#selected &&
       !entry.mount.inert &&
-      this.#current(entry) &&
-      readiness(entry) === ShellReadiness.Ready
+      readiness(entry) === ShellReadiness.Ready &&
+      Boolean(this.#presented(entry))
     )
   }
 
@@ -97,6 +109,7 @@ export class ConsoleMirrors {
       primary.setInputEnabled(false)
       terminal.inert = true
       terminal.style.visibility = HIDDEN
+      this.uncover()
     }
     const retained = new Map(this.#entries.map((entry) => [entry.grant, entry]))
     const next: Mirror[] = []
@@ -108,34 +121,28 @@ export class ConsoleMirrors {
     for (const offer of mirrors?.extras ?? []) take(offer)
     this.#entries = next
     for (const entry of retained.values()) this.#retire(entry)
-    const selected = this.#selected
-    if (selected && next.includes(selected)) return this.changed()
-    this.#select(next[0])
+    this.#select()
   }
 
   #create(grant: Grant, primary: View): Mirror {
     const { terminal, console } = this.context.roots
-    if ('ready' in grant) {
-      const entry = { grant, mount: terminal, view: primary }
-      void grant.ready.then(() => this.#replayed(entry))
-      return entry
-    }
+    // Session.onChange delivers both starts and completed catch-ups for the primary.
+    if ('ready' in grant) return { grant, mount: terminal, view: primary }
     const mount = terminal.ownerDocument.createElement('div')
     mount.className = MOUNT_CLASS
     mount.inert = true
     mount.style.visibility = HIDDEN
     console.append(mount)
-    const entry = { grant, mount }
-    this.#track(this.#open(entry, grant))
+    const entry = { grant, mount, lifetime: new AbortController() }
+    this.#track(this.#open(entry, grant, entry.lifetime.signal))
     return entry
   }
 
-  async #open(entry: Mirror, offer: MirroredTerminalOffer): Promise<void> {
-    const { signal, styles } = this.context
+  async #open(entry: Mirror, offer: MirroredTerminalOffer, signal: AbortSignal): Promise<void> {
     const enabled = () => this.context.enabled() && this.#accepts(entry)
     try {
       const view = await openConsole(entry.mount, {
-        styles,
+        styles: this.context.styles,
         signal,
         inputEnabled: enabled,
         attached: enabled,
@@ -152,9 +159,16 @@ export class ConsoleMirrors {
       })
       if (!this.#current(entry)) return view.dispose()
       entry.view = view
-      const port = bindMirror(offer, view, false, () => this.#replayed(entry))
+      const changed = () => {
+        if (!this.#current(entry)) return
+        if (entry === this.#selected) this.#select()
+        else if (readiness(entry) === ShellReadiness.Ended) this.changed()
+      }
+      const port = bindMirror(offer, view, false, changed)
       if (!port) return this.#remove(entry)
+      if (!this.#current(entry)) return port.close()
       entry.port = port
+      changed()
     } catch (error) {
       if (!this.#current(entry)) return
       this.#remove(entry)
@@ -166,46 +180,64 @@ export class ConsoleMirrors {
   #remove(entry: Mirror): void {
     this.#entries = this.#entries.filter((other) => other !== entry)
     this.#retire(entry)
-    if (this.#selected === entry) this.#select(this.#entries[0])
+    if (this.#selected === entry) this.#select()
     else this.changed()
   }
 
-  #replayed(entry: Mirror): void {
-    // A grant already replayed when it was selected has its target and focus.
-    if (entry !== this.#selected || !entry.mount.inert || !this.#current(entry)) return
-    this.#select(entry)
+  /** Keep the selected terminal's place in the cycle even while its final write drains. */
+  #destination(delta: -1 | 1): Mirror | undefined {
+    const selected = this.#selected
+    const entries = this.#entries
+    if (!selected || entries.length < 2 || !this.#current(selected)) return
+    const index = entries.indexOf(selected)
+    for (let step = 1; step < entries.length; step++) {
+      const candidate = entries[(index + delta * step + entries.length) % entries.length]!
+      if (this.#selectable(candidate)) return candidate
+    }
   }
 
   cycle(delta: -1 | 1): boolean {
-    if (!this.#selected || !this.canCycle || !this.context.enabled()) return false
-    const entries = this.#entries.filter((entry) => this.#current(entry))
-    if (entries.length < 2) return false
-    const index = entries.indexOf(this.#selected)
-    if (index < 0) return false
-    const next = entries[(index + delta + entries.length) % entries.length]!
+    if (!this.context.enabled()) return false
+    const selected = this.#selected
+    const next = this.#destination(delta)
+    if (!next) return false
     // Release only the editor that requested the switch. If replay is still pending,
     // its eventual focus check will respect a new edit or presentation.
     const binding = this.context.binding()
     modeEditor(this.context.roots.main.ownerDocument)?.blur()
-    if (binding === this.context.binding() && this.#current(next)) this.#select(next)
+    if (binding === this.context.binding() && selected === this.#selected && this.#selectable(next))
+      this.#select(next)
     return true
   }
 
-  #select(next?: Mirror): void {
-    this.#focus?.abort()
+  #select(next = this.#selected): void {
     const previous = this.#selected
+    const shown = next && this.#presented(next)
+    if (next && shown) {
+      if (readiness(next) === ShellReadiness.Ended) this.#drain(next, shown.grant)
+      return this.changed()
+    }
+    if (!next || !this.#selectable(next))
+      next = this.#entries.find((entry) => this.#selectable(entry))
+    this.#focus?.abort()
     this.#selected = next
     if (previous && previous !== next && this.#entries.includes(previous)) this.#hide(previous)
+    if (next !== this.#selected) return
     if (!next) return this.changed()
-    const { mount, grant, view } = next
-    mount.style.visibility = ''
-    mount.inert = readiness(next) !== ShellReadiness.Ready
-    if (view && !mount.inert) {
-      next.target = { mount, grant, keys: view.keys, focus: view.focus }
-      view.setInputEnabled(this.context.enabled())
+    if (!this.#current(next)) return
+    const { mount, view } = next
+    const parser = view?.grant
+    if (!view || !parser || parser.aborted || readiness(next) !== ShellReadiness.Ready) {
+      this.#hide(next)
+      return this.changed()
     }
+    const target = { mount, grant: parser, keys: view.keys, focus: view.focus }
+    next.shown = target
+    mount.style.visibility = ''
+    mount.inert = false
+    view.setInputEnabled(this.context.enabled())
     this.changed()
-    if (this.keyTarget()) this.restoreFocus()
+    if (this.keyTarget() === target) this.restoreFocus()
   }
 
   restoreFocus(): void {
@@ -232,7 +264,23 @@ export class ConsoleMirrors {
     this.#selected?.view?.setInputEnabled(enabled && Boolean(this.keyTarget()))
   }
 
+  /** A final delivery can finish on this parser. Never reveal a replacement during the drain. */
+  #drain(entry: Mirror, parser: AbortSignal): void {
+    if (entry.mount.inert) return
+    this.#focus?.abort()
+    parser.addEventListener(
+      'abort',
+      () => {
+        if (entry === this.#selected && entry.shown?.grant === parser) this.#select()
+      },
+      { once: true, signal: this.context.signal },
+    )
+    entry.mount.inert = true
+    entry.view?.setInputEnabled(false)
+  }
+
   #hide(entry: Mirror): void {
+    entry.shown = undefined
     entry.view?.setInputEnabled(false)
     entry.mount.inert = true
     entry.mount.style.visibility = HIDDEN
@@ -241,6 +289,7 @@ export class ConsoleMirrors {
   #retire(entry: Mirror): void {
     this.#hide(entry)
     if (entry.view === this.#primary) return
+    entry.lifetime?.abort()
     entry.mount.remove()
     if (!entry.port) return entry.view?.dispose()
     this.#track(entry.port.close().finally(() => entry.view?.dispose()))
@@ -269,14 +318,29 @@ export class ConsoleMirrors {
     // Firefox can defer the blur of an idle field past the promoted shell's focus.
     const keepIdleFocus = this.context.session()?.state.phase === Phase.Booting
     this.#primary.setInputEnabled(false, { keepIdleFocus })
-    this.#primary = undefined
     const { terminal } = this.context.roots
+    // The retired picture must disappear, but the local boot borrows this same textarea.
+    // Visibility or inert would prevent it taking early input while the last write drains.
+    if (this.#primary.grant) {
+      const { opacity } = terminal.style
+      terminal.style.opacity = '0'
+      this.#uncover = () => {
+        terminal.style.opacity = opacity
+      }
+    }
+    this.#primary = undefined
     terminal.inert = false
     terminal.style.visibility = ''
   }
 
+  uncover(): void {
+    this.#uncover?.()
+    this.#uncover = undefined
+  }
+
   async dispose(): Promise<void> {
     this.leave()
+    this.uncover()
     await Promise.allSettled(this.#pending)
   }
 }

@@ -111,9 +111,21 @@ function controlInit(session: Fixture) {
 async function openBeforeInit(page: Page) {
   const wasm = await openWithoutTerminal(page)
   await loaded(page)
-  const init = await (await current(page)).evaluateHandle(controlInit)
+  const session = await current(page)
+  const init = await session.evaluateHandle(controlInit)
+  const around = await aroundOpens(session)
+  const adopted = await around.evaluateHandle((wrap) => {
+    const first = Promise.withResolvers<string | undefined>()
+    wrap(async (open, ...args) => {
+      const port = await open(...args)
+      first.resolve(port?.tty)
+      return port
+    })
+    return () => first.promise
+  })
   wasm.release()
   return {
+    firstTty: () => adopted.evaluate((tty) => tty()),
     answer: (loseReport = false) => init.evaluate(({ answer }, lose) => answer(lose), loseReport),
     drop: () => init.evaluate(({ drop }) => drop()),
   }
@@ -177,18 +189,27 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
 })
 
 /** Boots with a startup file that runs until `open`, so that the first prompt waits for it. */
-async function gatePrompt(page: Page) {
+async function gatePrompt(page: Page, { fallback = false } = {}) {
   const gate = '/tmp/first-prompt'
   await openDesktop(page)
-  const { code } = await runShellCapture(
-    page,
-    `echo 'until [ -e ${gate} ]; do sleep 0.05; done' >~/.bashrc && sync`,
-  )
+  const wait = `until [ -e ${gate} ]; do sleep 0.05; done`
+  // Keep the primary screen behind more than the former 64 KiB replay limit.
+  const alternate = String.raw`printf "before-choice\n\e[?1049h%*s\nwaiting-for-choice\n" 65536 ""`
+  const startup = fallback ? `${alternate}; ${wait}; printf "\\e[?1049l"` : wait
+  const { code } = await runShellCapture(page, `printf '%s\\n' '${startup}' >~/.bashrc && sync`)
   expect(code).toBe(0)
   const session = await current(page)
   expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
-  await page.reload()
-  await loaded(page)
+  if (fallback) {
+    const init = await openBeforeInit(page)
+    await expect(log(page)).toContainText('waiting-for-choice', { timeout: 60_000 })
+    await init.answer()
+    expect(await init.firstTty()).toBe('/dev/console')
+    await expect.poll(() => screen(page)).toContain('waiting-for-choice')
+  } else {
+    await page.reload()
+    await loaded(page)
+  }
   await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
   return async () => {
     const live = await current(page)
@@ -286,7 +307,7 @@ test('the text on the stage reads like a terminal, can be copied and is not anno
   const session = await current(page)
   await session.evaluate(async (s) => {
     const lines = Array.from({ length: 60 }, (_, line) => `message ${line}\r\n`)
-    for (const line of lines) await s.output!(new TextEncoder().encode(line))
+    for (const line of lines) await s.output!.write(new TextEncoder().encode(line))
   })
   await expect(text).toContainText('message 59')
   const seen = await text.evaluate((el) => {
@@ -321,7 +342,7 @@ test('an error of the page shows in the bar while the windows cover the stage', 
   await command(page, 'echo typing', 'typing')
 })
 
-/** The first window has no view, so it takes no terminal, until the test shows it. */
+/** Delay the first window taking its terminal while the prepared display and log stay live. */
 async function holdFirstView(page: Page) {
   const around = await aroundOpens(await current(page))
   const view = await around.evaluateHandle((wrap) => {
@@ -399,12 +420,14 @@ test.describe('init gave up on the page', () => {
   }
 
   test('a shell waiting for its first prompt is starting, and never ended', async ({ page }) => {
-    const release = await gatePrompt(page)
+    const release = await gatePrompt(page, { fallback: true })
     await expectStarting(page)
     await release()
     await ready(page)
     await expectOneShell(page)
     await expect.poll(() => screen(page)).toMatch(/waffle init: kernel/)
+    expect(await screen(page)).toContain('before-choice')
+    expect(await screen(page)).not.toContain('waiting-for-choice')
     await command(page, 'echo console', 'console')
   })
 

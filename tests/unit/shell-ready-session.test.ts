@@ -9,6 +9,7 @@ import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-start
 import { HaltReason, Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import { localDisplay } from './fixtures/terminal-display'
 
 const encode = (text: string) => new TextEncoder().encode(text)
 const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
@@ -37,12 +38,13 @@ async function opened(
   onFailed?: Parameters<Harness['session']['openExtraTerminal']>[1]['onFailed'],
 ) {
   const exited = Promise.withResolvers<void>()
+  const output = localDisplay()
   const port = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: exited.resolve, onFailed },
+    { output, onExited: exited.resolve, onFailed },
   )
   await peer?.readLine() // open-tty
-  return { port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
+  return { output, port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
 }
 
 function report(
@@ -197,7 +199,7 @@ test('a failure that arrives after another shell started names no missing file',
   await using shells = await failingShells()
   const shown = Promise.withResolvers<void>()
   const late = await shells.open()
-  late.port.io.output = () => shown.promise
+  late.output.write = () => shown.promise
   try {
     late.tty.pushOutput(encode('still drawing'))
     shells.runtimeError(missing(RuntimeFileFailure.REFUSED))

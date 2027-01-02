@@ -11,9 +11,16 @@ import { diagnostic } from './retirement'
 import type { SiteData } from './site-data'
 import { Phase, Remedy, type State } from './state'
 import { describe, failure as failureFields, lossFailure, sentences } from './storage'
+import type { openWaylandRuntime } from './wayland'
+
+export interface DesktopBoot {
+  readonly firstWindowTitle: string
+  readonly openWayland: typeof openWaylandRuntime
+}
 
 export interface Platform extends RuntimeFactory {
   image: Image
+  readonly terminalFormat: string
   probeRuntimeSupport(): Promise<RuntimeSupport>
   eraseCorrupt: WorkspacesApi['eraseCorrupt']
   joinWorkspace: typeof joinWorkspace

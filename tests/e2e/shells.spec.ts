@@ -12,6 +12,7 @@ import {
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
 import { closeButton } from './desktop-controls'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
+import { watchOutput } from './terminal-output'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -149,12 +150,7 @@ async function startLiveCat(page: Page, tag: string) {
 }
 
 async function primaryGeometry(owner: Awaited<ReturnType<typeof current>>) {
-  return owner.evaluate((s) => {
-    const io = Reflect.get(s, 'primaryIo') as {
-      geometry: { cols: number; rows: number }
-    }
-    return io.geometry
-  })
+  return owner.evaluate((s) => s.geometry)
 }
 
 async function verifyDesktopIdle(
@@ -349,24 +345,7 @@ test('interactive login bash supports env, TERMCAP bracketed paste toggles, resi
   test.setTimeout(LONG_TIMEOUT_MS)
   await start(page)
   const owner = await current(page)
-  const rawTap = await owner.evaluateHandle((s) => {
-    const io = Reflect.get(s, 'primaryIo') as {
-      output?: (bytes: Uint8Array) => void | Promise<void>
-    }
-    const original = io.output
-    const decoder = new TextDecoder()
-    let raw = ''
-    io.output = (bytes: Uint8Array) => {
-      raw += decoder.decode(bytes, { stream: true })
-      return original?.(bytes)
-    }
-    return {
-      text: () => raw,
-      restore: () => {
-        io.output = original
-      },
-    }
-  })
+  await using rawTap = await watchOutput(page)
 
   try {
     await runInShell(
@@ -381,12 +360,8 @@ test('interactive login bash supports env, TERMCAP bracketed paste toggles, resi
       'set enable-bracketed-paste on',
       Prompt.Bash,
     )
-    await expect
-      .poll(() => rawTap.evaluate((t, seq) => t.text().includes(seq), BRACKETED_PASTE_ON))
-      .toBe(true)
-    await expect
-      .poll(() => rawTap.evaluate((t, seq) => t.text().includes(seq), BRACKETED_PASTE_OFF))
-      .toBe(true)
+    await expect.poll(() => rawTap.includes(BRACKETED_PASTE_ON)).toBe(true)
+    await expect.poll(() => rawTap.includes(BRACKETED_PASTE_OFF)).toBe(true)
 
     const initialGrid = await primaryGeometry(owner)
     await runInShell(
@@ -457,7 +432,6 @@ test('interactive login bash supports env, TERMCAP bracketed paste toggles, resi
     await waitForPrompt(page, Prompt.Login)
     await command(page, 'echo bash-done', 'bash-done')
   } finally {
-    await rawTap.evaluate((t) => t.restore()).catch(() => {})
     await page.setViewportSize(DesktopViewport).catch(() => {})
   }
 })

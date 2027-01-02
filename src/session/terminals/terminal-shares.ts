@@ -13,30 +13,48 @@ export interface LocalTerminal {
 interface Publication {
   readonly lease: LeaderLease
   readonly terminals: TerminalGrant[]
+  readonly console: string | null
 }
 
-/** The metadata and writable grants always describe the same live, started shells. */
+/** Keep grants and metadata together from the first prompt through the last viewer's pull. */
 export class TerminalShares {
   private current?: Publication
+  private readonly ending = new Set<SharedTerminal>()
+
+  /** Omitting a terminal revokes its viewers, even after local EOF. Never add one on exit. */
+  finish(terminal: SharedTerminal, changed: () => void): void {
+    if (this.ending.has(terminal)) return
+    if (!this.current?.terminals.some((grant) => grant.terminal === terminal)) return
+    this.ending.add(terminal)
+    void terminal.settled.then(() => {
+      if (this.ending.delete(terminal)) changed()
+    })
+  }
 
   reconcile(lease: LeaderLease | undefined, entries?: Iterable<LocalTerminal>): void {
     const previous = this.current
-    if (!lease || lease.signal.aborted) {
+    // A running boot serves its first (possibly empty) set. A stopping one only withdraws.
+    if (!lease || lease.signal.aborted || (!entries && previous?.lease !== lease)) {
+      this.ending.clear()
       this.current = undefined
       return
     }
-    // A running boot serves its first (possibly empty) set. A stopping one only withdraws.
-    if (!entries && previous?.lease !== lease) return
+    if (!entries || lease !== previous?.lease) this.ending.clear()
     const terminals: TerminalGrant[] = []
     let console: string | null = null
-    const extras: string[] = []
     for (const entry of entries ?? []) {
       if (!entry.opened || !entry.handshakeDone || entry.callerClosed) continue
-      if (entry.io.readiness !== ShellReadiness.Ready) continue
+      if (entry.io.readiness !== ShellReadiness.Ready || this.ending.has(entry.shared)) continue
       const terminal = entry.shared
       terminals.push({ terminal, writable: true })
       if (entry.primary) console = terminal.id
-      else extras.push(terminal.id)
+    }
+    if (previous && this.ending.size) {
+      for (const [index, grant] of previous.terminals.entries()) {
+        if (!this.ending.has(grant.terminal)) continue
+        terminals.splice(index, 0, grant)
+        if (grant.terminal.id === previous.console) console = previous.console
+      }
     }
     if (
       previous?.lease === lease &&
@@ -45,9 +63,10 @@ export class TerminalShares {
     )
       return
 
-    const publication = { lease, terminals }
+    const publication = { lease, terminals, console }
     this.current = publication
     const live = () => this.current === publication && !lease.signal.aborted
+    const extras = terminals.map(({ terminal }) => terminal.id).filter((id) => id !== console)
     lease.publish({ console, extras })
     if (live()) lease.serve(() => (live() ? { terminals } : {}))
   }

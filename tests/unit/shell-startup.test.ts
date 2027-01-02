@@ -9,6 +9,7 @@ import {
 } from '../../src/session/shell-startup'
 import { INPUT_CAPACITY, TerminalIo } from '../../src/session/terminal-io'
 import { createMockBootedTerminal } from './fixture'
+import { localDisplay, TEXT_FORMAT } from './fixtures/terminal-display'
 
 const CTRL_C = '\x03'
 const PROMPT = '~ $ '
@@ -34,11 +35,12 @@ function attached(options: StartupOptions = { waits: UNTIL_PROMPT }) {
     return write(bytes)
   }
   const io = new TerminalIo(undefined, options)
-  io.output = (bytes) => {
+  const output = localDisplay((bytes) => {
     events.push(`out:${new TextDecoder().decode(bytes)}`)
-  }
-  io.attach(shareTerminal(tty.terminal).local)
-  return { io, tty, events, show: (text: string) => tty.pushOutput(encode(text)) }
+  })
+  io.output = output
+  io.attach(shareTerminal(tty.terminal, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
+  return { io, tty, output, events, show: (text: string) => tty.pushOutput(encode(text)) }
 }
 
 const prompt = `${LINE_EDITOR_READS}${PROMPT}`
@@ -229,10 +231,10 @@ test('a terminal whose output ends before a prompt ends and drops held input', a
 })
 
 test('the prompt counts only once the display has taken it', async () => {
-  const { io, tty, show } = attached()
+  const { io, tty, show, output } = attached()
   const asked = Promise.withResolvers<void>()
   const taken = Promise.withResolvers<void>()
-  io.output = () => {
+  output.write = () => {
     asked.resolve()
     return taken.promise
   }
@@ -249,8 +251,8 @@ test('the prompt counts only once the display has taken it', async () => {
 })
 
 test('a failing output sink ends the shell signal and settles held input', async () => {
-  const { io, show } = attached()
-  io.output = async () => {
+  const { io, show, output } = attached()
+  output.write = async () => {
     throw new Error('sink exploded')
   }
   const sent = io.send(encode('ls\r'))
@@ -268,7 +270,7 @@ test('a terminal that is not attached is ended, and a new attachment starts over
   expect(await io.ready).toBe(ShellReadiness.Ended)
 
   const next = createMockBootedTerminal('/dev/pts/1', 2)
-  io.attach(shareTerminal(next.terminal).local)
+  io.attach(shareTerminal(next.terminal, { checkpoint: io.checkpoint(TEXT_FORMAT) }).local)
   expect(io.readiness).toBe(ShellReadiness.Starting)
   const sent = io.send(encode('ls\r'))
   await settled()

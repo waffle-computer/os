@@ -7,6 +7,7 @@ import { fixture, joining } from './fixture'
 import { dualFamilyImage } from './fixtures/payloads'
 import { ControlledOwner } from './fixtures/runtime-owner'
 import { changed, View } from './fixtures/terminal-view'
+import { mirrorDisplay } from './fixtures/terminal-display'
 
 // Observe the per-attempt decision after storage opens, even on a disk with no selected profile.
 function startup() {
@@ -149,7 +150,7 @@ test('a mirrored console becomes a leader without inheriting first-home settings
   view.publish({ console: remote.id, extras: [] })
   view.grant(remote)
   presence.view = view
-  session.output = () => {}
+  session.output = mirrorDisplay()
   presence.follow()
   await opened
   expect(session.mirrors?.console).toBeDefined()

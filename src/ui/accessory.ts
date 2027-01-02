@@ -25,7 +25,7 @@ export type TouchKeysBuilder = (context: {
 export interface KeyTarget {
   /** Stable while the early field hands typing to its live view. */
   readonly mount: HTMLElement
-  /** The console reuses its mount when another attachment takes over. */
+  /** A mirror can replace its parser while keeping the same port and mount. */
   readonly grant?: object
   focus(): void
   readonly keys: {
@@ -162,7 +162,7 @@ export class TouchKeys {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl = new Set<HTMLButtonElement>()
-  #owners = new WeakMap<object, symbol>()
+  #owners = new WeakMap<HTMLElement, { grant?: object; token: symbol }>()
   #part?: TouchKeysView
   #armed = false
   #available = false
@@ -260,12 +260,11 @@ export class TouchKeys {
   }
 
   #owner({ mount, grant }: KeyTarget): symbol {
-    const identity = grant ?? mount
-    const owner = this.#owners.get(identity)
-    if (owner) return owner
-    const fresh = Symbol()
-    this.#owners.set(identity, fresh)
-    return fresh
+    const owner = this.#owners.get(mount)
+    if (owner && owner.grant === grant) return owner.token
+    const token = Symbol()
+    this.#owners.set(mount, { grant, token })
+    return token
   }
 
   #bind(

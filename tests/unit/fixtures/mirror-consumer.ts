@@ -1,14 +1,40 @@
+import type { TerminalFrame } from '@waffle-os/runtime/workspaces'
+import { INITIAL_GRID } from '../../../src/session/terminal-display'
 import type { MirroredTerminalOffer, Session } from '../../../src/session/session'
 import { ShellReadiness } from '../../../src/session/shell-startup'
 import { Phase } from '../../../src/session/state'
 
 type Port = NonNullable<ReturnType<MirroredTerminalOffer['open']>>
-type Line = { readonly title: string; readonly text: string; type(bytes: Uint8Array): void }
+export interface Line {
+  readonly title: string
+  readonly text: string
+  readonly ready: boolean
+  type(bytes: Uint8Array): void
+}
+
+class TextDisplay {
+  private decoder = new TextDecoder()
+  text = ''
+  grant?: AbortSignal
+
+  constructor(private readonly paint: () => void) {}
+
+  readonly frame = ({ isCut, state, bytes }: TerminalFrame, signal: AbortSignal) => {
+    if (isCut || state) {
+      this.grant = signal
+      this.decoder = new TextDecoder()
+      this.text = state ? this.decoder.decode(state, { stream: true }) : ''
+    }
+    this.text += this.decoder.decode(bytes, { stream: true })
+    this.paint()
+  }
+}
+
 type Screen = (lines: readonly Line[]) => void
 
-/** A headless page with replaceable presentation and a persistent decoder per offer. */
+/** A headless page with replaceable presentation and one decoder per parser lifetime. */
 export class MirrorConsumer {
-  private readonly clients = new Map<MirroredTerminalOffer, { port: Port; text: string }>()
+  private readonly clients = new Map<MirroredTerminalOffer, { port: Port; display: TextDisplay }>()
   private screen?: Screen
   opens = 0
 
@@ -29,32 +55,45 @@ export class MirrorConsumer {
     }
     for (const offer of offers) {
       if (this.clients.has(offer)) continue
-      const decoder = new TextDecoder()
+      const display = new TextDisplay(this.paint)
       this.opens++
-      const port = offer.open({ cols: 80, rows: 24 }, (bytes) => {
-        const client = this.clients.get(offer)
-        if (!client) return
-        client.text += decoder.decode(bytes, { stream: true })
-        this.paint()
-      })
-      if (port) this.clients.set(offer, { port, text: '' })
+      const port = offer.open(INITIAL_GRID, display, this.paint)
+      if (port) this.clients.set(offer, { port, display })
     }
     this.paint()
   }
 
-  private paint(): void {
+  private line(
+    screen: Screen,
+    offer: MirroredTerminalOffer,
+    port: Port,
+    display: TextDisplay,
+  ): Line {
+    const { text, grant } = display
+    const ready = port.io.readiness === ShellReadiness.Ready
+    return {
+      title: offer.title,
+      text,
+      ready,
+      type: (bytes) => {
+        if (!ready || !grant || grant.aborted || this.screen !== screen) return
+        if (
+          this.session.state.phase !== Phase.Following ||
+          !this.session.mirrors?.extras.includes(offer)
+        )
+          return
+        if (port.io.readiness === ShellReadiness.Ready) void port.io.send(bytes)
+      },
+    }
+  }
+
+  private readonly paint = () => {
     const screen = this.screen
     if (!screen) return
     screen(
-      Array.from(this.clients, ([offer, { port, text }]) => ({
-        title: offer.title,
-        text,
-        type: (bytes) => {
-          if (this.screen !== screen || this.session.state.phase !== Phase.Following) return
-          if (!this.session.mirrors?.extras.includes(offer)) return
-          if (port.io.readiness === ShellReadiness.Ready) void port.io.send(bytes)
-        },
-      })),
+      Array.from(this.clients, ([offer, { port, display }]) =>
+        this.line(screen, offer, port, display),
+      ),
     )
   }
 }

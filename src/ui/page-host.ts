@@ -401,9 +401,10 @@ class PageHost<P extends ShellParts> implements ShellHost<P> {
     connectSession(
       session,
       this.options.roots.main.ownerDocument,
-      (bytes) => this.#stage.write(bytes),
+      this.#stage.output,
       {
         desktop: this.options.target.desktop,
+        prepareFirstShell: this.#stage.prepareFirstShell,
         onBeforeLocalConsole: () => {
           this.#stage.clear()
           this.#mirrorReset = false

@@ -319,7 +319,7 @@ Append a native button before calling a binding. Each call returns a function th
 
 When another tab leads, `model.following` is true. A live group of [shared terminals](owners.md#shared-terminals) sets `model.live`. Desktop disables New terminal, Reboot and Power off for followers. Use `model.newTerminalAvailable` for buttons that open a new shell. Closing a mirror window leaves the original shell running.
 
-Console shows one granted text session at a time. `consoleAvailable` indicates a local console or a console grant. A Desktop leader can share terminal sessions without a console grant. Use `canCycle` to offer switching between grants. Only the selected session accepts typing after its output catches up.
+Console shows one granted text session at a time. `consoleAvailable` indicates a local console or a console grant. A Desktop leader can share terminal sessions without a console grant. Use `canCycle` to offer switching between grants. After a join or gap, only the selected session can accept typing once the [first current frame](shared-terminals.md#when-typing-is-safe) finishes parsing.
 
 A launcher can mount items only while `launcherOpen` is true. Release each binding when removing its button. The launcher accepts a click while the button is bound, closes the menu and runs the choice once. Retiring the whole view during dismissal cancels that choice.
 
@@ -378,7 +378,7 @@ host.setTerminalAppearance({
 })
 ```
 
-Each call replaces all overrides. Call `host.setTerminalAppearance()` to return to JetBrains Mono at 16 CSS pixels and the stock palette. Supply a literal CSS family list and load any custom fonts on the page. Sizes range from 6 to 96 CSS pixels. Ghostty refits each grid and the guest receives the resulting size asynchronously.
+Each call replaces all overrides. Call `host.setTerminalAppearance()` to return to JetBrains Mono at 16 CSS pixels and the stock palette. Supply a literal CSS family list and load any custom fonts on the page. Sizes range from 6 to 96 CSS pixels. Ghostty measures the new font locally and proposes a grid. Waffle selects the last typist's size. Each view applies the effective grid at the same point in the output stream.
 
 Colors use opaque `#RRGGBB` values. The palette also accepts `cursorText`, `selectionBackground`, `selectionForeground` and `ansi`. Supply all 16 ANSI colors in order, from black through bright white, when overriding them. The stage supplies the backdrop behind transparent canvases. Changing the palette leaves clipboard permissions alone.
 

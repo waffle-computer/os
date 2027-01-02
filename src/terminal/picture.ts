@@ -8,7 +8,7 @@ const ATTEMPTS = 2
 
 type PictureTerminal = Pick<
   Terminal,
-  'appearance' | 'geometry' | 'prepareSurface' | 'readLines' | 'releaseSurface'
+  'appearance' | 'geometry' | 'prepareSurface' | 'readLines' | 'releaseSurface' | 'submittedFrame'
 >
 
 /**
@@ -25,6 +25,8 @@ export class TerminalPicture {
     private readonly terminal: PictureTerminal,
     private readonly mount: () => HTMLElement,
     private readonly report: (error: unknown) => void,
+    /** A restored mirror can be inside a held frame with no safe live rows. */
+    private readonly displayed?: () => readonly string[],
   ) {}
 
   /** Gives the graphics memory back. Nothing is drawn until `show`, but all else goes on. */
@@ -47,6 +49,10 @@ export class TerminalPicture {
   refreshText(): void {
     if (!this.#showing && !this.#text) return
     this.#text ??= this.#createText()
+    if (this.displayed) {
+      this.#text.textContent = this.displayed().join('\n')
+      return
+    }
     const { rows, scrollbar } = this.terminal.geometry()
     const lines = this.terminal.readLines(scrollbar.offset, scrollbar.offset + rows)
     this.#text.textContent = lines.map(({ text }) => text).join('\n')
@@ -92,11 +98,13 @@ export class TerminalPicture {
   #createText(): HTMLElement {
     const mount = this.mount()
     const text = mount.ownerDocument.createElement('pre')
-    const { font, grid, theme } = this.terminal.appearance
+    const { font, theme } = this.terminal.appearance
     text.className = TEXT_CLASS
     text.setAttribute('aria-hidden', 'true')
     text.style.font = `${font.weight} ${font.size}px ${font.family}`
-    text.style.lineHeight = `${grid.cellHeight}px`
+    // A controlled grid keeps its native cell size across documents. Submitted cells use CSS pixels.
+    const displayed = this.terminal.submittedFrame
+    text.style.lineHeight = displayed ? `${displayed.grid.cellHeight}px` : String(font.lineHeight)
     const { foreground } = theme
     if (foreground) text.style.color = `rgb(${foreground.r} ${foreground.g} ${foreground.b})`
     mount.append(text)

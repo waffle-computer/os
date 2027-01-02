@@ -8,6 +8,7 @@ import {
   type MockLocalClient,
   type MockLocalListenerHub,
 } from './fixture'
+import { localDisplay } from './fixtures/terminal-display'
 
 async function connectInit(hub: MockLocalListenerHub): Promise<{
   readonly peer: MockLocalClient
@@ -65,7 +66,7 @@ test('extra terminal keeps master open across open-tty handshake and handles clo
   const port = await session.openExtraTerminal(
     { cols: 90, rows: 28 },
     {
-      output: () => {},
+      output: localDisplay(),
       onExited: () => {
         exitedCount++
       },
@@ -124,9 +125,9 @@ test('tty-exited drains output and fires only that terminal exit callback withou
   const port = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: (bytes) => {
+      output: localDisplay((bytes) => {
         received.push(new TextDecoder().decode(bytes))
-      },
+      }),
       onExited: () => {
         exited++
         exitedEvent.resolve()
@@ -167,12 +168,12 @@ test('session teardown joins paused primary drain before reboot and isolates clo
 
   const sinkEntered = Promise.withResolvers<void>()
   const releaseSink = Promise.withResolvers<void>()
-  session.output = async (bytes) => {
+  session.output = localDisplay(async (bytes) => {
     if (new TextDecoder().decode(bytes).includes('pause-me')) {
       sinkEntered.resolve()
       await releaseSink.promise
     }
-  }
+  })
   boots[0]!.consoleHandle.pushOutput(new TextEncoder().encode('pause-me'))
   await sinkEntered.promise
 
@@ -197,7 +198,7 @@ test('session teardown joins paused primary drain before reboot and isolates clo
   await init1.closed
 
   // Rebooting must succeed without "TerminalIo is already attached." and without boot 1 close-tty.
-  session.output = () => {}
+  session.output = localDisplay()
   await session.open()
   expect(session.state.phase).toBe(Phase.Ready)
   expect(boots).toHaveLength(2)
@@ -206,7 +207,7 @@ test('session teardown joins paused primary drain before reboot and isolates clo
 
   const extra = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: () => {} },
+    { output: localDisplay(), onExited: () => {} },
   )
   expect(extra).not.toBeNull()
   const firstCmdOnBoot2 = JSON.parse((await init2.readLine())!) as { event: string; tty: string }
@@ -228,7 +229,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   const portA = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: () => {},
+      output: localDisplay(),
       onExited: () => {
         exitedA++
         exitedAEvent.resolve()
@@ -246,7 +247,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   const portB = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: () => {},
+      output: localDisplay(),
       onExited: () => {
         exitedB++
       },
@@ -277,7 +278,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   // After permanent lifecycle disconnect, opening another terminal returns null cleanly.
   const denied = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: () => {} },
+    { output: localDisplay(), onExited: () => {} },
   )
   expect(denied).toBeNull()
   expect(boots[0]!.extraHandles).toHaveLength(2)
@@ -297,9 +298,9 @@ test('rejecting output sink retires extra and primary terminals even when the er
   const port = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: async () => {
+      output: localDisplay(async () => {
         throw new Error('extra sink boom')
-      },
+      }),
       onFailed: (msg) => {
         extraFailed = msg
         throw new Error('disposed view notice failed')
@@ -343,9 +344,9 @@ test('rejecting output sink retires extra and primary terminals even when the er
     primaryExited++
     primaryExitedEvent.resolve()
   }
-  session.output = async () => {
+  session.output = localDisplay(async () => {
     throw new Error('primary sink boom')
-  }
+  })
   boots[0]!.consoleHandle.pushOutput(new TextEncoder().encode('boom'))
 
   const primaryCloseCmd = JSON.parse((await initPeer.readLine())!) as {
@@ -380,12 +381,12 @@ test('user closing tty2 during paused tty-exited drain and pending close before 
   const port2 = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: async (bytes) => {
+      output: localDisplay(async (bytes) => {
         if (new TextDecoder().decode(bytes).includes('hold-drain')) {
           sinkPaused.resolve()
           await releaseSink.promise
         }
-      },
+      }),
       onExited: () => {
         exited2++
       },
@@ -428,7 +429,7 @@ test('user closing tty2 during paused tty-exited drain and pending close before 
   const port3 = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
-      output: () => {},
+      output: localDisplay(),
       onExited: () => {
         exited3++
       },
@@ -471,7 +472,7 @@ function pendingTerminal(app: ReturnType<typeof fixture>) {
   app.boots[0]!.system.openTerminal = () => ({ ...handle.terminal, ready: ready.promise })
   const opening = app.session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: () => {} },
+    { output: localDisplay(), onExited: () => {} },
   )
   return { handle, opening, reject: ready.reject }
 }
@@ -523,7 +524,7 @@ test('in-flight openExtraTerminal whose tty.ready settles after resetHome begins
 
   const opening = session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: () => {} },
+    { output: localDisplay(), onExited: () => {} },
   )
 
   // Begin resetHome() while tty.ready is still pending.

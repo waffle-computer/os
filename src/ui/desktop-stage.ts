@@ -3,6 +3,7 @@ import { CompositorHost } from '../compositor/host'
 import { FailedLoad } from '../session/load'
 import type { MirrorSet, Session } from '../session/session'
 import { describe, Phase } from '../session/state'
+import type { ByteOutput } from '../session/terminal-display'
 import type { HostedKeys } from '../shortcuts'
 import { requiredLoad } from '../update/load'
 import {
@@ -194,9 +195,11 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     await requiredLoad(PageLoad.DesktopTerminal, () => this.terminals.prepare(signal), signal)
   }
 
-  write(bytes: Uint8Array): void {
-    this.#log?.write(bytes)
+  get output(): ByteOutput {
+    return this.#log!
   }
+
+  readonly prepareFirstShell = (signal: AbortSignal) => this.terminals.prepareFirstShell(signal)
 
   clear(): void {
     this.#log?.clear()

@@ -33,7 +33,7 @@ interface Requests {
 
 type Open = Fixture['openExtraTerminal']
 type Port = NonNullable<Fixture['firstShell']>
-type Around = (open: Open, ...args: Parameters<Open>) => ReturnType<Open>
+export type Around = (open: Open, ...args: Parameters<Open>) => ReturnType<Open>
 
 /** Runs in the page. */
 function opensOf(session: Fixture) {
@@ -44,7 +44,12 @@ function opensOf(session: Fixture) {
       const port: Port | undefined = own.get!.call(session)
       if (!port) return undefined
       const open = use.bind(null, port.open.bind(port))
-      return { ready: port.ready, close: port.close.bind(port), open }
+      return {
+        ready: port.ready,
+        resize: port.resize.bind(port),
+        close: port.close.bind(port),
+        open,
+      }
     }
     Object.defineProperty(session, 'firstShell', { configurable: true, get })
   }

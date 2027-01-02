@@ -8,7 +8,7 @@ import { readManifest } from '../../src/session/inventory'
 import { HaltReason, Phase } from '../../src/session/state'
 import { checkContext, WORKSPACE } from '../../src/session/storage'
 import { fixture, support } from './fixture'
-import { desktopBoot } from './fixtures/desktop-boot'
+import { useDesktop } from './fixtures/desktop-boot'
 import { geometry } from './fixtures/terminal-view'
 
 test('only isolated secure top-level pages may start', () => {
@@ -103,7 +103,7 @@ test('switching the same installed image restores and removes only the Desktop e
   expect(consoleEnv).not.toHaveProperty('XDG_RUNTIME_DIR')
   await session.close()
 
-  session.desktop = desktopBoot
+  useDesktop(session)
   await session.open()
   expect((await session.status()).generation).toBe(generation)
   expect(await environment()).toEqual({
@@ -114,6 +114,7 @@ test('switching the same installed image restores and removes only the Desktop e
   await session.close()
 
   session.desktop = undefined
+  session.prepareFirstShell = undefined
   Reflect.deleteProperty(runtime, 'display')
   Reflect.deleteProperty(runtime.filesystem, 'createReadRectsPort')
   await session.open()
@@ -275,7 +276,7 @@ test.each(Object.values(RejectionTiming))(
         return prepareGate.promise
       },
     )
-    session.desktop = desktopBoot
+    useDesktop(session)
     runtime.network = () => {
       networkStarted = true
       return networkGate.promise
@@ -387,7 +388,7 @@ test('the desktop reports why PID 1 could not start', () => {
 
 test('a refused Desktop display closes Wayland before retrying the full boot', async () => {
   const { session, runtime, events, boots, listeners } = fixture()
-  session.desktop = desktopBoot
+  useDesktop(session)
   const display = runtime.display
   runtime.display = async () => {
     throw new Error('Display unavailable')

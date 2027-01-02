@@ -14,6 +14,7 @@ import { Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { fixture, joining, RELOAD } from './fixture'
 import { retirement, type Retirement } from './fixtures/retirement'
 import { ControlledOwner } from './fixtures/runtime-owner'
+import { mirrorDisplay } from './fixtures/terminal-display'
 import { View } from './fixtures/terminal-view'
 
 const LOSS = 'Kernel Worker exit is unproven'
@@ -816,7 +817,7 @@ async function followDuringReset(h: Retirement) {
   const remote = view.terminal('console')
   view.publish({ console: remote.id, extras: [] })
   view.grant(remote)
-  h.session.output = () => {}
+  h.session.output = mirrorDisplay()
   const start = h.seen.length
   const follow = () => {
     presence.rejoin(false)

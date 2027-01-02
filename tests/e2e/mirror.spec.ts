@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered } from './console'
+import { expectBlocked, holdMirror, recoverGap } from './mirror-gate'
 import { raw } from './raw'
 import {
   confirmBar,
@@ -16,7 +17,6 @@ import {
 } from './workspace'
 
 const ESCAPE = '\x1b'
-const RESET = ESCAPE + 'c'
 const QUERY = 'v'
 const BARRIER = 'z'
 
@@ -45,41 +45,6 @@ async function query(leader: Page, writer: Page) {
   expect(report.slice(1)).toMatch(/^\[\d+;\d+R$/)
 }
 
-/** A grant starts with a reset and retained output. A slow reader can receive another reset. */
-async function holdOutput(page: Page, { rejoining = false } = {}) {
-  const session = await current(page)
-  return session.evaluateHandle(
-    (s, { rejoining, reset }) => {
-      const write = s.output
-      if (!write) throw new Error('No console renderer')
-      let entered = false
-      let replayed = false
-      const release = Promise.withResolvers<void>()
-      const held = async (bytes: Uint8Array) => {
-        entered = true
-        if (!replayed)
-          replayed = new TextDecoder().decode(bytes.subarray(0, reset.length)) === reset
-        await release.promise
-        await write(bytes)
-      }
-      s.output = rejoining ? undefined : held
-      return {
-        attach() {
-          s.output = held
-        },
-        entered: () => entered,
-        replayed: () => replayed,
-        resume: () => release.resolve(),
-        restore() {
-          s.output = write
-          release.resolve()
-        },
-      }
-    },
-    { rejoining, reset: RESET },
-  )
-}
-
 async function inputs(page: Page) {
   await page.keyboard.press('ArrowUp')
   await paste(page, 'b')
@@ -87,16 +52,14 @@ async function inputs(page: Page) {
 }
 
 async function checkAdmission(page: Page, other: Page) {
-  const replay = await holdOutput(other, { rejoining: true })
+  await using replay = await holdMirror(other, { rejoin: true })
   try {
     // Rejoin the existing leader. Without a display the follower has no console yet.
     await other.bringToFront()
     await other.keyboard.press('Enter')
     await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
     await replay.evaluate((gate) => gate.attach())
-    await expect.poll(() => replay.evaluate((gate) => gate.entered())).toBe(true)
-    expect(await replay.evaluate((gate) => gate.replayed())).toBe(true)
-    await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
+    await expectBlocked(other, replay)
     await inputs(other)
   } finally {
     await replay.evaluate((gate) => gate.restore())
@@ -119,21 +82,24 @@ async function checkAdmission(page: Page, other: Page) {
 async function checkLag(page: Page, other: Page) {
   await page.keyboard.press('q')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  const lag = await holdOutput(other)
+  const field = other.locator('#terminal .ghostty-webgpu-input')
+  await using original = await field.elementHandle()
+  await using lag = await holdMirror(other, { lag: true })
   try {
     // Block on the echo before the command can produce any of the numbered lines.
     await page.keyboard.type('seq 100000 260000; ./raw')
-    await expect.poll(() => lag.evaluate((gate) => gate.entered())).toBe(true)
+    await lag.evaluate((gate) => gate.held())
     await page.keyboard.press('Enter')
     await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/260000\nRAW\nsize \d+x\d+$/)
     await query(page, page)
-    await lag.evaluate((gate) => gate.resume())
-    await expect.poll(() => screen(other)).toMatch(/260000\nRAW\n[\s\S]*082\nsize \d+x\d+\n122$/)
-    expect(await lag.evaluate((gate) => gate.replayed())).toBe(true)
+    await recoverGap(other, lag)
+    await inputs(other)
   } finally {
     await lag.evaluate((gate) => gate.restore())
   }
   await mirrorReady(other)
+  expect(await field.evaluate((current, before) => current !== before, original)).toBe(true)
+  await expect.poll(() => screen(other)).toMatch(/260000\nRAW\n[\s\S]*082\nsize \d+x\d+\n122$/)
   await other.keyboard.press(BARRIER)
   await expect.poll(() => screen(page)).toMatch(/\n122 122$/)
 }

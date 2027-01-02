@@ -97,8 +97,8 @@ test('shutdown joins the last console write before disposing its one text view',
   setFakeTerminalOpener(async (mount, port) => {
     expect(port.rendererMode).toBe('canvas2d-fill-text')
     const view = await openFakeTerminal(mount, port)
-    return {
-      ...view,
+    const close = view.dispose.bind(view)
+    return Object.assign(view, {
       async write() {
         events.push('output')
         output.resolve()
@@ -106,17 +106,17 @@ test('shutdown joins the last console write before disposing its one text view',
         events.push('drained')
       },
       dispose() {
-        view.dispose()
+        close()
         events.push('dispose')
       },
-    }
+    })
   })
   try {
     const { host, stub } = await mountHostWithSession({ phase: Phase.Closed })
     const { session } = stub
     session.close = async () => {
       await session.onStopping!()
-      await session.output!(new TextEncoder().encode('Power off'))
+      await session.output!.write(new TextEncoder().encode('Power off'))
       events.push('closed')
     }
     const closing = host.shutdown()
