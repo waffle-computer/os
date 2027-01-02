@@ -6,27 +6,33 @@ import {
   WlSurfaceRequest,
 } from '../../src/compositor'
 import { concatWaylandBytes, encodeWaylandReq } from '../wayland-helpers'
-import { toWatHex } from './wayland-client'
+import { SYNC, SYNCED, toWatHex } from './wayland-client'
 
 export const INHERITED_FD = 100
 export const SUCCESSOR = '/home/user/next-gpu'
 
+const DUP_EXACT = 1 << 1
+const SYNC_PTR = 10240
+const PATH_PTR = 11264
+const ARGV_PTR = 12000
+const EXEC_PTR = 12288
+
 export function execWithSocket() {
-  const request = new TextEncoder().encode(
-    JSON.stringify({
-      executable: SUCCESSOR,
-      argv: [SUCCESSOR],
-      cwd: '/',
-      env: {},
-      exactDescriptors: true,
-    }),
-  )
+  // runtime_proc.exec takes three wasm32 pointers to the path, argv and envp.
+  const request = new Uint32Array([PATH_PTR, ARGV_PTR, 0])
+  const argv = new Uint32Array([PATH_PTR, 0])
   return `
-    (data (i32.const 12288) "${toWatHex(request)}")
+    (data (i32.const ${SYNC_PTR}) "${toWatHex(SYNC)}")
+    (data (i32.const ${PATH_PTR}) "${SUCCESSOR}\\00")
+    (data (i32.const ${ARGV_PTR}) "${toWatHex(new Uint8Array(argv.buffer))}")
+    (data (i32.const ${EXEC_PTR}) "${toWatHex(new Uint8Array(request.buffer))}")
     (func (export "_start")
       (call $connectSocket)
-      (call $check (i32.ne (call $dup (global.get $fd) (i32.const ${INHERITED_FD}) (i32.const 2)) (i32.const ${INHERITED_FD})))
-      (drop (call $exec (i32.const 12288) (i32.const ${request.length})))
+      ;; The listener checks that the connecting image is still running when it accepts.
+      (call $sendAll (i32.const ${SYNC_PTR}) (i32.const ${SYNC.length}))
+      (call $event (i32.const ${SYNCED.object}) (i32.const ${SYNCED.opcode}))
+      (call $check (i32.ne (call $dup (global.get $fd) (i32.const ${INHERITED_FD}) (i32.const ${DUP_EXACT})) (i32.const ${INHERITED_FD})))
+      (drop (call $exec (i32.const ${EXEC_PTR}) (i32.const ${request.byteLength})))
       (call $exit (i32.const 93)))`
 }
 
