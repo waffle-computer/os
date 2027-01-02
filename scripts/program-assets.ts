@@ -71,6 +71,7 @@ export function pageNotices(modules: Iterable<string>): Map<string, Uint8Array> 
     assets.set('notices/' + file, readFileSync(join('node_modules', name, source)))
   }
   assets.set('notices/desktop/themes.txt', readFileSync('src/desktop/themes/LICENSE.txt'))
+  assets.set('notices/desktop/icons.txt', readFileSync('src/desktop/icons/LICENSE.txt'))
   assets.set('notices/desktop/libraries.txt', libraryNotices(modules))
   return assets
 }
