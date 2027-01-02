@@ -1,8 +1,9 @@
-import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
+import type { EntryCondition, RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
-import { conflict, encode, Kind, owned, rooted, stat, sync, write } from './disk'
+import { conflict, encode, Kind, owned, rooted, stat, sync } from './disk'
 import { HOME } from './storage'
 
+const VISIBLE = 'visible'
 export const ETC_DIR = 'etc'
 const ETC_DRAFT = `${ETC_DIR}/.draft`
 export const DEFAULT_SHELL = '/bin/bash'
@@ -179,26 +180,29 @@ async function ensureEtcDir(root: RootedFilesystem): Promise<boolean> {
   return false
 }
 
-/** Whether `path` needs this release's bytes: it is missing, or boot wrote it and it differs. */
-async function outdated(root: RootedFilesystem, path: string, bytes: Uint8Array) {
+async function replacementCondition(
+  root: RootedFilesystem,
+  path: string,
+  bytes: Uint8Array,
+): Promise<EntryCondition | undefined> {
   const entry = await stat(root, path)
-  if (!entry) return true
+  if (!entry) return { exclusive: true }
   // The user cannot change root's files, but can put an `/etc` of their own in place of root's.
-  if (!owned(entry, entry.kind)) return false
+  if (!owned(entry, entry.kind)) return
   if (entry.kind === Kind.Directory) throw conflict(path)
-  if (!owned(entry, Kind.File, Mode.Data)) return true
-  const current = (await root.readFile(path)).bytes
-  return current.length !== bytes.length || current.some((byte, index) => byte !== bytes[index])
+  if (owned(entry, Kind.File, Mode.Data)) {
+    const current = (await root.readFile(path)).bytes
+    if (current.length === bytes.length && current.every((byte, index) => byte === bytes[index]))
+      return
+  }
+  return { ifVersion: entry.version }
 }
 
-// Only an interrupted boot's own regular file can be reused for staging.
-async function draftPath(root: RootedFilesystem): Promise<string> {
+// Only an interrupted boot's fixed, root-owned draft is safe to reclaim.
+async function clearInterruptedDraft(root: RootedFilesystem) {
   const draft = await stat(root, ETC_DRAFT)
-  if (!draft) return ETC_DRAFT
-  if (owned(draft, Kind.Directory)) throw conflict(ETC_DRAFT)
-  if (!owned(draft, Kind.File, Mode.Data)) return ETC_DRAFT + '-' + crypto.randomUUID()
-  await root.unlink(ETC_DRAFT)
-  return ETC_DRAFT
+  if (!draft) return
+  if (owned(draft, Kind.File, Mode.Data)) await root.unlink(ETC_DRAFT, { ifVersion: draft.version })
 }
 
 /**
@@ -215,14 +219,19 @@ export async function writeEtc(
   await rooted(fs, async (root) => {
     signal.throwIfAborted()
     let modified = await ensureEtcDir(root)
-    let draft: string | undefined
     for (const [path, content] of buildEtcFiles(release, desktop)) {
       signal.throwIfAborted()
       const bytes = encode(content)
-      if (!(await outdated(root, path, bytes))) continue
-      draft ??= await draftPath(root)
-      await write(root, draft, bytes, Mode.Data, signal)
-      await root.rename(draft, path)
+      const condition = await replacementCondition(root, path, bytes)
+      if (!condition) continue
+      if (!modified) await clearInterruptedDraft(root)
+      signal.throwIfAborted()
+      await root.replaceFile(path, bytes, {
+        operation: crypto.randomUUID(),
+        durability: VISIBLE,
+        mode: Mode.Data,
+        ...condition,
+      })
       modified = true
     }
     if (modified) await sync(root)

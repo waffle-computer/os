@@ -214,7 +214,7 @@ export function createHostHarness(
       if (mounts.get(id) === element) mounts.delete(id)
     },
     registerLayerElement: () => {},
-    adopt: () => false,
+    adopt: (id, edge) => desktop?.adopt(id, edge) ?? false,
     placeOf: (id) => {
       if (desktop) return desktop.placeOf(id)
       const element = mounts.get(id)

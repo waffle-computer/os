@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use waffle_gpu_sys::{WireHandle, op, payload_arena};
 
-use super::{DeferredCallback, GpuConnection, TokenCallback};
+use super::{GpuConnection, TokenCallback};
 use crate::map_request::MapRequest;
 
 /// Bytes of map replies that wait in the arena together, and the largest part of a read. The rest
@@ -83,10 +83,13 @@ impl GpuConnection {
             let Err(unsent) = request.send(self) else {
                 continue;
             };
-            // This can run in the middle of a batch, so it leaves the callback to the next drain.
+            let canceled = unsent.is_canceled();
             let mut inner = self.inner.lock().unwrap();
             inner.maps.reply_done();
-            inner.push_failed_call(unsent.into_failure());
+            // This can run in the middle of a batch, so it leaves the callback to the next drain.
+            if !canceled {
+                inner.push_failed_call(unsent.into_failure());
+            }
         }
     }
 
@@ -124,14 +127,5 @@ impl GpuConnection {
         commands.end_record(start);
         inner.token_callbacks.insert(token, on_reply(token));
         Some(token)
-    }
-
-    /// Queues work-done callbacks whose maps have finished. They waited longer than everything
-    /// that is queued now, so they go first.
-    pub(crate) fn resume_work_done(&self, callbacks: Vec<TokenCallback>) {
-        let ready = &mut self.inner.lock().unwrap().ready_user_callbacks;
-        for callback in callbacks.into_iter().rev() {
-            ready.push_front(DeferredCallback::Settled(callback));
-        }
     }
 }

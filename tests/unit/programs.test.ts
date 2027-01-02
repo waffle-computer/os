@@ -1,15 +1,20 @@
 import { receipt } from './fixtures/receipt'
 import { HOST_INTERFACE } from '../../scripts/release-pin'
 import { afterEach, expect, spyOn, test } from 'bun:test'
+import { BootOutcomeKind } from '@waffle-os/runtime'
 import { BootFamily, imagePath, Mode, type Image, type Unit } from '../../src/session/catalog'
 import { decode, digest, encode, names, rooted, stat, sync, write } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
+import { Provisioner } from '../../src/session/provision'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
-import { fixture } from './fixture'
+import { fixture, type MockLocalClient } from './fixture'
 import { dualFamilyImage } from './fixtures/payloads'
 import { intercept } from './fixtures/publication'
+import { desktopBoot } from './fixtures/desktop-boot'
+import { firstDisplay, localDisplay } from './fixtures/terminal-display'
+import { geometry } from './fixtures/terminal-view'
 
 async function syntheticUnit(
   name: string,
@@ -191,6 +196,78 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     expect(lazyCalls).toBeEmpty()
   }
 })
+
+type BootFixture = Awaited<ReturnType<typeof bootUnitsFixture>>
+const windowCallbacks = () => ({ output: localDisplay(), onExited() {} })
+
+async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: boolean, display: ReturnType<typeof firstDisplay>['display']) {
+  const peer = hostHubs[0]!.connect({ pid: 1, generation: 1 })
+  peer.send('{"role":"init-lifecycle"}\n')
+  await peer.readLine()
+  const first = session.firstShell!
+  const { slavePath: tty, generation } = boots[0]!.extraHandles[0]!
+  if (failed) {
+    peer.send(
+      JSON.stringify({ event: 'tty-failed', tty, generation, error: 'spawn failed' }) + '\n',
+    )
+  } else {
+    const opening = first.open(geometry, { output: display, onExited() {} })
+    peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid: 7 }) + '\n')
+    await (await opening)!.close()
+    await peer.readLine() // close-tty
+  }
+  expect(await first.ready).toBe(ShellReadiness.Ended)
+  return peer
+}
+
+async function openWindow({ session, boots }: BootFixture, peer: MockLocalClient, pid: number) {
+  const port = await session.openExtraTerminal(geometry, windowCallbacks())
+  await peer.readLine() // open-tty
+  const { tty, generation, io } = port!
+  peer.send(JSON.stringify({ event: 'tty-started', tty, generation, pid }) + '\n')
+  const handle = boots[0]!.extraHandles.at(-1)!
+  return async () => {
+    handle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+    expect(await io.ready).toBe(ShellReadiness.Ready)
+    expect((await session.checkpoint()).ok).toBe(true)
+  }
+}
+
+test.each(['closes', 'fails to start'])(
+  'the first usable prompt starts downloads once when Terminal 1 %s before prompting',
+  async (end) => {
+    const app = await bootUnitsFixture()
+    const { session, boots, payloads } = app
+    const fetches = mockFetch(async (url) => servePayload(payloads, url))
+    const starts = spyOn(Provisioner.prototype, 'start')
+    const { display } = firstDisplay(geometry)
+    session.desktop = desktopBoot
+    session.prepareFirstShell = async () => display
+    try {
+      await session.open()
+      fetches.mockClear()
+      boots[0]!.consoleHandle.pushOutput(encode(LINE_EDITOR_READS))
+      const peer = await endFirstShell(app, end === 'fails to start', display)
+      const secondPrompt = await openWindow(app, peer, 8)
+      const thirdPrompt = await openWindow(app, peer, 9)
+      expect(await session.status()).toMatchObject({ installed: 4, pending: 1 })
+      expect(starts).not.toHaveBeenCalled()
+      expect(fetches).not.toHaveBeenCalled()
+
+      await secondPrompt()
+      expect(starts).toHaveBeenCalledTimes(1)
+      await thirdPrompt()
+      expect(starts).toHaveBeenCalledTimes(1)
+      while ((await session.status()).pending) await Bun.sleep(1)
+      expect(await session.status()).toMatchObject({ installed: 5, failed: 0 })
+      expect(fetches).toHaveBeenCalledTimes(1)
+    } finally {
+      starts.mockRestore()
+      boots[0]?.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+      await session.close()
+    }
+  },
+)
 
 test('unrelated paths and unknown programs never trigger a download or publish commands', async () => {
   const { session, lazyCalls, disk } = fixture(dualFamilyImage({ id: 'a' }).image)

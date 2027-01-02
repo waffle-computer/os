@@ -219,6 +219,7 @@ export type WorkerInMessage =
     })
   | (HitTarget & {
       readonly type: typeof WorkerInType.PointerButton
+      readonly pressId?: number
       readonly timeMs: number
       readonly button: number
       readonly state: number
@@ -246,6 +247,7 @@ export type WorkerInMessage =
   | { readonly type: typeof WorkerInType.PointerLockEscape; readonly connectionGen: number }
   | (HitTarget & {
       readonly type: typeof WorkerInType.TouchDown
+      readonly pressId?: number
       readonly timeMs: number
       readonly touchId: number
       readonly x: number
@@ -371,13 +373,13 @@ export type WorkerOutMessage =
       readonly type: typeof WorkerOutType.ToplevelMoveRequested
       readonly connectionGen: number
       readonly toplevelId: number
-      readonly serial: number
+      readonly pressId: number
     }
   | {
       readonly type: typeof WorkerOutType.ToplevelResizeRequested
       readonly connectionGen: number
       readonly toplevelId: number
-      readonly serial: number
+      readonly pressId: number
       readonly edges: number
     }
   | {

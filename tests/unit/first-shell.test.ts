@@ -106,6 +106,15 @@ async function until(done: () => unknown) {
   while (!done()) await Bun.sleep(1)
 }
 
+async function terminalLines({ hostHub }: Booted) {
+  const client = hostHub!.connect({ pid: 12, generation: 1 })
+  client.send('{"cmd":"status","argv":[]}\n')
+  const frame = JSON.parse((await client.readLine())!) as { type: string; data: string }
+  expect(frame.type).toBe('stdout')
+  expect(JSON.parse((await client.readLine())!)).toEqual({ type: 'exit', code: 0 })
+  return frame.data.split('\n').filter((line) => line.startsWith('Terminal:'))
+}
+
 /** The first window, as its view opens. */
 function show({ session, first: { display, seen } }: Booted) {
   const news: string[] = []
@@ -201,6 +210,43 @@ test('closing the first window or leaving its shell ends only that shell', async
   })
   expect(next).not.toBeNull()
   expect(booted.session.state.phase).toBe(Phase.Ready)
+  const replacement = booted.extraHandles[1]!
+  report(peer, 'tty-started', replacement, { pid: 8 })
+  replacement.pushOutput(encode(PROMPT))
+  expect(await next!.io.ready).toBe(ShellReadiness.Ready)
+  next!.io.resize(127, 38)
+  expect(replacement.resizes.at(-1)).toEqual({ cols: 127, rows: 38 })
+  expect(await terminalLines(booted)).toEqual(['Terminal: 127x38'])
+})
+
+test('status omits the grid until only one window remains', async () => {
+  const booted = await boot()
+  const { session, tty } = booted
+  const { peer } = await init(booted)
+  const { port } = show(booted)
+  report(peer, 'tty-started', tty)
+  const first = (await port)!
+  tty.pushOutput(encode(PROMPT))
+  expect(await first.io.ready).toBe(ShellReadiness.Ready)
+  const size = { cols: 115, rows: 32 }
+  const second = (await session.openExtraTerminal(size, { output: localDisplay(), onExited() {} }))!
+  const extra = booted.extraHandles[1]!
+  report(peer, 'tty-started', extra, { pid: 8 })
+  extra.pushOutput(encode(PROMPT))
+  expect(await second.io.ready).toBe(ShellReadiness.Ready)
+
+  expect(await terminalLines(booted)).toEqual([])
+  expect(await session.status(second.io.geometry)).toMatchObject(size)
+  await first.close()
+  expect(await terminalLines(booted)).toEqual(['Terminal: 115x32'])
+  await second.close()
+  expect(await terminalLines(booted)).toEqual([])
+})
+
+test('status uses the live console grid', async () => {
+  const booted = await boot(new Map(), false)
+  booted.session.resize(93, 26)
+  expect(await terminalLines(booted)).toEqual(['Terminal: 93x26'])
 })
 
 test('a window that closes before init answered still ends its shell', async () => {
@@ -248,6 +294,7 @@ test('the window takes the console when init gave up, with all it printed', asyn
   expect(printed).toEqual(['init: no page\n'])
   await io.send(encode('ls\r'))
   expect(console.writes.map(decode)).toEqual(['ls\r'])
+  expect(await terminalLines(booted)).toEqual(['Terminal: 100x30'])
   expect(session.terminalOpenError).toContain('Reboot')
   expect(
     await session.openExtraTerminal(SIZE, { output: localDisplay(), onExited() {} }),

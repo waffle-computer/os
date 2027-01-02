@@ -261,7 +261,7 @@ test('a missing command and explicit SHM launches fetch neither preview programs
   expect(await screen(page)).not.toMatch(/[▀▄█]|⑂ main/)
   await command(page, 'echo W4B_IDLE_OK', 'W4B_IDLE_OK')
   await command(page, 'pwd', '/home/user')
-  await command(page, 'echo "$PATH"', '/usr/bin:/bin:/sbin')
+  await command(page, 'echo "$PATH"', '/usr/bin:/bin:/usr/sbin:/sbin')
 
   await installShmClient(page)
   // A file in the current directory is executable only by explicit path on the default PATH.

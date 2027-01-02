@@ -7,6 +7,8 @@ interface Frame {
   readonly view: WindowView | null
 }
 
+export type Box = Pick<DOMRectReadOnly, 'left' | 'top' | 'right' | 'bottom'>
+
 function covers(front: WindowView, back: WindowView): boolean {
   // A rounded corner can expose a square one underneath.
   if (back.borderless && !front.borderless) return false
@@ -15,6 +17,29 @@ function covers(front: WindowView, back: WindowView): boolean {
   return (
     a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height
   )
+}
+
+/** The parts of `box` around the area that `front` takes out of it. */
+function cutOut(box: Box, front: Box): Box[] {
+  const left = Math.max(box.left, front.left)
+  const right = Math.min(box.right, front.right)
+  const top = Math.max(box.top, front.top)
+  const bottom = Math.min(box.bottom, front.bottom)
+  if (left >= right || top >= bottom) return [box]
+  const around: Box[] = [
+    { ...box, bottom: top },
+    { ...box, top: bottom },
+    { top, bottom, left: box.left, right: left },
+    { top, bottom, left: right, right: box.right },
+  ]
+  return around.filter((part) => part.left < part.right && part.top < part.bottom)
+}
+
+/** Several windows can hide a box that none of them covers alone. */
+export function isBoxCovered(box: Box, fronts: readonly Box[]): boolean {
+  let exposed = [box]
+  for (const front of fronts) exposed = exposed.flatMap((part) => cutOut(part, front))
+  return exposed.length === 0
 }
 
 /** The style sheet hides a covered terminal. An app's surfaces can reach out of its frame. */

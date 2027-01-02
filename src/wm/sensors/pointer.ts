@@ -191,10 +191,17 @@ interface TrackedPointer {
   readonly press: Point
   /** Only a press observed by this binding can activate its retained frame part. */
   hit: PartHit | null
+  /** Where a finger was pressed. An element in here can capture it. */
+  readonly path: readonly CaptureTarget[]
   at: Point
   down: boolean
   /** It has stayed where it was pressed, and no other finger came down. */
   still: boolean
+}
+
+/** A captured finger ends here, wherever it comes up. Another page can get that of a mouse or pen. */
+function isHeldFinger({ down, touch, path, pointerId }: TrackedPointer): boolean {
+  return down && touch && path.some((target) => target.hasPointerCapture?.(pointerId))
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -217,8 +224,8 @@ const Primary = {
 type PrimaryValue = (typeof Primary)[keyof typeof Primary]
 
 /**
- * While another button is down, a release is a pointermove in Chromium and Firefox and a pointerup
- * in WebKit. So the buttons decide first, and not the type of the event. A pointerup that leaves the
+ * While another button is down, a release is a pointermove. An earlier WebKit sent a pointerup, but
+ * 27.2 does not. So the buttons decide first, and not the type of the event. A pointerup that leaves the
  * primary one up is its release whatever `button` says: Firefox on a Mac calls it the right button
  * while Ctrl is down.
  */
@@ -230,8 +237,8 @@ function primaryIn(event: PointerEvent): PrimaryValue {
 }
 
 /**
- * Another button goes down while the primary one is. That is a pointermove, but in WebKit only until
- * the first time that another one comes up.
+ * Another button goes down while the primary one is. That is a pointermove. In an earlier WebKit it
+ * was a pointerdown once another button had come up, but not in 27.2.
  */
 function isSecondButton(event: PointerEvent): boolean {
   return event.button !== DomPointer.PrimaryButton && primaryIn(event) === Primary.Down
@@ -336,7 +343,7 @@ export class PointerSensor implements EventListenerObject {
       case PointerDomEvent.Wheel:
         return this.#onWheel(event)
       case PointerDomEvent.VisibilityChange:
-        if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.cancel()
+        if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.#hide()
         return
       case PointerDomEvent.PointerLockChange:
         if (this.#locked) this.cancel()
@@ -351,6 +358,12 @@ export class PointerSensor implements EventListenerObject {
    */
   get #locked(): boolean {
     return Boolean(this.#doc.pointerLockElement)
+  }
+
+  /** Another tab can get the release, even of a finger. */
+  #hide(): void {
+    if (this.#tracked) this.#tracked.down = false
+    this.cancel()
   }
 
   /** Cancels the current gesture; returns whether a window was held or resized. */
@@ -404,13 +417,17 @@ export class PointerSensor implements EventListenerObject {
     if (edge !== null) {
       if (!this.#engine.canRunImmediately) return false
       const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
-      return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
+      return this.#beginResize(begin, [], tracked.pointerId, tracked.at, tracked.hit.element)
     }
     if (!this.#windows.draggable(windowId)) return false
     const { pointerId, press, touch, at, hit } = tracked
     const pending = this.#pend({ pointerId, hit, press, touch, start: DragStart.Distance })
     this.#checkDistance(pending, at)
-    return true
+    // The client gives up capture even before pickup. An already lifted mouse has the frame.
+    const gesture = this.#gestureOf(pointerId)
+    if (!gesture) return false
+    if (gesture === pending || touch) this.#capture(hit.element, pointerId)
+    return this.#gesture === gesture
   }
 
   /** The last pointer this document saw is pressed. */
@@ -418,7 +435,10 @@ export class PointerSensor implements EventListenerObject {
     return this.#tracked?.down ?? false
   }
 
-  /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
+  /**
+   * Remembers the primary pointer for `adopt()`. Other touches never replace it, and a mouse or pen
+   * replaces a held finger only by pressing.
+   */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
     const before = this.#tracked
     if (!event.isPrimary) {
@@ -428,20 +448,24 @@ export class PointerSensor implements EventListenerObject {
     const { pointerId } = event
     const at = pointOf(event)
     const start = event.type === PointerDomEvent.PointerDown
+    const other = before?.pointerId !== pointerId
+    if (!start && other && before && isHeldFinger(before)) return
     if (!start && before?.pointerId === pointerId) {
       before.at = at
       before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx
       before.down &&= down
       return
     }
+    const touch = isTouch(event)
     this.#tracked = {
       pointerId,
-      touch: isTouch(event),
+      touch,
       at,
       press: at,
       down: start && down,
       still: start,
       hit: down ? (hit ?? null) : null,
+      path: start && touch ? (event.composedPath() as CaptureTarget[]) : [],
     }
   }
 
@@ -486,7 +510,8 @@ export class PointerSensor implements EventListenerObject {
     if (isPrimaryPress(event)) this.#press(event.pointerId, hit.windowId)
     const commands: WmCommand[] = []
     // A terminal is picked by a finished tap (`#onTap`), so Ghostty keeps tap and scroll ownership.
-    if (!touch || kind !== WindowKind.Terminal) {
+    // A resize grip is neither, so it picks the window for any pointer.
+    if (!touch || resizes || kind !== WindowKind.Terminal) {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
     }
     if (resizes) {
@@ -593,7 +618,7 @@ export class PointerSensor implements EventListenerObject {
     commands: WmCommand[],
     pointerId: number,
     { x, y }: Point,
-    capture: CaptureTarget | null,
+    capture: CaptureTarget,
   ): boolean {
     const gesture: ResizeGesture = {
       phase: GesturePhase.Resize,
@@ -617,7 +642,7 @@ export class PointerSensor implements EventListenerObject {
         return
       }
       if (this.#gesture !== gesture) return this.#cancelResize(gesture)
-      if (capture) this.#capture(capture, pointerId)
+      this.#capture(capture, pointerId)
     })
     return this.#gesture === gesture
   }

@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use waffle_gpu_sys::{
     CompletionBody, CompletionRecord, MAX_HANDLES, RuntimeGpuTransport, TransportError,
     WaffleRuntimeGpu, WireError, WireHandle, WireWriter, decode_completions, op,
 };
+
+use wgpu::custom::BoxSubmittedWorkDoneCallback;
 
 use crate::map_request::MapRequest;
 use crate::timeline::Timeline;
@@ -107,8 +109,8 @@ struct ConnectionInner {
     next_drain: VecDeque<DeferredCallback>,
     /// Set by `shutdown`, after which nothing polls.
     shut_down: bool,
-    /// The queues of all devices, for waits that cover the whole connection.
-    timelines: Vec<Weak<Timeline>>,
+    /// The queues of all devices. They hold work-done callbacks, so one stays until those ran.
+    timelines: Vec<Arc<Timeline>>,
     /// Tracks the thread currently draining `ready_user_callbacks` and its reentrant nesting
     /// depth, so competing threads and re-entrant failure paths defer to the active owner while
     /// same-thread nested polls still make progress.
@@ -361,7 +363,9 @@ impl ConnectionInner {
     }
 
     fn has_ready_callbacks(&self) -> bool {
-        !self.ready_user_callbacks.is_empty() || !self.next_drain.is_empty()
+        !self.ready_user_callbacks.is_empty()
+            || !self.next_drain.is_empty()
+            || self.timelines.iter().any(|it| it.has_ready_work_done())
     }
 
     /// Marks the connection closed/failed and stages every pending internal and user callback to
@@ -512,6 +516,11 @@ impl ConnectionInner {
     }
 
     fn pop_ready_user_callback_or_leave(&mut self) -> Option<DeferredCallback> {
+        // These waited longer than everything in `ready_user_callbacks`.
+        let mut timelines = self.timelines.iter();
+        if let Some(callback) = timelines.find_map(|it| it.take_ready_work_done()) {
+            return Some(DeferredCallback::WorkDone(callback));
+        }
         if let Some(item) = self.ready_user_callbacks.pop_front() {
             return Some(item);
         }
@@ -524,7 +533,10 @@ impl ConnectionInner {
         if !self.shut_down || self.active_drain.is_some() {
             return VecDeque::new();
         }
-        core::mem::take(&mut self.next_drain)
+        let mut abandoned = core::mem::take(&mut self.next_drain);
+        let work_done = self.timelines.iter().flat_map(|it| it.abandon());
+        abandoned.extend(work_done.map(DeferredCallback::WorkDone));
+        abandoned
     }
 }
 
@@ -573,6 +585,7 @@ enum DeferredCallback {
         record: CompletionRecord,
     },
     Settled(TokenCallback),
+    WorkDone(BoxSubmittedWorkDoneCallback),
     Uncaptured(UncapturedErrorCallback, u32, String),
     DeviceLost(DeviceLostCallback, u32, String),
 }
@@ -581,6 +594,7 @@ fn run_callback(item: DeferredCallback) {
     match item {
         DeferredCallback::Token { cb, record, .. } => cb(Some(record)),
         DeferredCallback::Settled(cb) => cb(None),
+        DeferredCallback::WorkDone(cb) => cb(),
         DeferredCallback::Uncaptured(handler, error_type, message) => handler(error_type, message),
         DeferredCallback::DeviceLost(cb, reason, message) => cb(reason, message),
     }
@@ -897,17 +911,18 @@ impl GpuConnection {
 
     pub(crate) fn add_timeline(&self, timeline: &Arc<Timeline>) {
         let timelines = &mut self.inner.lock().unwrap().timelines;
-        timelines.retain(|timeline| timeline.strong_count() > 0);
-        timelines.push(Arc::downgrade(timeline));
+        timelines.retain(|it| Arc::strong_count(it) > 1 || it.has_pending_callbacks());
+        timelines.push(timeline.clone());
     }
 
     fn timelines(&self) -> Vec<Arc<Timeline>> {
-        let inner = self.inner.lock().unwrap();
-        inner.timelines.iter().filter_map(Weak::upgrade).collect()
+        self.inner.lock().unwrap().timelines.clone()
     }
 
+    /// Whether all queues are empty and the next poll has no callback to run.
     pub(crate) fn is_idle(&self) -> bool {
-        self.timelines().iter().all(|timeline| timeline.is_idle())
+        let inner = self.inner.lock().unwrap();
+        !inner.has_ready_callbacks() && inner.timelines.iter().all(|it| it.is_idle())
     }
 
     /// Pumps until the submissions, maps and work-done callbacks that exist now are finished, or
@@ -920,9 +935,7 @@ impl GpuConnection {
             .collect();
         self.poll(0)?;
         loop {
-            waits.retain(|(target, timeline)| {
-                !timeline.has_failed(*target) && !timeline.is_done(*target)
-            });
+            waits.retain(|(target, timeline)| !timeline.is_done(*target));
             if waits.is_empty() {
                 return Ok(());
             }

@@ -965,7 +965,7 @@ export class Session {
       )
       this.terminals = terminals
       bound.terminals = terminals
-      const firstShell = await terminals.attachConsole(
+      await terminals.attachConsole(
         this.primaryIo,
         () => !signal.aborted && this.belongs(membership) && !membership.ended,
         first,
@@ -995,7 +995,7 @@ export class Session {
       this.recovering = false
       if (!pinned && !signal.aborted) {
         this.services.scheduleBackgroundDownloads(
-          firstShell.ready,
+          terminals.firstPrompt,
           () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
         )
       }
@@ -1353,9 +1353,7 @@ export class Session {
     return this.services.listPrograms()
   }
 
-  status(
-    geometry = this.terminals?.firstGeometry ?? this.primaryIo.geometry,
-  ): Promise<StatusSnapshot> {
+  status(geometry = this.terminals?.statusGeometry): Promise<StatusSnapshot> {
     return this.services.status(
       geometry,
       () => this.state.backend!,

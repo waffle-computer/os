@@ -174,6 +174,11 @@ impl MapRequest {
         Some(pending.next_part_bytes())
     }
 
+    /// Whether the map's callback has already run because it was canceled.
+    pub(crate) fn is_canceled(&self) -> bool {
+        self.mapping.lock().unwrap().pending_map(self.id).is_none()
+    }
+
     /// The callback for a map whose next part was never asked for. It does nothing if the map was
     /// canceled.
     pub(crate) fn into_failure(self) -> TokenCallback {
@@ -194,10 +199,7 @@ impl MapRequest {
             *state = BufferMappingState::mapped(writable, pending.range.start, pending.data);
         }
         drop(state);
-        let work_done = self.timeline.finish_map(self.id);
-        if let Some(conn) = self.conn.upgrade() {
-            conn.resume_work_done(work_done);
-        }
+        self.timeline.finish_map(self.id);
         (pending.callback)(if mapped {
             Ok(())
         } else {

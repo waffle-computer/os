@@ -22,6 +22,8 @@ jobs:
       - run: bun run check
       - run: bun run build
       - run: bun run test
+      - run: cargo test --locked
+        working-directory: crates/waffle-wgpu
   e2e-shard:
     name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ubuntu-24.04

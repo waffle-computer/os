@@ -229,7 +229,7 @@ export class CompositorWorkerSession {
         this.#inputTarget(msg)?.sendPointerMotion(msg.timeMs, msg.x, msg.y, msg.relative)
         return
       case WorkerInType.PointerButton:
-        this.#inputTarget(msg)?.sendPointerButton(msg.timeMs, msg.button, msg.state)
+        this.#inputTarget(msg)?.sendPointerButton(msg.timeMs, msg.button, msg.state, msg.pressId)
         return
       case WorkerInType.PointerAxis:
         this.#inputTarget(msg)?.sendPointerAxis(
@@ -252,7 +252,14 @@ export class CompositorWorkerSession {
         this.#server?.getConnection(msg.connectionGen)?.pointerConstraints.escapePressed()
         return
       case WorkerInType.TouchDown:
-        this.#inputTarget(msg)?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendTouchDown(
+          msg.timeMs,
+          msg.surfaceId,
+          msg.touchId,
+          msg.x,
+          msg.y,
+          msg.pressId,
+        )
         return
       case WorkerInType.TouchMotion:
         this.#inputTarget(msg)?.sendTouchMotion(msg.timeMs, msg.touchId, msg.x, msg.y)
@@ -353,6 +360,13 @@ export class CompositorWorkerSession {
     }
     if (root.incarnation !== target.rootIncarnation || newestLink !== target.newestLink) return
     return conn
+  }
+
+  #windowPress(connectionGen: number, toplevelId: number, serial: number) {
+    const conn = this.#server?.getConnection(connectionGen)
+    const pressId = conn?.focus.validInputSerials.get(serial)
+    if (pressId === undefined) return
+    return { connectionGen, toplevelId, pressId }
   }
 
   /** Acts on a window, unless it is gone. Its id may belong to a new one by now. */
@@ -483,22 +497,13 @@ export class CompositorWorkerSession {
         },
         onToplevelMoveRequested: (connectionGen, toplevelId, serial) => {
           this.#stationary?.reject('a move request')
-          this.#emit({
-            type: WorkerOutType.ToplevelMoveRequested,
-            connectionGen,
-            toplevelId,
-            serial,
-          })
+          const press = this.#windowPress(connectionGen, toplevelId, serial)
+          if (press) this.#emit({ type: WorkerOutType.ToplevelMoveRequested, ...press })
         },
         onToplevelResizeRequested: (connectionGen, toplevelId, serial, edges) => {
           this.#stationary?.reject('a resize request')
-          this.#emit({
-            type: WorkerOutType.ToplevelResizeRequested,
-            connectionGen,
-            toplevelId,
-            serial,
-            edges,
-          })
+          const press = this.#windowPress(connectionGen, toplevelId, serial)
+          if (press) this.#emit({ type: WorkerOutType.ToplevelResizeRequested, ...press, edges })
         },
         onPopupRegistered: (snapshot) => {
           this.#stationary?.reject('a popup')

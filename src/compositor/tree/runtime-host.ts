@@ -53,7 +53,13 @@ import {
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from '../ports'
-import { DocumentLifecycle, SurfaceInput, TouchContactSeat, type InputHit } from '../surface-input'
+import {
+  DocumentLifecycle,
+  SurfaceInput,
+  TouchContactSeat,
+  type InputHit,
+  type PointerSeat,
+} from '../surface-input'
 import { surfaceKey } from '../surface-turns'
 import type { createStationaryHost } from './host-crossing'
 import {
@@ -125,6 +131,7 @@ export class RuntimeCompositorHost {
   /** Surface roots retired on their current document until adopted elsewhere or re-entered. */
   readonly #retiredHosts = new WeakMap<HTMLElement, Document>()
   readonly #docs: DocumentLifecycle
+  readonly #pointer: PointerSeat = { press: null, lastPressId: 0 }
   readonly #contacts: TouchContactSeat
   readonly #overlayRoot: HTMLElement
   readonly #clipboardDocs: DocumentClipboard
@@ -906,10 +913,10 @@ export class RuntimeCompositorHost {
         this.#unmapToplevel(msg.connectionGen, msg.toplevelId)
         return
       case WorkerOutType.ToplevelMoveRequested:
-        this.#adopt(msg.connectionGen, msg.toplevelId, null)
+        this.#adopt(msg.connectionGen, msg.toplevelId, msg.pressId, null)
         return
       case WorkerOutType.ToplevelResizeRequested:
-        this.#adopt(msg.connectionGen, msg.toplevelId, msg.edges as ResizeEdgeValue)
+        this.#adopt(msg.connectionGen, msg.toplevelId, msg.pressId, msg.edges as ResizeEdgeValue)
         return
       case WorkerOutType.PopupRegistered: {
         const popup = this.#popups.register(msg.snapshot)
@@ -1088,15 +1095,35 @@ export class RuntimeCompositorHost {
     }
   }
 
+  /** Resolve the current root at handoff. A popup or its parent can close during a press. */
+  #popupPeer(key: string, path?: readonly EventTarget[]): SurfaceInput | undefined {
+    if (!this.#popups.count) return
+    const windowKey = this.#popups.rootWindowKey(key)
+    const host = this.#trees.placementOf(windowKey).root
+    if (!host || !this.#inputs.has(host)) return
+    if (key !== windowKey && (!path || path.includes(host))) return this.#inputs.get(host)
+
+    for (const popup of this.#popups.all()) {
+      if (path && !path.includes(popup.surfaceHost)) continue
+      if (keyOf(popup) === key || this.#popups.rootWindowKey(popup.parentKey) !== windowKey)
+        continue
+      return this.#inputs.get(popup.surfaceHost)
+    }
+  }
+
   #listen(root: SurfaceRoot, key: string): void {
     const { connectionGen, surfaceHost } = root
+    const popup = this.#popups.getBySurfaceKey(key)
+    const parent = popup && this.#trees.placementOf(popup.parentKey).root
     const input: SurfaceInput = new SurfaceInput(
       surfaceHost,
       {
         connectionGen,
         rootIncarnation: root.surfaceIncarnation,
+        pointer: this.#pointer,
         acceptsInput: () =>
           this.#acceptsRootInput(surfaceHost) && this.#inputs.get(surfaceHost) === input,
+        popupPeer: (path) => this.#popupPeer(key, path),
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
@@ -1111,6 +1138,7 @@ export class RuntimeCompositorHost {
       },
       this.#hasSuspended,
       this.#contacts,
+      parent ? this.#inputs.get(parent) : undefined,
     )
     this.#inputs.set(surfaceHost, input)
   }
@@ -1179,10 +1207,16 @@ export class RuntimeCompositorHost {
     if (state !== WindowStateKey.Minimized) win.stateReply = true
   }
 
-  #adopt(connectionGen: number, toplevelId: number, edge: ResizeEdgeValue | null): void {
+  #adopt(
+    connectionGen: number,
+    toplevelId: number,
+    pressId: number,
+    edge: ResizeEdgeValue | null,
+  ): void {
     const win = this.#windows.get(toplevelKey(connectionGen, toplevelId))
-    if (this.#inputEnabled && !this.#pendingResumes && win?.mapped)
-      this.#wm.adopt(win.windowId, edge)
+    if (!this.#inputEnabled || this.#pendingResumes || !win?.mapped) return
+    const input = this.#inputs.get(win.surfaceHost)
+    input?.adopt(pressId, () => this.#wm.adopt(win.windowId, edge))
   }
 
   #createStationary(createStationary: CreateStationaryHost): Stationary {

@@ -1309,24 +1309,22 @@ impl QueueInterface for WaffleQueueRef {
 
     fn on_submitted_work_done(&self, callback: BoxSubmittedWorkDoneCallback) {
         let conn = &self.queue.inner.conn;
+        let timeline = self.queue.timeline.clone();
+        let id = timeline.start_work_done();
+        let arrived = Box::new(move |_| timeline.work_done_arrived(id, callback));
         let Ok(token) = conn.alloc_token() else {
-            conn.enqueue_user_callback(Box::new(move |_| callback()));
+            conn.enqueue_user_callback(arrived);
             return;
         };
-        if conn
-            .write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
-                w.write_token(token);
-                w.write_handle(self.queue.inner.handle);
-            })
-            .is_err()
-        {
-            conn.enqueue_user_callback(Box::new(move |_| callback()));
-            return;
+        // First, because a command that fails settles all registered callbacks and runs them.
+        conn.register_token_callback(token, arrived);
+        let written = conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+            w.write_token(token);
+            w.write_handle(self.queue.inner.handle);
+        });
+        if written.is_ok() {
+            let _ = conn.flush();
         }
-        let callback = Box::new(move |_| callback());
-        let callback = self.queue.timeline.start_work_done(callback);
-        conn.register_token_callback(token, callback);
-        let _ = conn.flush();
     }
 
     fn compact_blas(&self, _blas: &DispatchBlas) -> (Option<u64>, DispatchBlas) {

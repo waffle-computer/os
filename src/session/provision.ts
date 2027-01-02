@@ -470,6 +470,7 @@ export class Provisioner {
     for (const id of this.held) {
       const review = await this.exclusive(() => {
         signal.throwIfAborted()
+        if (!this.held.includes(id)) return
         return rooted(this.fs, (root) =>
           reviewRetirement(root, this.image, this.record, id, signal),
         )
@@ -478,6 +479,7 @@ export class Provisioner {
       if (review?.paths.length && !(await confirm(review.paths))) continue
       await this.exclusive(async () => {
         signal.throwIfAborted()
+        if (!this.held.includes(id)) return
         await rooted(this.fs, (root) =>
           retire(root, this.image, this.record, id, signal, review?.fingerprint),
         )

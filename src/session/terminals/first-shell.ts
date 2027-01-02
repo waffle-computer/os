@@ -105,6 +105,7 @@ export class FirstShell implements FirstShellPort {
     if (this.searching) this.console.io.resize(cols, rows)
   }
 
+  /** Init said that a shell started or failed on `entry`, or that terminal broke before it could. */
   reported(entry: TrackedTerminal): void {
     if (entry !== this.meant) return
     if (entry.closed) this.held.release()

@@ -9,7 +9,7 @@ import {
 import type { OutputView, WmFrame } from '../engine/frame'
 import { LayoutConst, sameRect } from '../engine/geometry'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
-import { Presentation } from '../engine/model'
+import { Presentation, ShellMode } from '../engine/model'
 import { sameIds } from '../engine/order'
 import {
   GestureEndKind,
@@ -47,6 +47,8 @@ export interface PhoneActions {
   newTerminal(): void
   /** The frame element drawn for window `id`. */
   frame(id: string): HTMLElement | undefined
+  /** Bind a close to the current frame before releasing the picker. */
+  bindClose(id: string): () => void
   /** Whether motion plays (users who ask for reduced motion get none). */
   animated(): boolean
   /** The strip came to rest, so the windows stand where they are drawn. */
@@ -328,7 +330,7 @@ export class PhoneView {
   render(frame: WmFrame, output: OutputView): void {
     const app = output.appRect
     if (output.presentation !== Presentation.Single || !app) {
-      this.#deactivate(frame)
+      this.#deactivate(frame, frame.shell === ShellMode.Desktop ? output : undefined)
       return
     }
     const wasActive = this.#active
@@ -643,7 +645,7 @@ export class PhoneView {
     this.#focusingFront = false
   }
 
-  #deactivate(frame: WmFrame): void {
+  #deactivate(frame: WmFrame, output?: OutputView): void {
     if (!this.#active) return
     this.#active = false
     this.#drag = null
@@ -654,7 +656,14 @@ export class PhoneView {
     this.#deckSensor.cancel()
     this.#stopTicking()
     const order = this.#order
-    for (const id of Array.from(this.#flicked.keys())) this.#unflick(id)
+    // Only a layout handoff finishes accepted flicks. Teardown abandons the whole picker.
+    const closes: (() => void)[] = []
+    for (const [id, state] of this.#flicked) {
+      if (state === FlickState.Flying && output?.windowIds.includes(id)) {
+        closes.push(this.#actions.bindClose(id))
+      }
+      this.#unflick(id)
+    }
     this.#order = EMPTY_IDS
     this.#recent = EMPTY_IDS
     this.#overview = false
@@ -662,6 +671,7 @@ export class PhoneView {
     this.#app = null
     this.#cards = null
     this.#surface.release(order, frame.windows)
+    for (const close of closes) close()
   }
 
   /** A change in height can change the picker's fit. Finish a zoom from the one on screen. */

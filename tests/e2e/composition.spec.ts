@@ -1,14 +1,16 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build, preview, type Plugin, type PreviewServer } from 'vite'
 import { LayoutMode } from '../../src/wm/core'
 import { rendered } from './console'
+import { GRIP } from './drag'
 import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
 import { runOnceAcrossWorkers } from './warm-coordinator'
 import { SEED_DIR_ENV } from './warm-profile'
+import { typeLikeAMac } from './workspace'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
@@ -265,11 +267,152 @@ for (const during of ['click', 'first title click', 'second press', 'dblclick'])
   })
 }
 
+// WebKit on macOS needs Option to include buttons in keyboard navigation.
+function tabToButton(browserName: string) {
+  return browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+}
+
+function windowAt(control: Locator, across = 0.5) {
+  return control.evaluate((element, fraction) => {
+    const { x, y, width, height } = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(x + width * fraction, y + height / 2)
+    return hit?.closest<HTMLElement>('[data-window-id]')?.dataset.windowId
+  }, across)
+}
+
+async function closeRevealedNotes(page: Page, left: string[]) {
+  const close = page.locator('[data-window-id="Notes"] .wos-win-close')
+  await expect(close).toBeFocused()
+  expect(await page.getByLabel('Selected window').textContent()).toBe('Notes')
+  await expect.poll(() => windowAt(close)).toBe('Notes')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('article')).toHaveText(left)
+}
+
+/** Drags a floating window by its title until its corner is at `to` on the page. */
+async function dragWindow(page: Page, id: string, to: { x: number; y: number }) {
+  const frame = page.locator(`[data-window-id="${id}"]`)
+  const from = (await frame.boundingBox())!
+  await page.mouse.move(from.x + GRIP.x, from.y + GRIP.y)
+  await page.mouse.down()
+  await page.mouse.move(to.x + GRIP.x, to.y + GRIP.y + 20, { steps: 4 })
+  await page.mouse.move(to.x + GRIP.x, to.y + GRIP.y)
+  await page.mouse.up()
+  await expect.poll(() => frame.boundingBox()).toMatchObject(to)
+}
+
 test.describe('frame parts', () => {
   test.use({ viewport: { width: 1400, height: 900 }, reducedMotion: 'reduce' })
   test.beforeEach(async ({ page }) => {
+    await typeLikeAMac(page.context())
     await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
     await expect(page.getByRole('article')).toHaveCount(2)
+  })
+
+  test('Tab reveals the covered title before Enter can close its window', async ({
+    page,
+    browserName,
+  }) => {
+    const tab = tabToButton(browserName)
+    const notes = page.locator('[data-window-id="Notes"]')
+    // The host hands focus to a newly selected client's input.
+    await notes.getByRole('article').evaluate((el) => el.append(document.createElement('input')))
+    await page.locator('[data-window-id="Tools"] .wos-win-max').click()
+    await expect(notes).toHaveCSS('opacity', '0')
+
+    await button(page, 'Rebind').press(tab)
+    await expect(notes.locator('.wos-win-fullscreen')).toBeFocused()
+    await expect(notes).toHaveCSS('opacity', '1')
+    await page.keyboard.press(tab)
+    await page.keyboard.press(tab)
+    await expect(notes.locator('.wos-win-close')).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('article')).toHaveText(['Tools'])
+  })
+
+  test('Tab raises a floating window only when its next button is covered', async ({
+    page,
+    browserName,
+  }) => {
+    const tab = tabToButton(browserName)
+    const notes = page.locator('[data-window-id="Notes"]')
+    const tools = page.locator('[data-window-id="Tools"]')
+    const selected = page.getByLabel('Selected window')
+    const maximize = notes.locator('.wos-win-max')
+    const close = notes.locator('.wos-win-close')
+    await notes.getByRole('article').evaluate((el) => el.append(document.createElement('input')))
+
+    // Extend Tools past Close, then pull its top left corner across part of Maximize.
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Alt+Shift+Equal')
+    const box = (await maximize.boundingBox())!
+    const grip = (await tools.locator('.wos-resize-nw').boundingBox())!
+    await page.mouse.move(grip.x + 3, grip.y + 3)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 8, box.y - 48, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(() => windowAt(maximize)).toBe('Tools')
+    expect(await windowAt(maximize, 0.1)).toBe('Notes')
+    expect(await windowAt(close)).toBe('Tools')
+    await expect(notes).toHaveCSS('opacity', '1')
+
+    await button(page, 'Rebind').press(tab)
+    await expect(notes.locator('.wos-win-fullscreen')).toBeFocused()
+    await page.keyboard.press(tab)
+    await expect(maximize).toBeFocused()
+    await expect(selected).toHaveText('Tools')
+    await page.keyboard.press(tab)
+    await closeRevealedNotes(page, ['Tools'])
+  })
+
+  test('Tab raises a floating window whose next button two others cover together', async ({
+    page,
+    browserName,
+  }) => {
+    const back = `Shift+${tabToButton(browserName)}`
+    await navigate(page, new URL(`${SWITCH}?window=Files`, server.resolvedUrls!.local[0]).href)
+    await expect(page.getByRole('article')).toHaveCount(3)
+    const close = page.locator('[data-window-id="Notes"] .wos-win-close')
+    const tools = page.locator('[data-window-id="Tools"]')
+    const selected = page.getByLabel('Selected window')
+    const box = (await close.boundingBox())!
+    const middle = box.x + box.width / 2
+    const top = box.y - 60
+    const { width } = (await tools.boundingBox())!
+
+    // Files covers the right half. Tools leaves a gap in the left one, then closes it.
+    await dragWindow(page, 'Files', { x: middle, y: top })
+    await dragWindow(page, 'Tools', { x: middle - 6 - width, y: top })
+    expect(await windowAt(close)).toBe('Files')
+    expect(await windowAt(close, 0.1)).toBe('Tools')
+    expect(await windowAt(close, 0.4)).toBe('Notes')
+    await tools.locator('.wos-win-fullscreen').press(back)
+    await expect(close).toBeFocused()
+    await expect(selected).toHaveText('Tools')
+
+    await dragWindow(page, 'Tools', { x: middle - width, y: top })
+    expect(await windowAt(close, 0.4)).toBe('Tools')
+    await tools.locator('.wos-win-fullscreen').press(back)
+    await closeRevealedNotes(page, ['Tools', 'Files'])
+  })
+
+  test('Tab keeps a full screen window aligned on the pinned strip', async ({
+    page,
+    browserName,
+  }) => {
+    await page.keyboard.press('Alt+Shift+Space')
+    await page.keyboard.press('Alt+Shift+Equal')
+    await page.keyboard.press('Alt+Shift+Equal')
+    const tools = page.locator('[data-window-id="Tools"]')
+    await tools.locator('.wos-win-fullscreen').click()
+    const strip = page.locator('.wos-wm')
+    await expect(strip).toHaveAttribute('data-wm-scroll', 'pinned')
+    expect(await strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+
+    await button(page, 'Rebind').press(tabToButton(browserName))
+    await expect(page.getByLabel('Selected window')).toHaveText('Notes')
+    await expect.poll(() => tools.boundingBox()).toEqual(await strip.boundingBox())
+    await page.keyboard.press('Alt+Shift+KeyQ')
+    await expect(page.getByRole('article')).toHaveText(['Tools'])
   })
 
   test('a mixed title and its replacement keep controls native and shortcuts local', async ({

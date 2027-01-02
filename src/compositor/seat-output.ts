@@ -66,7 +66,10 @@ export interface InputFocusState {
   modifiers: ModifierMasks
   /** The touches that clients were told of and that have not ended. */
   readonly touchIds: Set<number>
-  validInputSerials: Set<number>
+  /** The page's number of the newest primary press that the client was told of. */
+  lastPressId: number | undefined
+  /** The press that a move or resize with each serial would take. The page knows if it is over. */
+  readonly validInputSerials: Map<number, number | undefined>
 }
 
 export function createInputFocusState(): InputFocusState {
@@ -79,14 +82,21 @@ export function createInputFocusState(): InputFocusState {
     keys: new Set(),
     modifiers: NO_MODIFIERS,
     touchIds: new Set(),
-    validInputSerials: new Set(),
+    lastPressId: undefined,
+    validInputSerials: new Map(),
   }
 }
 
-export function recordInputSerial(focus: InputFocusState, serial: number): void {
-  focus.validInputSerials.add(serial)
+/** Toolkits ask for a move with their newest serial, so a key's stands for the press before it. */
+export function recordInputSerial(
+  focus: InputFocusState,
+  serial: number,
+  pressId = focus.lastPressId,
+): void {
+  focus.lastPressId = pressId
+  focus.validInputSerials.set(serial, pressId)
   if (focus.validInputSerials.size > 64) {
-    const oldest = focus.validInputSerials.values().next().value
+    const oldest = focus.validInputSerials.keys().next().value
     if (oldest !== undefined) focus.validInputSerials.delete(oldest)
   }
 }

@@ -22,4 +22,4 @@ Read the [Solid 2 primer](.agents/skills/solid-2.0/SKILL.md) before writing or r
 
 ## Verification map
 
-Run `bun install --frozen-lockfile`, then `bun run build`, `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run check`, `bun run test` and `bun run e2e`. Browser tests use the built site. Assert observable results and keep timing measurements out of correctness tests.
+Run `bun install --frozen-lockfile`, then `bun run build`, `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run check`, `bun run test` and `bun run e2e`. Run `cargo test --locked` in `crates/waffle-wgpu`. Browser tests use the built site. Assert observable results and keep timing measurements out of correctness tests.

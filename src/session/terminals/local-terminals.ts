@@ -5,7 +5,7 @@ import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort, type FirstWindow } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
-import type { ShellSignal, StartupOptions } from '../shell-startup'
+import { ShellReadiness, type ShellSignal, type StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
 import type { LocalDisplay, TerminalGeometry } from '../terminal-display'
@@ -85,6 +85,10 @@ export class LocalTerminals {
   private retired = false
   private readonly over = new AbortController()
   private first?: FirstShell
+  private readonly prompt = Promise.withResolvers<ShellReadiness>()
+
+  /** The first local shell to take input, or Ended if the boot ends without one. */
+  readonly firstPrompt = this.prompt.promise
 
   constructor(
     private readonly boot: BootedSystem,
@@ -114,22 +118,27 @@ export class LocalTerminals {
     return this.first
   }
 
-  /** The size of the window's terminal that has the boot's first shell. */
-  get firstGeometry(): TerminalGeometry | undefined {
-    return this.first?.geometry
+  /** A status request names no tty, so only a single live shell has an unambiguous grid. */
+  get statusGeometry(): TerminalGeometry | undefined {
+    let sole: TerminalIo | undefined
+    for (const { opened, io } of this.terminals.values()) {
+      if (!opened || !io.attached) continue
+      if (sole) return undefined
+      sole = io
+    }
+    return sole?.geometry
   }
 
   /**
    * Attaches the console, and tells init where its login shell goes: to `primary`, or to the
    * terminal of a first window. Then the console prints to `primary`'s output and is
-   * one boot's only, so that the window can take it over without holding the next one. Returns that
-   * shell's signal.
+   * one boot's only, so that the window can take it over without holding the next one.
    */
   async attachConsole(
     primary: TerminalIo,
     current: () => boolean,
     first?: FirstWindow,
-  ): Promise<Pick<ShellSignal, 'ready'>> {
+  ): Promise<void> {
     const io = first ? new TerminalIo(first.display.proposal(), this.startup) : primary
     const shared = shareTerminal(this.boot.console, {
       title: first?.title ?? CONSOLE_TITLE,
@@ -170,7 +179,13 @@ export class LocalTerminals {
     }
     this.attachTerminal(console)
     this.nameShell(console)
-    return io
+    this.watchPrompt(io)
+  }
+
+  private watchPrompt(shell: Pick<ShellSignal, 'ready'>): void {
+    void shell.ready.then((state) => {
+      if (state === ShellReadiness.Ready) this.prompt.resolve(state)
+    })
   }
 
   /** Init starts its one login shell on this terminal. */
@@ -189,7 +204,7 @@ export class LocalTerminals {
     first: FirstWindow,
     primary: TerminalIo,
     current: () => boolean,
-  ): Promise<FirstShell> {
+  ): Promise<void> {
     let tty: BootedTerminal | undefined
     try {
       tty = this.boot.openTerminal(first.display.proposal())
@@ -211,7 +226,7 @@ export class LocalTerminals {
     primary: TerminalIo,
     tty: BootedTerminal,
     ready: Awaited<BootedTerminal['ready']>,
-  ): FirstShell {
+  ): void {
     console.onFailed = (message) => this.host.onOutputError?.(new Error(message))
     const geometry = display.proposal()
     console.io.resize(geometry.cols, geometry.rows)
@@ -248,7 +263,7 @@ export class LocalTerminals {
     this.attachTerminal(console)
     this.attachTerminal(entry)
     this.nameShell(entry)
-    return this.first
+    this.watchPrompt(this.first)
   }
 
   private found(entry: TrackedTerminal, pid: number): void {
@@ -316,6 +331,7 @@ export class LocalTerminals {
 
   async drain(): Promise<void> {
     this.over.abort()
+    this.prompt.resolve(ShellReadiness.Ended)
     this.first?.retire()
     for (const entry of Array.from(this.terminals.values())) {
       this.retireTerminal(entry)
@@ -508,6 +524,7 @@ export class LocalTerminals {
       return null
     }
     entry.opened = true
+    this.watchPrompt(io)
     this.shareTerminals()
     return this.portOf(entry)
   }

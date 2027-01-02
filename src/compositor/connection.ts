@@ -813,12 +813,17 @@ export class WaylandConnection {
     this.#sendPointerFrame(ptrId)
   }
 
-  sendPointerButton(timeMs: number, button: number, state: number): number | null {
+  sendPointerButton(
+    timeMs: number,
+    button: number,
+    state: number,
+    pressId?: number,
+  ): number | null {
     if (this.focus.pointerSurfaceId === null) return null
     if (state === WlPointerButtonState.Pressed) this.focus.buttons.add(button)
     else this.focus.buttons.delete(button)
     const serial = this.nextSerial()
-    recordInputSerial(this.focus, serial)
+    recordInputSerial(this.focus, serial, pressId)
     for (const seat of this.seats.values()) {
       for (const ptrId of seat.pointers) {
         this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Button, [
@@ -949,9 +954,16 @@ export class WaylandConnection {
     }
   }
 
-  sendTouchDown(timeMs: number, surfaceId: number, touchId: number, x: number, y: number): number {
+  sendTouchDown(
+    timeMs: number,
+    surfaceId: number,
+    touchId: number,
+    x: number,
+    y: number,
+    pressId?: number,
+  ): number {
     const serial = this.nextSerial()
-    recordInputSerial(this.focus, serial)
+    recordInputSerial(this.focus, serial, pressId)
     this.focus.touchIds.add(touchId)
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {

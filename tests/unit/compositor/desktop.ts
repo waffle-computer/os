@@ -8,6 +8,7 @@ import {
   WmCommandKind,
   WmViews,
   type KeyboardClient,
+  type ResizeEdgeValue,
   type WindowPlace,
   type WmCommand,
   type WmEngine,
@@ -244,6 +245,10 @@ export class Desktop {
       return false
     })
     return surfaces.toSorted()
+  }
+
+  adopt(id: string, edge: ResizeEdgeValue | null): boolean {
+    return this.#views.adopt(id, edge)
   }
 
   placeOf(id: string): WindowPlace | null {

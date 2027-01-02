@@ -11,12 +11,15 @@ import { defaultPicker, defaultWindowParts } from '../../../src/wm/defaults'
 import { FakeEvent, type FakeElement } from './fake-dom'
 import { addTerminal, fakeFooter, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 import {
+  animatedOverview,
   card,
+  closeWhenAsked,
   drag,
   expectApp,
   find,
   flick,
   focus,
+  hold,
   lift,
   lifted,
   MID_X,
@@ -28,12 +31,75 @@ import {
   step,
 } from './phone-harness'
 
+const LANDSCAPE = { ...MOBILE_VIEWPORT, width: 844, height: 390 }
+
 const element = (node: FakeElement) => node as unknown as HTMLElement
 
 function viewport(h: ViewHarness, viewport: ViewportMetrics) {
   h.engine.run([{ kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport }])
   h.engine.frame.flush()
 }
+
+test('rotating out of the picker finishes an accepted flick exactly once', () => {
+  const h = animatedOverview('a', 'b')
+  closeWhenAsked(h)
+  flick(h, 'b')
+  step(h)
+  expect(card(h, 'b').inert).toBe(true)
+  expect(h.log.closes).toEqual([])
+  viewport(h, LANDSCAPE)
+  settle(h)
+  expect(h.log.closes).toEqual(['b'])
+  expect(h.engine.windowIds).toEqual(['a'])
+  expect(h.engine.focusedId).toBe('a')
+  h.abort.abort()
+})
+
+test('rotation abandons an unreleased lift and never repeats a pending close', () => {
+  const h = animatedOverview('a', 'b')
+  flick(h, 'a')
+  settle(h)
+  expect(h.log.closes).toEqual(['a'])
+  const to = { x: MID_X, y: 50 }
+  hold(h, card(h, 'b'), { x: MID_X, y: 400 }, to)
+  expect(lifted(h, 'b')).toBeLessThan(-300)
+  viewport(h, LANDSCAPE)
+  lift(h, to)
+  settle(h)
+  expect(h.log.closes).toEqual(['a'])
+  expect(h.engine.windowIds).toEqual(['a', 'b'])
+  h.abort.abort()
+})
+
+test('disposing the presentation drops its flying close', () => {
+  const h = animatedOverview('a', 'b')
+  flick(h, 'b')
+  h.presentation.abort()
+  settle(h)
+  expect(h.log.closes).toEqual([])
+  h.abort.abort()
+})
+
+test('a close cannot follow a reused window ID through rotation', () => {
+  const h = animatedOverview('a', 'b')
+  const original = h.views.mountOf('b')!
+  flick(h, 'b')
+  const flush = h.onEffect
+  h.onEffect = (name) => {
+    flush?.(name)
+    if (name !== 'focusChanged') return
+    h.onEffect = flush
+    h.views.unregisterMount('b', original)
+    h.engine.run([{ kind: Cmd.RemoveWindow, id: 'b' }])
+    h.mount(addTerminal('b', { title: 'Replacement' }))
+  }
+  viewport(h, LANDSCAPE)
+  settle(h)
+  expect(h.views.mountOf('b')).not.toBe(original)
+  expect(h.engine.frame.get().windows.get('b')?.label).toBe('Replacement')
+  expect(h.log.closes).toEqual([])
+  h.abort.abort()
+})
 
 /** Replace a client under the same ID, normally in one delivered frame. */
 function replacingCard(moveToEnd = false) {
