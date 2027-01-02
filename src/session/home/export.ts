@@ -1,7 +1,8 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import { Kind } from '../disk'
+import { checkedStat } from './entry'
 import type { FileEntry } from './files'
-import { checkedStat, streamFile } from './stream'
+import { streamFile } from './stream'
 import { untilAbort, type WriteChunk } from './transfer'
 
 export async function exportEntry(

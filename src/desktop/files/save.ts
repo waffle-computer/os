@@ -47,7 +47,8 @@ async function stream(
 }
 
 function lockName(id: string) {
-  return DOWNLOADS + '/' + id
+  // Chromium lists a live writer's <id>.crswap beside the file. Both belong to the same lock.
+  return DOWNLOADS + '/' + id.split('.', 1)[0]
 }
 
 async function remove(directory: FileSystemDirectoryHandle, id: string) {

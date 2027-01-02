@@ -2,8 +2,9 @@ import type { DirectoryEntry, RootedFilesystem, VfsPathStat } from '@waffle-os/r
 import { createTarPacker, type TarPackController } from 'modern-tar'
 import { Mode } from '../catalog'
 import { Kind } from '../disk'
+import { checkedStat } from './entry'
 import { filename, validName } from './paths'
-import { checkCurrent, checkedStat, streamFile } from './stream'
+import { checkCurrent, streamFile } from './stream'
 import type { WriteChunk } from './transfer'
 
 const NS_PER_MS = 1_000_000n

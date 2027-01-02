@@ -1,21 +1,8 @@
 import type { RevisionReader, RootedFilesystem, VfsPathStat } from '@waffle-os/runtime'
+import { changed, checkedStat } from './entry'
 import type { WriteChunk } from './transfer'
 
 const CHUNK_BYTES = 512 * 1024
-const changed = (path: string) => new Error(`“${path}” changed. Select it again.`)
-
-export async function checkedStat(
-  root: RootedFilesystem,
-  path: string,
-  expected: Pick<VfsPathStat, 'ino' | 'kind'>,
-  signal: AbortSignal,
-) {
-  signal.throwIfAborted()
-  const stat = await root.stat(path, { follow: false })
-  signal.throwIfAborted()
-  if (stat.ino !== expected.ino || stat.kind !== expected.kind) throw changed(path)
-  return stat
-}
 
 function checkRevision(
   path: string,

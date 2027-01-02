@@ -1,6 +1,7 @@
-import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os/runtime'
+import { Errno, type RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from '../catalog'
 import { decode, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
+import { checkedStat } from './entry'
 import { child, filename, HOME_PATH, relative, validName } from './paths'
 import { untilAbort, type WriteChunk } from './transfer'
 
@@ -151,7 +152,7 @@ export async function desktopFiles(fs: HomeFilesystem, home: string) {
     const from = relative(entry.path)
     const parent = entry.path.slice(0, entry.path.lastIndexOf('/'))
     const to = relative(child(parent, name))
-    await checkEntry(root, from, entry)
+    await checkedStat(root, from, entry, signal)
     signal.throwIfAborted()
     if (from !== to) await root.rename(from, to, { noReplace: true })
   }
@@ -160,7 +161,7 @@ export async function desktopFiles(fs: HomeFilesystem, home: string) {
     return track(async (entry: FileEntry) => {
       if (entry.kind !== kind) throw new Error(CHANGED)
       const path = relative(entry.path)
-      const file = await checkEntry(root, path, entry)
+      const file = await checkedStat(root, path, entry, signal)
       signal.throwIfAborted()
       const options =
         kind === Kind.File ? { ifVersion: file.version } : { recursive: true as const }
@@ -186,14 +187,6 @@ export async function desktopFiles(fs: HomeFilesystem, home: string) {
     watch: watch && track(watch),
     dispose,
   }
-}
-
-async function checkEntry(root: RootedFilesystem, path: string, entry: FileEntry) {
-  const stat = await root.stat(path, { follow: false })
-  if (stat.ino !== entry.ino || stat.kind !== entry.kind) {
-    throw new Error(CHANGED)
-  }
-  return stat
 }
 
 type AllFiles = Awaited<ReturnType<typeof desktopFiles>>

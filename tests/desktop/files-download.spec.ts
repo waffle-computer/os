@@ -61,3 +61,42 @@ test.describe('phone', () => {
     )
   })
 })
+
+test('another tab can download while the first file is still being written', async ({
+  page,
+  context,
+}) => {
+  const first = await context.newPage()
+  try {
+    await first.addInitScript(() => Reflect.deleteProperty(window, 'showSaveFilePicker'))
+    await first.goto('/')
+    await openPreview(first)
+    const barrier = await first.evaluateHandle(() => {
+      const writing = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const prototype = FileSystemWritableFileStream.prototype
+      const original = prototype.write
+      prototype.write = async function (data) {
+        await original.call(this, data)
+        writing.resolve()
+        await resume.promise
+      }
+      return { writing: writing.promise, resume: resume.resolve }
+    })
+    await button(first, 'Download').click()
+    await barrier.evaluate((gate) => gate.writing)
+    await page.bringToFront()
+    await openPreview(page)
+    await button(page, 'Download').click()
+    const link = (tab: Page) => tab.getByRole('link', { name: 'Save README.md' })
+    await expect(link(page)).toBeVisible()
+    await barrier.evaluate((gate) => gate.resume())
+    await first.bringToFront()
+    await expect(link(first)).toBeVisible()
+    await button(first, 'Dismiss').click()
+    await page.bringToFront()
+    await button(page, 'Dismiss').click()
+  } finally {
+    await first.close()
+  }
+})
