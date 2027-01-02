@@ -41,6 +41,7 @@ async function mountFiles() {
     watch() {
       throw new Error('Watch unavailable')
     },
+    download: undefined,
     create: undefined,
     rename: undefined,
     removeFolder: undefined,

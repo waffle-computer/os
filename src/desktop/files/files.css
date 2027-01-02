@@ -358,3 +358,46 @@
     margin-right: auto;
   }
 }
+
+.w-files {
+  .wf-options {
+    gap: 4px;
+    padding: 10px;
+    strong {
+      padding: 8px;
+      overflow-wrap: anywhere;
+    }
+    button {
+      justify-content: flex-start;
+      gap: 10px;
+      min-height: var(--touch);
+      padding: 0 10px;
+    }
+    button:last-child {
+      color: var(--sub);
+      justify-content: center;
+    }
+  }
+  .wf-download {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 8px 4px 14px;
+    gap: 10px;
+    background: var(--surface);
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    a {
+      display: block;
+      color: var(--accent);
+      font-size: 14px;
+      font-weight: 550;
+      padding-block: 6px;
+    }
+    button {
+      min-height: var(--touch);
+      padding-inline: 10px;
+      color: var(--accent);
+    }
+  }
+}

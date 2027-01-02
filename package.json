@@ -27,7 +27,8 @@
     "@waffle-os/prompt": "https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz",
     "@waffle-os/runtime": "0.0.215",
     "fuzzysort": "4.1.0",
-    "ghostty-webgpu": "0.3.59",
+    "ghostty-webgpu": "0.3.61",
+    "modern-tar": "0.8.7",
     "smol-toml": "1.9.1"
   },
   "devDependencies": {

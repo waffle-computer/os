@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { Page, Response, Route } from '@playwright/test'
 import {
@@ -6,6 +6,7 @@ import {
   formatNavCompletion,
   hasCompletedServerOk,
   navigateWith,
+  registerSingleRequestOrigin,
   trackDocumentRoutes,
   type NavigateRuntime,
 } from '../e2e/navigation'
@@ -23,6 +24,7 @@ const CALLER_TIMEOUT_MS = 160
 
 const BrowserName = {
   Chromium: 'chromium',
+  Firefox: 'firefox',
   WebKit: 'webkit',
 } as const
 
@@ -135,8 +137,10 @@ function createFakePage(options: FakePageOptions): FakePageHarness {
     url: () => currentUrl,
     workers: () => workers,
     context: () => context,
-    route: async (_url: unknown, handler: Parameters<Page['route']>[1]) => {
+    route: async (url: Parameters<Page['route']>[0], handler: Parameters<Page['route']>[1]) => {
       routes.push(handler)
+      const dispose = () => page.unroute(url, handler)
+      return { dispose, [Symbol.asyncDispose]: dispose }
     },
     unroute: async (_url: unknown, handler?: Parameters<Page['route']>[1]) => {
       if (!handler) {
@@ -202,6 +206,81 @@ function linuxWebKitRuntime(overrides: NavigateRuntime = {}): NavigateRuntime {
     log: () => {},
     ...overrides,
   }
+}
+
+const PROXY = 'http://127.0.0.1:44625'
+const DOCUMENT = PROXY + '/?shell=console&file=a.b+c'
+
+test('a stateful WebKit first load falls through once for the exact document and keeps its options', async () => {
+  const ok = fakeResponse(HTTP_OK, DOCUMENT)
+  const fake = createFakePage({
+    onGoto: async () => {
+      expect(fake.registeredRouteCount()).toBe(1)
+      return ok
+    },
+  })
+  using route = spyOn(fake.page, 'route')
+  const unregister = registerSingleRequestOrigin(PROXY)
+  const url = DOCUMENT + '#home'
+  const options = { waitUntil: 'commit', timeout: CALLER_TIMEOUT_MS } as const
+  try {
+    expect(await navigateWith(fake.page, [url, options], linuxWebKitRuntime())).toBe(ok)
+  } finally {
+    unregister()
+  }
+  expect(fake.calls).toEqual([{ url, options }])
+  expect(fake.registeredRouteCount()).toBe(0)
+  const [pattern, handler, settings] = route.mock.calls[0]!
+  if (!(pattern instanceof RegExp)) throw new Error('Expected an exact server-side URL matcher')
+  expect(pattern.test(DOCUMENT)).toBe(true)
+  expect(pattern.test(DOCUMENT.replace('a.b', 'axb'))).toBe(false)
+  expect(pattern.test(DOCUMENT + '&extra')).toBe(false)
+  expect(settings).toBeUndefined()
+  const fallback = mock(async () => {})
+  await handler({ fallback } as unknown as Route, fakeRequest('document', DOCUMENT) as never)
+  expect(fallback).toHaveBeenCalledTimes(1)
+})
+
+test('a failed proxy navigation rejects once, removes its route and releases the origin', async () => {
+  const failure = timeoutError(CALLER_TIMEOUT_MS)
+  const fake = createFakePage({ onGoto: async () => Promise.reject(failure) })
+  using route = spyOn(fake.page, 'route')
+  const unregister = registerSingleRequestOrigin(PROXY)
+  const load = () => navigateWith(fake.page, [DOCUMENT], linuxWebKitRuntime())
+  try {
+    await expect(load()).rejects.toBe(failure)
+  } finally {
+    unregister()
+  }
+  expect(fake.calls).toHaveLength(1)
+  expect(fake.registeredRouteCount()).toBe(0)
+  await expect(load()).rejects.toBe(failure)
+  expect(route).toHaveBeenCalledTimes(1)
+})
+
+test('proxy routing is confined to the initial Linux WebKit page and the registered origin', async () => {
+  const unregister = registerSingleRequestOrigin(PROXY)
+  try {
+    await expectUnrouted({ browserName: BrowserName.Chromium })
+    await expectUnrouted({ browserName: BrowserName.Firefox })
+    await expectUnrouted({ initialUrl: DOCUMENT })
+    await expectUnrouted({}, { platform: 'darwin' })
+    await expectUnrouted({}, {}, 'http://127.0.0.1:44626/')
+  } finally {
+    unregister()
+  }
+})
+
+async function expectUnrouted(
+  page: Omit<FakePageOptions, 'onGoto'>,
+  runtime: NavigateRuntime = {},
+  url = DOCUMENT,
+) {
+  const fake = createFakePage({ ...page, onGoto: async () => null })
+  using route = spyOn(fake.page, 'route')
+  await navigateWith(fake.page, [url], linuxWebKitRuntime(runtime))
+  expect(route).not.toHaveBeenCalled()
+  expect(fake.calls).toHaveLength(1)
 }
 
 describe('preview navigation token helpers', () => {

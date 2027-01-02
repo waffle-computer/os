@@ -2,6 +2,7 @@ import { type FileEntry, Kind } from '../../../session/home/files'
 import type { FilesModel } from '../model'
 
 export const Action = {
+  Options: 'File actions',
   File: 'New file',
   Folder: 'New folder',
   Rename: 'Rename',
@@ -12,7 +13,8 @@ export type Edit =
   | { action: typeof Action.File | typeof Action.Folder }
   | { action: typeof Action.Rename | typeof Action.Delete; entry: FileEntry }
 
-export type Begin = (edit: Edit) => void
+export type Selection = Edit | { action: typeof Action.Options; entry: FileEntry }
+export type Begin = (edit: Selection) => void
 
 export function removable(model: FilesModel, entry?: FileEntry) {
   if (entry && model.canRemove(entry)) return entry
