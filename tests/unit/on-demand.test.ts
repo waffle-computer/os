@@ -155,6 +155,8 @@ test('an installed program survives a shared library update and reload before fi
     await automaticPass(app)
     await session.close()
     await session.open()
+    // Prove the installed command no longer needs any files from the prior image.
+    expect(await session.cleanImages(async () => false)).toBe(true)
     const { generation } = await session.status()
     await session.installProgram(BLENDER)
     expect(await session.status()).toMatchObject({
