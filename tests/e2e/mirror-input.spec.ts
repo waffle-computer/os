@@ -249,7 +249,7 @@ test('Settings keeps the mirror ready and returns typing to the same Bash on Mai
   const field = terminal.locator('.ghostty-webgpu-input')
   await expect(field).toBeFocused()
   await expect.poll(() => screen(main)).toContain(`\nshell=${pid}\n~\n❯`)
-  const status = main.getByRole('status')
+  const status = main.locator('#boot-progress').and(main.getByRole('status'))
   const ready = await status.innerText()
   await using session = await current(main)
   await using grant = await session.evaluateHandle((s) => s.mirrors!.extras[0]!)

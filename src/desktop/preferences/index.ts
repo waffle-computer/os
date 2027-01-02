@@ -22,6 +22,7 @@ import {
   type Preferences,
   type StoragePort,
 } from './state'
+import { Picker, upload, type PickerState } from './picker'
 import { publishChoice, type StoredImage } from './publication'
 
 export { themes, type Theme, type Wallpaper } from '../themes'
@@ -35,6 +36,8 @@ interface Options {
 
 type Listener = (prefs: Preferences) => void
 
+export type { PickerState }
+
 interface PendingWallpaper {
   readonly wall: Wallpaper
   readonly controller: AbortController
@@ -44,7 +47,8 @@ interface PendingWallpaper {
 export class Settings {
   readonly #storage: StoragePort | null
   readonly #images: ImageStore
-  readonly #load?: LoadImage
+  readonly #load?: (wall: Wallpaper, signal: AbortSignal) => Promise<void>
+  readonly #picker = new Picker()
   readonly #lifetime = new AbortController()
   readonly #listeners = new Set<Listener>()
   readonly #bindings = new Set<ReturnType<typeof bindAppearance>>()
@@ -66,8 +70,13 @@ export class Settings {
     this.#storage = storage
     this.#images = images
     const decoder = load ?? (typeof Image === 'undefined' ? undefined : decode)
-    if (decoder)
-      this.#load = (url, signal) => imageAttempt(signal, (active) => decoder(url, active))
+    if (decoder) {
+      this.#load = async (wall, signal) => {
+        await imageAttempt(signal, (active) => decoder(wall.url, active))
+        if (signal.aborted) return
+        this.#picker.decoded(wall)
+      }
+    }
     const { current, selection } = restore(storage)
     this.#current = current
     this.#observedLayout = current.layout
@@ -85,6 +94,11 @@ export class Settings {
     this.#listeners.add(listener)
     listener(this.#current)
     return () => this.#listeners.delete(listener)
+  }
+
+  followPicker(listener: (state: PickerState) => void): () => void {
+    this.#lifetime.signal.throwIfAborted()
+    return this.#picker.follow(listener)
   }
 
   bind(root: HTMLElement, terminal?: ApplyTerminal): () => void {
@@ -127,20 +141,27 @@ export class Settings {
 
   async chooseTheme(theme: Theme): Promise<void> {
     if (!themes.includes(theme)) throw new TypeError('Unknown theme')
-    await this.#select(theme, theme.wallpapers[0])
+    await this.#select(theme)
   }
 
   async chooseWallpaper(wall: Wallpaper): Promise<void> {
     const { theme, custom } = this.#current
     if (!theme.wallpapers.includes(wall) && (!custom || custom !== wall))
       throw new TypeError('Unknown wallpaper')
-    await this.#select(theme, wall)
+    await this.#select(wall)
   }
 
   async addWallpaper(file: File): Promise<void> {
-    const wall = customImage(file)
+    this.#lifetime.signal.throwIfAborted()
+    let wall: Wallpaper
     try {
-      await this.#select(this.#current.theme, wall, file)
+      wall = customImage(file)
+    } catch (error) {
+      this.#picker.rejectUpload(error)
+      throw error
+    }
+    try {
+      await this.#select(wall, file)
     } finally {
       if (wall !== this.#current.custom) URL.revokeObjectURL(wall.url)
     }
@@ -150,29 +171,48 @@ export class Settings {
     if (this.#lifetime.signal.aborted) return
     this.#lifetime.abort()
     this.#release.resolve()
-    this.#choice?.controller.abort()
+    this.#cancelChoice()
     this.#startup.abort()
     for (const binding of this.#bindings) binding.dispose()
     this.#bindings.clear()
     this.#listeners.clear()
+    this.#picker.dispose()
     const custom = this.#current.custom ?? this.#pendingCustom
     this.#pendingCustom = undefined
     this.#source = undefined
     if (custom) URL.revokeObjectURL(custom.url)
   }
 
-  async #select(theme: Theme, wall: Wallpaper, file?: File) {
-    this.#lifetime.signal.throwIfAborted()
-    if (wall === this.#choice?.wall) return this.#choice.done
+  #cancelChoice() {
     this.#choice?.controller.abort()
     this.#choice = undefined
+  }
+
+  async #select(target: Theme | Wallpaper, file?: File) {
+    this.#lifetime.signal.throwIfAborted()
+    const theme = 'wallpapers' in target ? target : this.#current.theme
+    const wall = 'wallpapers' in target ? target.wallpapers[0] : target
+    if (wall === this.#choice?.wall) {
+      const { done } = this.#choice
+      this.#picker.start(target)
+      return done
+    }
+    this.#cancelChoice()
     const choice = this.#request(theme, wall, file)
     this.#choice = choice
+    this.#picker.start(file ? upload : target)
     try {
       await choice.done
-    } finally {
-      if (choice === this.#choice) this.#choice = undefined
+    } catch (error) {
+      if (choice === this.#choice) {
+        this.#choice = undefined
+        this.#picker.fail(error)
+      }
+      throw error
     }
+    if (choice !== this.#choice) return
+    this.#choice = undefined
+    this.#picker.finish()
   }
 
   #request(theme: Theme, wall: Wallpaper, file?: File): PendingWallpaper {
@@ -200,7 +240,7 @@ export class Settings {
     try {
       if (file && !this.#load) throw new Error('An image decoder is required')
       if (restoring) await restoring
-      else if (wall !== this.#displayed) await this.#load?.(wall.url, signal)
+      else if (wall !== this.#displayed) await this.#load?.(wall, signal)
       if (signal.aborted) return
       // Another tab may have retired this gallery entry. Re-publish its bytes under a fresh ID.
       const stale = wall === this.#current.custom && this.#source?.id !== selection.image
@@ -254,7 +294,7 @@ export class Settings {
       this.#source = { id, blob }
       if (this.#restoreSelected) {
         this.#pendingCustom = wall
-        await this.#load(wall.url, this.#startup.signal)
+        await this.#load(wall, this.#startup.signal)
         if (!this.#pendingCustom) return
       }
     } catch (error) {
@@ -294,7 +334,7 @@ export class Settings {
 
   async #restoreStill(wall: Wallpaper, signal: AbortSignal, temporary: boolean) {
     try {
-      await this.#load?.(wall.url, signal)
+      await this.#load?.(wall, signal)
     } catch (error) {
       if (!signal.aborted) throw error
     }

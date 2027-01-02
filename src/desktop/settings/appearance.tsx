@@ -3,11 +3,11 @@ import ArrowLeft from '@lucide/solid/icons/arrow-left'
 import Blend from '@lucide/solid/icons/blend'
 import ChevronRight from '@lucide/solid/icons/chevron-right'
 import Droplets from '@lucide/solid/icons/droplets'
-import { createEffect, createMemo, createSignal, For, getOwner, isDisposed, Show } from 'solid-js'
-import { ranges, themes, type Theme, type Wallpaper } from '../preferences'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import { ranges, themes, type PickerState, type Wallpaper } from '../preferences'
 import { ariaState, Heading, Range, type SettingsView } from './controls'
 import { ThemePreview } from './theme-preview'
-import { Tick } from './tick'
+import { ChoiceFeedback } from './choice-feedback'
 import { TipButton } from './tip'
 import { Upload } from './upload'
 import './previews.css'
@@ -16,7 +16,13 @@ const featuredCount = 4
 const escapeKey = 'Escape'
 
 export function Appearance(props: SettingsView) {
-  const [error, setError] = createSignal('')
+  const [picker, setPicker] = createSignal<PickerState>()
+  const pending = () => picker()?.pending
+  const failure = () => picker()?.failure
+  createEffect(
+    () => props.model,
+    (settings) => settings.followPicker(setPicker),
+  )
   const [expanded, setExpanded] = createSignal(false)
   const visible = createMemo(() => {
     if (expanded()) return themes
@@ -24,8 +30,6 @@ export function Appearance(props: SettingsView) {
     if (!featured.includes(props.prefs.theme)) featured[featuredCount - 1] = props.prefs.theme
     return featured
   })
-  const owner = getOwner()
-  let revision = 0
   let gallery!: HTMLDivElement
   let all!: HTMLButtonElement
 
@@ -48,49 +52,47 @@ export function Appearance(props: SettingsView) {
     back()
   }
 
-  async function choose(apply: () => Promise<void>) {
-    const request = ++revision
-    const current = () => revision === request && !(owner && isDisposed(owner))
-    setError('')
-    try {
-      await apply()
-      return current()
-    } catch (reason) {
-      if (current())
-        setError(reason instanceof Error ? reason.message : 'Could not apply this image.')
-      return false
-    }
-  }
-
-  async function pick(theme: Theme) {
-    const browsing = expanded()
-    const applied = await choose(() => props.model.chooseTheme(theme))
-    if (browsing && applied && props.model.snapshot().theme === theme) back()
+  // Settings publishes the failure even if the panel closes before the request finishes.
+  function choose(request: Promise<void>) {
+    void request.catch(() => {})
   }
 
   function photo(wall: Wallpaper) {
-    const selected = () => wall.key === props.prefs.wall.key
+    const selected = () => wall === props.prefs.wall
+    const busy = () => pending() === wall
+    const failed = () => failure()?.target === wall
+    const loaded = () => picker()?.loaded(wall)
+    function description() {
+      if (busy()) return 'Loading'
+      if (failed()) return 'Select again to retry'
+      if (loaded()) return 'Loaded earlier this session'
+    }
     return (
       <TipButton
         name={wall.name}
+        description={description()}
+        tip={description() ? `${wall.name} · ${description()}` : wall.name}
+        busy={busy()}
         selected={selected()}
-        action={() => void choose(() => props.model.chooseWallpaper(wall))}
+        action={() => choose(props.model.chooseWallpaper(wall))}
       >
         <img alt='' src={wall.thumbnail} loading='lazy' />
-        <Show when={selected()}>
-          <Tick />
+        <Show when={!busy() && !failed() && !selected() && loaded()}>
+          <span class='wall-source' aria-hidden='true'>
+            Loaded earlier
+          </span>
         </Show>
+        <ChoiceFeedback selected={selected()} busy={busy()} failed={failed()} />
       </TipButton>
     )
   }
 
   return (
     <div class='appearance' onKeyDown={escape}>
-      <Show
-        when={expanded()}
-        fallback={
-          <header>
-            <h3>Theme</h3>
+      <header class={['choice-heading', { 'gallery-heading': expanded() }]}>
+        <Show
+          when={expanded()}
+          fallback={
             <Button
               ref={(el) => {
                 all = el
@@ -100,16 +102,24 @@ export function Appearance(props: SettingsView) {
             >
               All {themes.length} themes <ChevronRight size={15} aria-hidden='true' />
             </Button>
-          </header>
-        }
-      >
-        <header class='gallery-heading'>
+          }
+        >
           <Button class='all-themes' onClick={back}>
             <ArrowLeft size={16} aria-hidden='true' /> Back
           </Button>
-          <h3>All themes</h3>
-        </header>
-      </Show>
+        </Show>
+        <div class='choice-messages'>
+          <h3 class={{ 'sr-only': Boolean(pending() ?? failure()) }}>
+            {expanded() ? 'All themes' : 'Theme'}
+          </h3>
+          <div role='status' aria-atomic='true'>
+            {pending() && `Loading ${pending()?.name}…`}
+          </div>
+          <Show when={failure()}>
+            <div role='alert'>{failure()?.message}</div>
+          </Show>
+        </div>
+      </header>
       <div
         class='settings-themes'
         ref={(el) => {
@@ -120,23 +130,29 @@ export function Appearance(props: SettingsView) {
           {(theme) => (
             <Button
               aria-pressed={ariaState(theme === props.prefs.theme)}
-              onClick={() => void pick(theme)}
+              aria-busy={ariaState(pending() === theme)}
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true })
+                choose(props.model.chooseTheme(theme))
+              }}
             >
-              <ThemePreview theme={theme} selected={theme === props.prefs.theme} />
+              <ThemePreview
+                theme={theme}
+                selected={theme === props.prefs.theme}
+                busy={pending() === theme}
+                failed={failure()?.target === theme}
+              />
               {theme.name}
             </Button>
           )}
         </For>
       </div>
-      <Show when={error()}>
-        <p role='alert'>{error()}</p>
-      </Show>
       <Show when={!expanded()}>
         <header class='wall-heading'>
           <h3>Wallpaper</h3>
           <span>{props.prefs.wall.name}</span>
           <Upload
-            add={(file) => void choose(() => props.model.addWallpaper(file))}
+            add={(file) => choose(props.model.addWallpaper(file))}
             replace={Boolean(props.prefs.custom)}
           />
         </header>

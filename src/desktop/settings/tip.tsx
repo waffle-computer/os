@@ -5,6 +5,8 @@ import { ariaState } from './controls'
 interface TipProps {
   name: string
   tip?: string
+  description?: string
+  busy?: boolean
   action: () => void
   selected?: boolean
   class?: string
@@ -29,6 +31,8 @@ export function TipButton(props: TipProps) {
         type='button'
         class={props.class}
         aria-label={props.name}
+        aria-description={props.description}
+        aria-busy={props.busy === undefined ? undefined : ariaState(props.busy)}
         aria-pressed={props.selected === undefined ? undefined : ariaState(props.selected)}
         onClick={() => props.action()}
       >
