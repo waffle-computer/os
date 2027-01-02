@@ -3,9 +3,21 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { createRuntime, type PreparedReceipt } from '@waffle-os/runtime'
 import { readPayloadArchive } from '../src/session/archive.ts'
-import { BASE, PAYLOAD_NAME_PATTERN, type Image } from '../src/session/catalog.ts'
+import {
+  BASE,
+  Mode,
+  PAYLOAD_NAME_PATTERN,
+  validImagePaths,
+  type Image,
+  type ImagePath,
+} from '../src/session/catalog.ts'
 import { buildImage, type ImageProgram, type PrivateFamily } from './manifest.ts'
-import { sha256Hex, type CatalogPayload, type ProgramReleaseCatalog } from './release-pin.ts'
+import {
+  fetchVerifiedBytes,
+  sha256Hex,
+  type CatalogPayload,
+  type ProgramReleaseCatalog,
+} from './release-pin.ts'
 
 interface LocalProgram {
   readonly id: string
@@ -58,10 +70,21 @@ function archiveFile(dir: string, assets: Assets, payload: CatalogPayload): Cata
 async function verifyInputs(image: Image, assets: Assets) {
   // The runtime owns receipt validation, including conflicts with the pinned release.
   await createRuntime({ preparedReceipts: image.units.map((unit) => unit.receipt) }).dispose()
+  const files: ImagePath[] = image.units.map((unit) => unit.file)
+  const signal = new AbortController().signal
   for (const descriptor of Object.values(image.payloads)) {
-    const bytes = assets.get(descriptor.url)
-    if (bytes) await readPayloadArchive(bytes, descriptor, new AbortController().signal)
+    const { url, sha256, compressedBytes, key } = descriptor
+    const bytes = assets.get(url) ?? (await fetchVerifiedBytes(url, sha256, compressedBytes))
+    const members = await readPayloadArchive(bytes, descriptor, signal)
+    for (const path of members.keys()) files.push({ path, mode: Mode.Data, payload: key })
   }
+  assert(
+    validImagePaths(
+      files,
+      image.units.flatMap((unit) => unit.links),
+    ),
+    'Invalid or conflicting image paths',
+  )
 }
 
 export async function buildPrivateImage(catalog: ProgramReleaseCatalog, file: string) {

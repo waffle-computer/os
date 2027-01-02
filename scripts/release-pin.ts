@@ -101,7 +101,7 @@ export async function readBoundedBytes(
   response: Response,
   maxBytes: number,
   label: string,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   assert(response.ok && response.body, `${label} returned ${response.status}`)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -134,7 +134,7 @@ export async function fetchVerifiedBytes(
   expectedSha256: string,
   maxBytes: number,
   fetchImpl: ReleaseFetch = fetch,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const response = await fetchImpl(url, { redirect: 'error' })
   const bytes = await readBoundedBytes(response, maxBytes, url)
   assert.equal(sha256Hex(bytes), expectedSha256, `SHA-256 mismatch for ${url}`)

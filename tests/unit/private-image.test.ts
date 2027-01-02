@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { buildImage } from '../../scripts/manifest'
 import { buildPrivateImage } from '../../scripts/private-image'
 import { fetchVerifiedCatalog, sha256Hex } from '../../scripts/release-pin'
-import { dualFamilyImage, BLENDER_MOUNT } from './fixtures/payloads'
+import { PYTHON_LIBRARY } from '../../src/session/catalog'
+import { dualFamilyImage, BLENDER_MOUNT, BLENDER_CONFIG_REL } from './fixtures/payloads'
 import { receipt } from './fixtures/receipt'
 
 const catalog = await fetchVerifiedCatalog()
@@ -112,3 +113,16 @@ test('private inputs cannot replace a release family, command or payload depende
   missing.family.requires[0]!.payload = 'unknown'
   await expect(missing.build()).rejects.toThrow('undeclared payload')
 })
+
+test('the build rejects archive members that collide with commands or another payload', async () => {
+  const command = inputs()
+  command.archive.mountPath = '/usr/bin'
+  command.program.path = '/usr/bin/' + BLENDER_CONFIG_REL
+  await expect(command.build()).rejects.toThrow('conflicting image paths')
+  const stock = inputs()
+  stock.program.path = PYTHON_LIBRARY + 'os.py'
+  await expect(stock.build()).rejects.toThrow('conflicting image paths')
+  const duplicate = inputs()
+  duplicate.family.payloads.push({ ...duplicate.archive, name: 'duplicate' })
+  await expect(duplicate.build()).rejects.toThrow('conflicting image paths')
+}, 30000)
