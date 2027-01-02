@@ -5,6 +5,7 @@ import {
 } from '../session/wayland'
 import {
   KeyForwardResult,
+  type KeyboardClient,
   type KeyForwardResultValue,
   type LayerEntry,
   type WindowConfigure,
@@ -168,6 +169,14 @@ export class CompositorHost {
   #inputEnabled: boolean
   #activating = false
   #disposed = false
+
+  readonly keyboard: KeyboardClient = {
+    acceptsInput: (target) => this.acceptsInput(target),
+    ownsImeField: (windowId, target) => this.ownsImeField(windowId, target),
+    keyDown: (event) => this.handleKeyDown(event),
+    keyUp: (event) => this.handleKeyUp(event),
+    blur: () => this.handleBlur(),
+  }
 
   constructor(options: CompositorHostOptions) {
     this.#options = options

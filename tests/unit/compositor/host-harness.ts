@@ -21,7 +21,6 @@ import {
   DEFAULT_WINDOW_STATE,
   NO_CONFIGURE,
   WmEngine,
-  type KeyboardClient,
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
@@ -149,17 +148,6 @@ export interface HostHarnessOptions extends Pick<
   readonly hasDesktop?: boolean
 }
 
-/** As the desktop hands the keys of its page to the apps. */
-function keyboardOf(host: CompositorHost): KeyboardClient {
-  return {
-    acceptsInput: (target) => host.acceptsInput(target),
-    ownsImeField: (windowId, target) => host.ownsImeField(windowId, target),
-    keyDown: (event) => host.handleKeyDown(event),
-    keyUp: (event) => host.handleKeyUp(event),
-    blur: () => host.handleBlur(),
-  }
-}
-
 export function createHostHarness(
   overrides: Partial<Pick<WaylandRuntimePort, 'createKeymap' | 'openDisplay'>> = {},
   options: HostHarnessOptions = {},
@@ -195,7 +183,7 @@ export function createHostHarness(
   )
   const desktop = options.hasDesktop
     ? new Desktop(engine, clock, stage, {
-        client: () => hostRef.current && keyboardOf(hostRef.current),
+        client: () => hostRef.current?.keyboard ?? null,
         layoutApplied: () => hostRef.current?.handleLayoutReported(),
         windowHeld: (id) => hostRef.current?.handleWindowHeld(id),
       })

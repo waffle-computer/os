@@ -419,13 +419,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
   keyboard(): KeyboardClient | null {
     const host = this.#compositor
     if (!host || !this.page.enabled()) return null
-    return {
-      acceptsInput: (target) => host.acceptsInput(target),
-      ownsImeField: (windowId, target) => host.ownsImeField(windowId, target),
-      keyDown: (event) => host.handleKeyDown(event),
-      keyUp: (event) => host.handleKeyUp(event),
-      blur: () => host.handleBlur(),
-    }
+    return host.keyboard
   }
 
   mobile(): boolean {
