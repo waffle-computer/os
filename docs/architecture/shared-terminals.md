@@ -36,7 +36,7 @@ Checkpoints contain private terminal history. Transfer them only through the liv
 
 ## Delivery and verification
 
-Integration remains unverified until the kernel provides both `isCurrent` and `settled` in the same tested build. Check the session and both stages together with matching Ghostty bindings.
+The [pinned runtime](../../package.json) supplies both `isCurrent` and `settled`. The [two-tab test](../../tests/e2e/mirror.spec.ts) holds the viewer behind an exiting shell, checks that its last line reaches the screen and types into the surviving shell.
 
 1. Check [capture ordering](../../tests/unit/terminal-position-capture.test.ts), split input, repeated sizes at one offset and [first-shell adoption](../../tests/unit/first-shell-display.test.ts). Compare solo throughput and key latency with the previous build. Verify zero captures without viewers.
 2. Exercise [admission](../../tests/unit/terminal-frame-admission.test.ts) and [final delivery](../../tests/unit/session-mirror-end.test.ts) on both stages. Include empty resizes, regrant, revocation during a write, settlement with slow viewers, transfer and promotion. Verify one reply and no stale input.
