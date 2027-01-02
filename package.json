@@ -28,6 +28,7 @@
     "@waffle-os/runtime": "0.0.215",
     "fuzzysort": "4.1.0",
     "ghostty-webgpu": "0.3.61",
+    "modern-tar": "0.8.7",
     "smol-toml": "1.9.1"
   },
   "devDependencies": {

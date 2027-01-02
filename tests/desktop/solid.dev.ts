@@ -92,6 +92,24 @@ test('the development desktop navigates and updates Files without Solid diagnost
   await expect(button('saved.txt')).toBeVisible()
 })
 
+test('a second Files mount drops a prepared download when its model changes', async ({ page }) => {
+  await page.addInitScript(() => Reflect.deleteProperty(window, 'showSaveFilePicker'))
+  await page.goto('/files-consumer.html')
+  const files = await page.evaluateHandle(() => (window as FilesPage).filesDriver.mountFiles())
+  try {
+    await page.getByRole('button', { name: 'Actions for notes' }).click()
+    await page.getByRole('button', { name: 'Download' }).click()
+    const link = page.getByRole('link', { name: 'Save notes' })
+    await expect(link).toBeVisible()
+    await files.evaluate((client) => client.replace())
+    await expect(link).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Actions for notes' })).toHaveCount(0)
+  } finally {
+    await files.evaluate((client) => client.dispose())
+    await files.dispose()
+  }
+})
+
 test('Files preserves focus on external changes and releases each model', async ({ page }) => {
   // Each page owns one Waffle runtime. This consumer also owns its two Homes.
   await page.goto('/files-consumer.html')

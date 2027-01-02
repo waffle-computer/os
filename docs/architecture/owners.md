@@ -149,7 +149,7 @@ The kernel owns `/usr/share/zoneinfo`. The session leaves `/usr` and `/usr/share
 
 ### Command lookup
 
-The release catalog is the only source of automatic program downloads. The session registers lazy paths only for missing payloads that installed programs require. With no such paths, Waffle still serves pending executables by inode. Bash searches `/usr/bin:/bin:/sbin` and reports unknown commands itself.
+After the first prompt, the session skips unopened on-demand programs. If only a dependency changed, the session installs the updated payload in the background and restores the program from its verified local bytes. The session registers lazy paths only for missing payloads that installed programs require. With no such paths, Waffle still serves pending executables by inode. Bash searches `/usr/bin:/bin:/sbin` and reports unknown commands itself.
 
 The [stage](../preview.md) records the build ID, current assets and retained assets. It provides no extra commands, manifest or executable cache. Browser tests install their own Wasm clients in a disposable home and launch them by path.
 

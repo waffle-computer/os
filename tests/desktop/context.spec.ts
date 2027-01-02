@@ -176,6 +176,10 @@ test('edit controls, selected text and Files keep their own context handling', a
   await expect(menu).toHaveCount(0)
   await task(page, 'Files').click()
   await page.getByRole('button', { name: 'README.md', exact: true }).click(secondary)
+  await page
+    .getByRole('dialog', { name: 'File actions' })
+    .getByRole('button', { name: 'Rename' })
+    .click()
   const rename = page.getByRole('dialog', { name: 'Rename' })
   const name = rename.getByLabel('Name')
   await expect(name).toBeFocused()
