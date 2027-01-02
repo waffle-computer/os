@@ -13,7 +13,7 @@ import { fetchPayload, fetchUnit, SLOTS, type HydratedPayload, type Payload } fr
 import { publish, settle, Uncertain } from './publisher'
 import { fill, requestedProgram, sameIdentity, type PendingPrograms, type Target } from './pending'
 import { rooted } from './disk'
-import { management, retire, reviewRetirement, type Confirmation } from './ownership'
+import { retire, reviewRetirement, type Confirmation } from './ownership'
 import { describe } from './storage'
 
 const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
@@ -58,7 +58,8 @@ export class Provisioner {
     private fs: RuntimeFilesystem,
     readonly image: Image,
     public record: Manifest,
-    public held: string[],
+    // A process can use a saved sibling path until shutdown. Only holds from boot may retire.
+    private held: readonly string[],
     private pending: PendingPrograms,
     private exclusive: Exclusive,
     private fatal: (error: Error) => void,
@@ -68,11 +69,14 @@ export class Provisioner {
   private installed(unit: Unit) {
     return !this.pending.has(unit)
   }
+  private idle(unit: Unit, target: Target) {
+    return unit.onDemand && !target.existing && !this.jobs.get(unit)?.has(target)
+  }
   private state(unit: Unit) {
-    if (this.installed(unit)) return { kind: ProgramState.Installed }
-    const failure = this.pending.get(unit)?.failure
-    if (!failure) return { kind: ProgramState.Pending }
-    return { kind: ProgramState.Failed, reason: describe(failure.error) }
+    const target = this.pending.get(unit)
+    if (!target) return { kind: ProgramState.Installed }
+    if (target.failure) return { kind: ProgramState.Failed, reason: describe(target.failure.error) }
+    return { kind: this.idle(unit, target) ? ProgramState.OnDemand : ProgramState.Pending }
   }
   list() {
     return this.image.units.map((unit) => ({
@@ -87,12 +91,17 @@ export class Provisioner {
     const total = this.image.units.length
     const installed = total - this.pending.size
     let failed = 0
-    for (const target of this.pending.values()) if (target.failure) failed++
+    let onDemand = 0
+    for (const [unit, target] of this.pending) {
+      if (target.failure) failed++
+      else if (this.idle(unit, target)) onDemand++
+    }
     return {
       total,
       installed,
       failed,
-      pending: total - installed - failed,
+      onDemand,
+      pending: total - installed - failed - onDemand,
       image: this.image.id,
       generation: this.record.generation,
       held: this.held,
@@ -127,6 +136,7 @@ export class Provisioner {
     if (this.stopped || this.automatic) return
     this.automatic = true
     this.scheduleMissing()
+    if (this.held.length) this.track(this.cleanup(this.controller.signal))
   }
   private enqueue(unit: Unit, target: Target) {
     const job = this.jobs.get(unit)
@@ -139,7 +149,9 @@ export class Provisioner {
   }
   private scheduleMissing() {
     if (!this.automatic) return
-    for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
+    for (const [unit, target] of this.pending) {
+      if (!target.failure && !this.idle(unit, target)) this.enqueue(unit, target)
+    }
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
     this.promoteDemanded()
@@ -356,7 +368,7 @@ export class Provisioner {
       for (const item of payloads) this.readyPayloads.delete(item.key)
       throw error
     }
-    const { record, pending, recheck } = published
+    const { record, pending } = published
     for (const [unit, next] of pending) {
       const prior = this.pending.get(unit)
       if (prior && sameIdentity(prior.identity, next.identity)) {
@@ -377,11 +389,10 @@ export class Provisioner {
       materialized.push(item.key)
     }
     if (this.automatic) this.scheduleMissing()
-    else this.scheduleDemanded()
+    this.scheduleDemanded()
     if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
-    await settle(this.fs, this.record, signal, recheck)
-    this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
+    await settle(this.fs, this.record, signal)
   }
   private failJob(unit: Unit, error: unknown) {
     for (const target of this.jobs.get(unit)!) target.failure = { error }
@@ -466,25 +477,32 @@ export class Provisioner {
     if (!units.length) throw new Error('Unknown package or program: ' + name)
     return this.wait(units, signal)
   }
-  async cleanup(signal: AbortSignal, confirm: Confirmation) {
+  async cleanup(signal: AbortSignal, confirm?: Confirmation) {
     for (const id of this.held) {
-      const review = await this.exclusive(async () => {
-        signal.throwIfAborted()
-        if (!this.held.includes(id)) return
-        return rooted(this.fs, (root) =>
-          reviewRetirement(root, this.image, this.record, id, signal),
-        )
-      })
-      // Publication can switch the selected image while the user reviews this hold.
-      if (review?.paths.length && !(await confirm(review.paths))) continue
-      await this.exclusive(async () => {
-        signal.throwIfAborted()
-        if (!this.held.includes(id)) return
-        await rooted(this.fs, (root) =>
-          retire(root, this.image, this.record, id, signal, review?.fingerprint),
-        )
-        this.held = this.held.filter((held) => held !== id)
-      })
+      try {
+        await this.cleanupHold(id, signal, confirm)
+      } catch (error) {
+        if (confirm) throw error
+        // Leave a failed hold for pkg clean without blocking unrelated images or installs.
+        if (signal.aborted) return
+      }
     }
+  }
+  private async cleanupHold(id: string, signal: AbortSignal, confirm?: Confirmation) {
+    const review = await this.exclusive(async () => {
+      signal.throwIfAborted()
+      if (!this.held.includes(id)) return
+      return rooted(this.fs, (root) => reviewRetirement(root, this.image, this.record, id, signal))
+    })
+    // Publication can switch the selected image while the user reviews this hold.
+    if (review?.paths.length && !(await confirm?.(review.paths))) return
+    await this.exclusive(async () => {
+      signal.throwIfAborted()
+      if (!this.held.includes(id)) return
+      await rooted(this.fs, (root) =>
+        retire(root, this.image, this.record, id, signal, review?.fingerprint),
+      )
+      this.held = this.held.filter((held) => held !== id)
+    })
   }
 }

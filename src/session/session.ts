@@ -998,12 +998,11 @@ export class Session {
       this.plan = undefined
       this.restart = undefined
       this.recovering = false
-      if (!pinned && !signal.aborted) {
-        this.services.scheduleBackgroundDownloads(
-          terminals.firstPrompt,
-          () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
-        )
-      }
+      this.services.afterFirstPrompt(
+        terminals.firstPrompt,
+        () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
+        !pinned,
+      )
       return runtime
     } catch (error) {
       if (!(error instanceof FailedLoad)) warmup?.cancel()

@@ -187,6 +187,17 @@ export function endsWait(stage: RuntimeStartupStage): boolean {
   return WAIT_OVER.includes(stage)
 }
 
+type StorageHost = { readonly storage?: Partial<Pick<StorageManager, 'persist'>> }
+
+/** The browser may leave a permission prompt open indefinitely. Only persisted() reports its state. */
+export async function requestPersistence(host: StorageHost | undefined) {
+  try {
+    await host?.storage?.persist?.()
+  } catch {
+    // A browser can deny access to the storage manager itself. Try again on the next boot.
+  }
+}
+
 export async function storageInfo(storage?: StorageManager) {
   const [estimate, persisted] = await Promise.allSettled([
     Promise.resolve().then(() => storage?.estimate?.()),

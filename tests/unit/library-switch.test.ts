@@ -130,7 +130,7 @@ async function switchWithEdit(app: App, outcome: Switch) {
     outcome === Switch.Normal || outcome === Switch.Writes || outcome === Switch.Reconciled
   if (settled) {
     await install
-    expect((await session.status()).held).toEqual([generation])
+    expect((await session.status()).held).toEqual([])
     await session.close()
   } else {
     const error = await install.catch((error: unknown) => error)
@@ -182,7 +182,7 @@ test.each(Object.values(Switch))(
   },
 )
 
-test('a refused switch rolls back the hold and a clean retry retires the prior image before filling Python', async () => {
+test('a refused switch rolls back the hold and a retry holds the prior image through the Python fill', async () => {
   const { session, disk, fs, generation } = await beforeLibrary()
   const open = fs.root
   intercept(fs, (root) => {
@@ -205,8 +205,8 @@ test('a refused switch rolls back the hold and a clean retry retires the prior i
     root.fillPending = async (...args) => {
       const selected = (await selection(root)).id!
       expect(selected).not.toBe(generation)
-      expect(await management(root, selected)).toEqual([])
-      expect(await stat(root, imagePath(generation))).toBeUndefined()
+      expect(await management(root, selected)).toEqual([generation])
+      expect(await stat(root, imagePath(generation))).toBeDefined()
       expect((await readManifest(root, selected)).payloads[PYTHON_STDLIB_KEY]).toBe(
         descriptor.sha256,
       )
@@ -236,7 +236,7 @@ test.each(Object.values(Fault))('the new selection and prior hold survive %s', a
       return result
     }
     root.stat = async (path, options) => {
-      if (switched && fault === Fault.Stat && path === imagePath(generation))
+      if (switched && fault === Fault.Stat && path === holdPath(generation))
         throw new Error('check failed')
       return inspect(path, options)
     }

@@ -23,13 +23,7 @@ import {
   sync,
 } from './disk'
 import { fixedLinks, retireImageLinks, imageLinks } from './image-links'
-import {
-  directoriesChanged,
-  generationPattern,
-  inspect,
-  readManifest,
-  type DirectoryVersions,
-} from './inventory'
+import { generationPattern, inspect, readManifest } from './inventory'
 
 const PENDING = CONTROL + '/pending'
 const HOLD = 'hold-'
@@ -135,9 +129,15 @@ export async function hold(root: RootedFilesystem, id: string) {
   await sync(root)
 }
 
+async function readHold(root: RootedFilesystem, id: string) {
+  if (!generationPattern.test(id)) throw conflict(holdPath(id))
+  const entry = await link(root, holdPath(id))
+  if (entry && entry.target !== target(id)) throw conflict(holdPath(id))
+  return entry
+}
+
 async function identify(root: RootedFilesystem, id: string) {
-  if (!generationPattern.test(id) || (await link(root, holdPath(id)))?.target !== target(id))
-    throw conflict(holdPath(id))
+  if (!(await readHold(root, id))) throw conflict(holdPath(id))
 }
 
 async function reap(root: RootedFilesystem, path: string, signal: AbortSignal) {
@@ -158,7 +158,6 @@ export async function recover(
   root: RootedFilesystem,
   selected: string | undefined,
   signal: AbortSignal,
-  recheck?: DirectoryVersions,
 ) {
   const pending = await journal(root)
   if (!pending) return
@@ -168,25 +167,15 @@ export async function recover(
   if (result.status === COMMITTED && selected !== id) throw conflict(CURRENT)
   signal.throwIfAborted()
   const active = selected ? await selectedManifest(root, selected) : undefined
+  const priorHold = prior && (await readHold(root, prior))
   if (selected === id) {
     await sync(root)
-    // Only the live publisher can supply the clean scan for this switch.
-    if (prior && recheck) {
-      if (!recheck.has(imagePath(prior))) throw conflict(PENDING)
-      await identify(root, prior)
-      if (result.status === COMMITTED && !(await directoriesChanged(root, recheck, signal)))
-        await beginRetirement(root, prior, signal)
-    } else if (prior && !(await link(root, holdPath(prior)))) {
-      await reap(root, imagePath(prior), signal)
-    }
+    if (prior && !priorHold) await reap(root, imagePath(prior), signal)
   } else {
     if (selected !== prior) throw conflict(CURRENT)
     await reap(root, draftPath(id), signal)
     await reap(root, imagePath(id), signal)
-    if (prior && (await link(root, holdPath(prior)))) {
-      await identify(root, prior)
-      await root.unlink(holdPath(prior))
-    }
+    if (prior && priorHold) await root.unlink(holdPath(prior), { ifVersion: priorHold.version })
   }
   signal.throwIfAborted()
   await retireImageLinks(fs, root, active, pending.profileChanged)
@@ -245,18 +234,11 @@ export async function retire(
 ) {
   const recheck = await reviewRetirement(root, image, record, id, signal)
   if (fingerprint !== recheck?.fingerprint) throw new Error('Files changed. Review them again.')
-  if (!recheck) return finishRetirement(root, id, signal)
-  return beginRetirement(root, id, signal)
-}
-
-async function beginRetirement(root: RootedFilesystem, id: string, signal: AbortSignal) {
-  signal.throwIfAborted()
-  await root.rename(imagePath(id), retiring(id), { noReplace: true })
-  await sync(root)
-  return finishRetirement(root, id, signal)
-}
-
-async function finishRetirement(root: RootedFilesystem, id: string, signal: AbortSignal) {
+  if (recheck) {
+    signal.throwIfAborted()
+    await root.rename(imagePath(id), retiring(id), { noReplace: true })
+    await sync(root)
+  }
   await reap(root, retiring(id), signal)
   await sync(root)
   await root.unlink(holdPath(id))

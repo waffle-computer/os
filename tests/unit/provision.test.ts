@@ -3,10 +3,20 @@ import { BootOutcomeKind, type PendingFile } from '@waffle-os/runtime'
 import { imagePath, PYTHON, PYTHON_STDLIB_KEY, type Unit } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import type { Payload } from '../../src/session/download'
+import { formatStatusLines } from '../../src/session/host-commands'
+import { management } from '../../src/session/ownership'
 import { nextFill } from '../../src/session/provision'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
-import { archiveUrl, programs, setPayloadUrl } from './fixtures/pending'
+import {
+  ALIAS,
+  archiveUrl,
+  GREP,
+  MOVED,
+  PROGRAM,
+  programs,
+  setPayloadUrl,
+} from './fixtures/pending'
 
 const payload = (name: string): Payload => ({ unit: { name } as Unit, bytes: new Uint8Array() })
 const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
@@ -127,10 +137,14 @@ async function openDeferredProvision(
   options: {
     readonly held?: readonly string[]
     readonly failed?: readonly string[]
+    readonly onDemand?: readonly string[]
     readonly stdlib?: boolean
   } = {},
 ) {
   const app = programs(...units)
+  for (const unit of app.platform.image.units) {
+    if (options.onDemand?.includes(unit.name)) Object.assign(unit, { onDemand: true })
+  }
   if (options.stdlib) setPayloadUrl(app.platform.image, PYTHON_STDLIB_KEY, archiveUrl)
   const fetches = trackFetches(app, new Set(options.held ?? []), new Set(options.failed ?? []))
   await app.session.open()
@@ -361,6 +375,83 @@ test('cancelled pre-prompt request whose fetch stays held never stalls an unrela
       new AbortController().signal,
     )
     expect(await ctx.app.session.status()).toMatchObject({ installed: 1, pending: 1, failed: 0 })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('automatic fills leave on-demand programs idle across a switch and share explicit demand', async () => {
+  const ctx = await openDeferredProvision([PYTHON, 'grep', 'jq'], {
+    held: ['grep'],
+    onDemand: ['grep', 'jq'],
+    stdlib: true,
+  })
+  const { app, fetches } = ctx
+  const { session } = app
+  try {
+    const files = await pendingFiles(app)
+    const before = await session.status()
+    app.boots[0]!.consoleHandle.pushOutput(PROMPT)
+    await session.console.ready
+    await waitForInstalled(session, 1)
+    const idle = await session.status()
+    expect(idle.generation).not.toBe(before.generation)
+    expect(idle).toMatchObject({ total: 3, pending: 0, onDemand: 2, failed: 0 })
+    expect(formatStatusLines(idle)).toContain('0 pending, 0 failed, 2 on demand')
+    expect(fetches.started).toEqual([PYTHON, PYTHON_STDLIB_KEY])
+    const demand = app.pendingCalls[0]!.handler(files.get('grep')!, new AbortController().signal)
+    const install = session.installProgram('grep')
+    await fetches.waitStarted('grep')
+    expect(await session.status()).toMatchObject({ pending: 1, onDemand: 1 })
+    expect(session.listPrograms().map((entry) => entry.state.kind)).toEqual([
+      'installed',
+      'pending',
+      'on-demand',
+    ])
+    fetches.release()
+    await Promise.all([demand, install])
+    expect(fetches.started).toEqual([PYTHON, PYTHON_STDLIB_KEY, 'grep'])
+    expect(await session.status()).toMatchObject({ installed: 2, pending: 0, onDemand: 1 })
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('an explicit install follows the new pending file when its original moves during download', async () => {
+  const ctx = await openDeferredProvision([PYTHON, GREP], {
+    held: [GREP, PYTHON_STDLIB_KEY],
+    onDemand: [GREP],
+    stdlib: true,
+  })
+  const { app, fetches } = ctx
+  const { session, disk } = app
+  try {
+    app.boots[0]!.consoleHandle.pushOutput(PROMPT)
+    await fetches.waitStarted(PYTHON_STDLIB_KEY)
+    const demand = session.installProgram(GREP)
+    await fetches.waitStarted(GREP)
+    const before = await session.status()
+    const base = imagePath(before.generation)
+    await rooted(await disk, async (root) => {
+      await root.rename(base + PROGRAM, MOVED)
+      await root.unlink(base + ALIAS)
+    })
+    fetches.release(PYTHON_STDLIB_KEY)
+    await session.installProgram(PYTHON)
+    const next = await session.status()
+    expect(next.generation).not.toBe(before.generation)
+    expect(next).toMatchObject({ pending: 1, onDemand: 0, held: [] })
+    // A live hold stays on disk but is not eligible for cleanup in this boot.
+    await rooted(await disk, async (root) => {
+      expect(await management(root, next.generation)).toEqual([before.generation])
+    })
+    fetches.release()
+    await demand
+    expect(fetches.started.filter((name) => name === GREP)).toHaveLength(1)
+    await rooted(await disk, async (root) => {
+      expect(decode((await root.readFile(MOVED)).bytes)).toBe(GREP)
+      expect(decode((await root.readFile(imagePath(next.generation) + PROGRAM)).bytes)).toBe(GREP)
+    })
   } finally {
     await ctx.close()
   }

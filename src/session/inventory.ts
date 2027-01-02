@@ -16,7 +16,7 @@ import {
   type Image,
   type Manifest,
 } from './catalog'
-import { conflict, decode, digest, Kind, names, owned, stat } from './disk'
+import { conflict, decode, digest, Kind, names, owned, readImageFile, stat } from './disk'
 
 export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
@@ -152,7 +152,6 @@ export function checkMembership(record: Manifest, image: Image) {
 }
 
 type Entry = Awaited<ReturnType<RootedFilesystem['stat']>>
-export type DirectoryVersions = ReadonlyMap<string, Entry['version']>
 
 async function walk(
   root: RootedFilesystem,
@@ -175,11 +174,12 @@ async function matches(
   base: string,
   file: FileRecord,
   entry: Entry | undefined,
+  signal?: AbortSignal,
 ) {
   if (!entry || !owned(entry, Kind.File, file.mode) || entry.size !== BigInt(file.bytes))
     return false
   if (entry.pending) return file.mode === Mode.Executable
-  const { bytes, version } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
+  const { bytes, version } = await readImageFile(root, base + file.path, file.bytes, signal)
   if (
     file.path === FASTFETCH_CONFIG_PATH &&
     (version.file !== entry.version.file || version.metadata !== entry.version.metadata)
@@ -218,7 +218,6 @@ export async function inspect(
 ) {
   const base = imagePath(record.generation)
   const entries = new Map<string, Entry>()
-  const directories = new Map([[base, (await root.stat(base, { follow: false })).version]])
   await walk(root, base, '', entries, signal)
   const expected = new Set(['/' + STAMP])
   const changes = new Set<string>()
@@ -237,7 +236,7 @@ export async function inspect(
     const approved =
       file.path !== FASTFETCH_CONFIG_PATH ||
       (!changes.has(file.path) && approvedProfile(image, file))
-    if (!approved || !(await matches(root, base, file, entry))) {
+    if (!approved || !(await matches(root, base, file, entry, signal))) {
       changes.add(file.path)
       continue
     }
@@ -256,33 +255,15 @@ export async function inspect(
     const file = record.files.find((file) => file.path === alias.target)
     if (!file) continue
     const source = { ...file, path: alias.path }
-    if (!(await matches(root, base, source, entry))) continue
+    if (!(await matches(root, base, source, entry, signal))) continue
     const files = entry?.pending ? pending : verified
     files.set(alias.target, source)
   }
-  for (const [key, entry] of entries) {
-    if (!expected.has(key)) changes.add(key)
-    if (entry.kind === Kind.Directory) directories.set(base + key, entry.version)
-  }
+  for (const key of entries.keys()) if (!expected.has(key)) changes.add(key)
   const paths = Array.from(changes)
   paths.sort()
   const fingerprint = JSON.stringify(paths.map((path) => [path, entries.get(path)?.version]))
-  return { paths, verified, pending, fingerprint, directories }
-}
-
-// A guest can replace a name after we linked its inode into the draft.
-// Recheck the source directories before authorizing cleanup of a clean image.
-export async function directoriesChanged(
-  root: RootedFilesystem,
-  directories: DirectoryVersions,
-  signal: AbortSignal,
-) {
-  for (const [path, before] of directories) {
-    signal.throwIfAborted()
-    const after = (await stat(root, path))?.version
-    if (after?.file !== before.file || after.metadata !== before.metadata) return true
-  }
-  return false
+  return { paths, verified, pending, fingerprint }
 }
 
 export function reusable(source: FileRecord | undefined, file: FileRecord) {

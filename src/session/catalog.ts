@@ -17,6 +17,7 @@ export const BASE = 'base'
 export const SBIN = 'sbin'
 export const ProgramState = {
   Installed: 'installed',
+  OnDemand: 'on-demand',
   Pending: 'pending',
   Failed: 'failed',
 } as const
@@ -66,6 +67,7 @@ export interface Unit {
   name: string
   family: string
   base: boolean
+  readonly onDemand?: true
   file: FileRecord
   links: Alias[]
   payloads: readonly string[]
@@ -146,7 +148,9 @@ export function member(unit: Unit, path: string) {
   return unit.file.path === path || unit.links.some((link) => link.path === path)
 }
 
-export function dirs(files: readonly FileRecord[], links: readonly Alias[]): string[] {
+export type ImagePath = Pick<FileRecord, 'path' | 'mode' | 'payload'>
+
+export function dirs(files: readonly ImagePath[], links: readonly Alias[]): string[] {
   const set = new Set(DIRECTORIES.map((path) => '/' + path))
   const addParents = (path: string) => {
     let parent = path.slice(0, path.lastIndexOf('/'))
@@ -179,7 +183,7 @@ export function validPayloadPath(path: string, key: string | undefined): boolean
 }
 
 /** The catalog and installed generations share one namespace, including implicit parents. */
-export function validImagePaths(files: readonly FileRecord[], links: readonly Alias[]): boolean {
+export function validImagePaths(files: readonly ImagePath[], links: readonly Alias[]): boolean {
   const programs = new Set<string>()
   for (const file of files) {
     if (!validPayloadPath(file.path, file.payload)) return false

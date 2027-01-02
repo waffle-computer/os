@@ -37,6 +37,15 @@ function shiftWindow(page: Page, transform: string | null) {
   }, transform)
 }
 
+// Firefox refuses a real pointer lock while the storage prompt is open.
+// Decline storage in these tests so the only pending request is for the pointer.
+test.beforeEach(async ({ browserName, page }) => {
+  if (browserName !== 'firefox') return
+  await page.addInitScript(() => {
+    Object.defineProperty(StorageManager.prototype, 'persist', { value: async () => false })
+  })
+})
+
 // Chromium's headless shell always reports its native cursor at screen (0, 0).
 // With that point inside the window, Pointer Lock keeps trying to recenter it.
 // Each attempt synthesizes another move at the origin, starving frames even on

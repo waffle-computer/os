@@ -752,7 +752,6 @@ test('pkg clean confirmed during a library switch retires only the reviewed imag
     root.replaceSymlink = async (...args) => {
       const result = await replace(...args)
       switched.resolve()
-      // An edit to the outgoing image before the final scan creates a separate hold.
       await write(root, other, encode('keep'), Mode.Data, signal)
       return result
     }
@@ -768,7 +767,7 @@ test('pkg clean confirmed during a library switch retires only the reviewed imag
     const [cleaned] = await Promise.all([cleaning, session.installProgram(PYTHON)])
     expect(cleaned).toBe(true)
     const after = await session.status()
-    expect(after).toMatchObject({ installed: 1, failed: 0, held: [current.generation] })
+    expect(after).toMatchObject({ installed: 1, failed: 0, held: [] })
     await rooted(await disk, async (root) => {
       expect(await stat(root, imagePath(generation))).toBeUndefined()
       expect(decode((await root.readFile(other)).bytes)).toBe('keep')
@@ -940,6 +939,9 @@ async function installDualFamily(id: string) {
   await app.session.installProgram(BLENDER)
   await app.session.installProgram(PYTHON)
   const generation = (await app.session.status()).generation
+  await app.session.close()
+  await app.session.open()
+  expect(await app.session.cleanImages(async () => false)).toBe(true)
   return { ...app, initial, generation }
 }
 

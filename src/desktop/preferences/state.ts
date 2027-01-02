@@ -1,4 +1,4 @@
-import { LayoutMode, type LayoutModeValue } from '../../wm/contract'
+import { LayoutMode, REDUCED_MOTION_QUERY, type LayoutModeValue } from '../../wm/contract'
 import { themes, type Theme, type Wallpaper } from '../themes'
 
 export interface Controls {
@@ -72,7 +72,7 @@ function validated(json: string | null) {
     blur: 18,
     font: 15,
     clock24: true,
-    motion: !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+    motion: !globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches,
   })
   const selection = {
     theme: theme.key,

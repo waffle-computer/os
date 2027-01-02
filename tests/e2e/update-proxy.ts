@@ -15,6 +15,7 @@ import { PageLoad } from '../../scripts/update-contract'
 import { loaderAssets, networkDependency, requiredAssets } from '../required-assets'
 import { bootStyle, entry } from './boot-assets'
 import { listen } from './local-server'
+import { registerSingleRequestOrigin } from './navigation'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -331,6 +332,7 @@ export async function switchSite(
     void serve(request, response).catch(() => response.destroy())
   })
   const { origin, close } = await listen(server)
+  const unregister = registerSingleRequestOrigin(origin)
   const required = requiredAssets(dist, SystemLoad.Network)
   return {
     origin,
@@ -362,6 +364,7 @@ export async function switchSite(
       released.resolve()
     },
     async [Symbol.asyncDispose]() {
+      unregister()
       released.resolve()
       answered.resolve()
       await close()
