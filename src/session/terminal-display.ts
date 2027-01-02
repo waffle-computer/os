@@ -25,6 +25,8 @@ export interface LocalDisplay extends ByteOutput {
 export interface MirrorDisplay {
   /** A start replaces the parser. Its signal lasts until the next start or revocation. */
   frame(frame: TerminalFrame, signal: AbortSignal): void | Promise<void>
+  /** Clean EOF only. Input has ended. Release the last picture promptly on abort. */
+  finish?(signal: AbortSignal): void | Promise<void>
 }
 
 export type TerminalDisplay = LocalDisplay & MirrorDisplay

@@ -10,6 +10,8 @@ export interface ViewCallbacks extends TerminalPort {
   readonly picture?: typeof TerminalPicture
   /** Desktop can reclaim a terminal when its document closes during transfer. */
   currentMount?(): HTMLElement
+  /** The window manager also knows about occlusion by other windows. */
+  shown?(): boolean
   resize(cols: number, rows: number): void
 }
 
@@ -61,6 +63,7 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
   let active = connect(initial, callbacks, () => mount)
   let enabled = true
   let hidden = false
+  let cancelPaint: (() => void) | undefined
 
   function adopt(parser: PreparedTerminal, signal: AbortSignal) {
     try {
@@ -122,7 +125,47 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     picture?.refreshText()
   }
 
+  /** Flush a live surface at EOF. A device recovery or synchronized output hold can
+   * outlive the mirror, so give the browser one paint without waiting for recovery. */
+  function finish(grant: AbortSignal) {
+    const { parser } = active
+    if (life.signal.aborted || grant.aborted || grant !== parser.grant) return
+    if (hidden || callbacks.shown?.() === false) return
+    const root = parser.terminal.element
+    const doc = mount.ownerDocument
+    const page = doc.defaultView
+    if (
+      !page ||
+      doc.hidden ||
+      !root?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    )
+      return
+    const drawing = parser.terminal.prepareSurface()
+    if (drawing instanceof Promise)
+      void drawing.catch((error) => {
+        if (!life.signal.aborted && !grant.aborted) callbacks.report(error)
+      })
+    if (grant.aborted || life.signal.aborted || doc.hidden) return
+
+    const done = Promise.withResolvers<void>()
+    const listeners = new AbortController()
+    const options = { signal: listeners.signal }
+    let frame = page.requestAnimationFrame(() => {
+      frame = page.requestAnimationFrame(() => done.resolve())
+    })
+    cancelPaint = () => done.resolve()
+    grant.addEventListener('abort', cancelPaint, options)
+    doc.addEventListener('visibilitychange', cancelPaint, options)
+    page.addEventListener('pagehide', cancelPaint, options)
+    return done.promise.finally(() => {
+      cancelPaint = undefined
+      listeners.abort()
+      page.cancelAnimationFrame(frame)
+    })
+  }
+
   const display = {
+    finish,
     write,
     applySize: (size: TerminalGeometry) => active.parser.applySize(size),
     serialize: (expected: TerminalGeometry) => active.parser.serialize(expected),
@@ -165,7 +208,10 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
       enabled = value
       active.input.setInputEnabled(value && !active.parser.replaying, options)
     },
-    covered: () => active.input.covered(),
+    covered() {
+      cancelPaint?.()
+      active.input.covered()
+    },
     retireRoute: () => active.input.retireRoute(),
     reveal: () => active.input.reveal(),
     proposal: () => active.parser.proposal(),
@@ -173,6 +219,7 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     visibleLines: () => active.parser.visibleLines(),
     clear: () => active.parser.clear(),
     async moveTo(parent: HTMLElement, signal: AbortSignal) {
+      cancelPaint?.()
       const { parser } = active
       const { grant } = parser
       const move = grant ? AbortSignal.any([signal, grant]) : signal
@@ -188,6 +235,7 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
       if (result !== READY) throw new Error('Terminal surface unavailable')
     },
     release() {
+      cancelPaint?.()
       hidden = true
       active.picture?.release()
     },
@@ -197,6 +245,7 @@ export function mountView(initial: PreparedTerminal, callbacks: ViewCallbacks, r
     },
     dispose() {
       if (life.signal.aborted) return
+      cancelPaint?.()
       life.abort()
       active.dispose()
     },

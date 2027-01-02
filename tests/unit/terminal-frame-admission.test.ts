@@ -261,6 +261,42 @@ test('list removal stops input and waits for the last accepted frame before reus
   expect(successor.writes).toEqual([encode('fresh')])
 })
 
+test('only clean EOF finishes the current display and closing cancels that wait', async () => {
+  const painting = Promise.withResolvers<AbortSignal>()
+  const calls: AbortSignal[] = []
+  const display: MirrorDisplay = {
+    frame() {},
+    finish(signal) {
+      calls.push(signal)
+      painting.resolve(signal)
+      return new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+    },
+  }
+  await using revoked = mirror(display)
+  revoked.push(start())
+  await revoked.io.ready
+  revoked.remote.end(new VfsErrnoError(Errno.EACCES))
+  await revoked.ended
+  expect(calls).toBeEmpty()
+
+  await using app = mirror(display)
+  app.push(start())
+  await app.io.ready
+  const drain = app.io.drainMirror()
+  app.close()
+  const signal = await painting.promise
+  expect(signal.aborted).toBe(false)
+  expect(app.io.readiness).toBe(ShellReadiness.Ended)
+  expect(app.completions).toBe(0)
+  await app.io.closeImmediate()
+  await drain
+  expect(signal.aborted).toBe(true)
+  expect(calls).toEqual([signal])
+  expect(app.errors).toBeEmpty()
+})
+
 test('a start accepted after list removal can finish without admitting input', async () => {
   const seen: TerminalFrame[] = []
   await using app = mirror({ frame: (item) => void seen.push(item) })

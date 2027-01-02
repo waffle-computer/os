@@ -84,12 +84,19 @@ export class TerminalReplay implements ShellSignal {
     void reader.closed.catch(failed)
     while (!this.cancelled) {
       const chunk = await reader.read()
-      if (chunk.done) return
+      if (chunk.done) return this.finish()
       // Let a rejection queued alongside the read invalidate it before display.
       await Promise.resolve()
       if (this.cancelled) return
       await this.apply(chunk.value)
     }
+  }
+
+  private finish(): void | Promise<void> {
+    const signal = this.parser?.signal
+    if (!signal || !this.display.finish) return
+    this.drain()
+    if (!signal.aborted) return this.display.finish(signal)
   }
 
   /** Stop input while the reader continues to acknowledge the accepted suffix. */

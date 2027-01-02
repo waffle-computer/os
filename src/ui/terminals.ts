@@ -551,6 +551,7 @@ export class Terminals {
       initial: INITIAL_GRID,
       styles: this.#options.styles,
       currentMount: () => term.mount,
+      shown: () => this.#options.wm.views.isShown(term.id),
       picture: TerminalPicture,
       request: earlyFetch,
       prepared,

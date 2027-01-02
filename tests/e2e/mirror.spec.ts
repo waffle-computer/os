@@ -1,12 +1,16 @@
 import { expect, type Page } from '@playwright/test'
+import type { MirroredTerminalOffer } from '../../src/session/session'
+import type { View } from '../../src/terminal/terminal'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
 import { command, paste, rendered } from './console'
+import { openDesktop, openTerminalWindow, windowFrame } from './desktop'
 import { expectBlocked, holdMirror, recoverGap } from './mirror-gate'
 import { raw } from './raw'
 import {
   confirmBar,
   current,
+  type Fixture,
   follower,
   halted,
   mirrorReady,
@@ -133,4 +137,105 @@ test('replay admits input in the guest modes and only the leader answers cursor 
   await page.keyboard.press('q')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'echo alive', 'alive')
+})
+
+// A parser can acknowledge the last write and be concealed before the browser draws it.
+// Sample submitted rows on the selected terminal without delaying its final acknowledgement.
+function lagExtra(s: Fixture) {
+  const changed = s.onChange!
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const visible = new Set<string>()
+  let armed = false
+  let restore = () => {}
+  function watch(view: View) {
+    const apply = view.frame
+    let frame = requestAnimationFrame(sample)
+    function sample() {
+      if (!view.mount.isConnected) return
+      frame = requestAnimationFrame(sample)
+      if (!view.mount.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return
+      for (const line of view.visibleLines()) visible.add(line.trimEnd())
+    }
+    view.frame = async (item, signal) => {
+      if (!armed) return apply.call(view, item, signal)
+      armed = false
+      entered.resolve()
+      await resume.promise
+      await apply.call(view, item, signal)
+    }
+    restore = () => {
+      cancelAnimationFrame(frame)
+      view.frame = apply
+    }
+  }
+  function intercept(offer: MirroredTerminalOffer) {
+    s.onChange = changed
+    const open = offer.open
+    offer.open = (geometry, display, notify) => {
+      offer.open = open
+      watch(display as View)
+      return open.call(offer, geometry, display, notify)
+    }
+  }
+  s.onChange = (state) => {
+    const extra = s.mirrors?.extras[1]
+    if (extra) intercept(extra)
+    changed(state)
+  }
+  return {
+    arm() {
+      armed = true
+    },
+    held: () => entered.promise,
+    resume: () => resume.resolve(),
+    saw: (line: string) => visible.has(line),
+    restore() {
+      s.onChange = changed
+      resume.resolve()
+      restore()
+    },
+  }
+}
+
+test('a lagging mirror shows the last line of an exiting extra and returns to the first shell', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  const desktop = await openDesktop(page)
+  await command(page, 'echo first-shell', 'first-shell')
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  await using session = await current(other)
+  await using gate = await session.evaluateHandle(lagExtra)
+  const mounts = other.locator('#console > .wos-terminal-mount')
+  try {
+    const extra = await openTerminalWindow(page, desktop)
+    await expect(mounts).toHaveCount(2)
+    await other.bringToFront()
+    await other.keyboard.press('Alt+Shift+KeyL')
+    await mirrorReady(other)
+    const second = mounts.nth(1)
+    await second.click()
+    await expect(second.locator('textarea')).toBeFocused()
+    await command(other, 'echo second-shell', 'second-shell')
+    await expect.poll(() => gate.evaluate((g) => g.saw('second-shell'))).toBe(true)
+
+    // Stop at the echo. The result must only come from the shell, never the typed command.
+    await gate.evaluate((g) => g.arm())
+    await other.keyboard.type('echo last-$((40+2)); exit')
+    await gate.evaluate((g) => g.held())
+    await other.keyboard.press('Enter')
+    await expect(windowFrame(page, extra)).toHaveCount(0)
+    await expect(mounts).toHaveCount(2)
+    await gate.evaluate((g) => g.resume())
+    await expect(mounts).toHaveCount(1)
+    await expect.poll(() => screen(other)).toContain('first-shell')
+    await expect(mounts.first().locator('textarea')).toBeFocused()
+    await command(other, 'echo alive', 'alive')
+    expect(await gate.evaluate((g) => g.saw('last-42'))).toBe(true)
+  } finally {
+    await gate.evaluate((g) => g.restore())
+    await other.close()
+  }
 })

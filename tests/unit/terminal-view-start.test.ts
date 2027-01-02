@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import type { TerminalFrame } from '@waffle-os/runtime/workspaces'
 import { TerminalSession, type Terminal, type TerminalDataEvent } from 'ghostty-webgpu'
 import { createDomInputController } from '../../node_modules/ghostty-webgpu/dist/dom/input.js'
@@ -322,6 +322,46 @@ test('a failed replacement keeps the retired picture covered through local reset
     view.dispose()
   }
 })
+
+// No frame runs unless the test advances it. The simulated GPU never recovers.
+test.each(['hidden', 'covered', 'hide', 'abort', 'release', 'dispose', 'paint'])(
+  'a mirror can retire at EOF without waiting for a lost surface (%s)',
+  async (action) => {
+    const { adopt, doc, current } = await setup()
+    const page = doc.defaultView
+    Object.assign(page, {
+      requestAnimationFrame: page.setTimeout.bind(page),
+      cancelAnimationFrame: page.clearTimeout.bind(page),
+    })
+    const view = adopt()
+    const grant = new AbortController()
+    try {
+      await view.frame(cut(), grant.signal)
+      using prepare = spyOn(current().parser.terminal, 'prepareSurface')
+      current().submit()
+      Object.assign(current().element, { checkVisibility: () => action !== 'covered' })
+      Object.assign(doc, { hidden: action === 'hidden' })
+      const finished = view.finish(grant.signal)
+      const skip = action === 'hidden' || action === 'covered'
+      expect(prepare).toHaveBeenCalledTimes(skip ? 0 : 1)
+      expect(page.pendingTimers).toBe(skip ? 0 : 1)
+      if (action === 'hide') doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+      if (action === 'abort') grant.abort()
+      if (action === 'release') view.release()
+      if (action === 'dispose') view.dispose()
+      if (action === 'paint') {
+        expect(page.runTimers()).toBe(1)
+        expect(page.runTimers()).toBe(1)
+      }
+      await finished
+      expect(page.pendingTimers).toBe(0)
+      expect(page.listenerCount('pagehide')).toBe(0)
+      expect(doc.body.listenerCount('visibilitychange')).toBe(0)
+    } finally {
+      view.dispose()
+    }
+  },
+)
 
 test.each(['abort', 'promote', 'dispose'])(
   'a late surface preparation cannot complete after %s',
