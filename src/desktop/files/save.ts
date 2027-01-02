@@ -1,4 +1,4 @@
-import type { ProduceFile } from '../../session/home/transfer'
+import { untilAbort, type ProduceFile } from '../../session/home/transfer'
 import type { PreparedDownload, SaveFile } from './download'
 
 const DOWNLOADS = 'waffle-os-downloads'
@@ -7,19 +7,6 @@ const BINARY = 'application/octet-stream'
 
 interface Picker {
   showSaveFilePicker?(options: { suggestedName: string }): Promise<FileSystemFileHandle>
-}
-
-// A browser prompt or write can outlive the guest that requested it.
-async function untilAbort(signal: AbortSignal, start: () => Promise<void>) {
-  signal.throwIfAborted()
-  const cancelled = Promise.withResolvers<never>()
-  const cancel = () => cancelled.reject(signal.reason)
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    return await Promise.race([start(), cancelled.promise])
-  } finally {
-    signal.removeEventListener('abort', cancel)
-  }
 }
 
 // Estimates can lag a staged write. Debit each chunk even if usage hasn't changed.

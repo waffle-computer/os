@@ -2,17 +2,15 @@
 export type WriteChunk = (chunk: Uint8Array<ArrayBuffer>) => Promise<void>
 export type ProduceFile = (write: WriteChunk, signal: AbortSignal) => Promise<void>
 
-/** Retiring a Home root must never wait for a host disk or a browser prompt. */
-export function interruptible(write: WriteChunk, signal: AbortSignal): WriteChunk {
-  return async (chunk) => {
-    signal.throwIfAborted()
-    const { promise, reject } = Promise.withResolvers<never>()
-    const cancel = () => reject(signal.reason)
-    signal.addEventListener('abort', cancel, { once: true })
-    try {
-      await Promise.race([Promise.try(write, chunk), promise])
-    } finally {
-      signal.removeEventListener('abort', cancel)
-    }
+// A browser prompt or write can outlive the guest that requested it.
+export async function untilAbort(signal: AbortSignal, start: () => Promise<void>) {
+  signal.throwIfAborted()
+  const cancelled = Promise.withResolvers<never>()
+  const cancel = () => cancelled.reject(signal.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    return await Promise.race([Promise.try(start), cancelled.promise])
+  } finally {
+    signal.removeEventListener('abort', cancel)
   }
 }

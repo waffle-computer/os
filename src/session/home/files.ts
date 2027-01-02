@@ -2,7 +2,7 @@ import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os
 import { Mode } from '../catalog'
 import { decode, encode, errno, Kind, ROOT_OPTIONS } from '../disk'
 import { child, filename, HOME_PATH, relative, validName } from './paths'
-import { interruptible, type WriteChunk } from './transfer'
+import { untilAbort, type WriteChunk } from './transfer'
 
 export { Kind, HOME_PATH }
 export const MANUAL_REFRESH = 'Live updates are unavailable. Refresh to see changes.'
@@ -131,7 +131,9 @@ export async function desktopFiles(fs: HomeFilesystem, home: string) {
     const active = AbortSignal.any([signal, cancel])
     active.throwIfAborted()
     const { exportEntry } = await import('./export')
-    await exportEntry(root, path, entry, interruptible(write, active), active)
+    // A session close must join the reader even if the host is still saving.
+    const send: WriteChunk = (chunk) => untilAbort(active, () => write(chunk))
+    await exportEntry(root, path, entry, send, active)
   }
 
   async function create(parent: string, name: string, kind: FileEntry['kind'], text = '') {
