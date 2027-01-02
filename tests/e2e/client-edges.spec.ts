@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode } from '../../src/wm'
-import { expectEdges, expectInput, observeEdges } from './client-edges'
+import { expectEdges, expectInput, observeEdges, phoneWindow } from './client-edges'
 import { installBinary, submit } from './console'
 import { openDesktop, setLayout } from './desktop'
 import { expectNoDrag, held } from './drag'
@@ -180,11 +180,36 @@ test('a one-pixel tile keeps its client and regains its title on expansion', asy
   }
 })
 
+async function expectPhoneArrival(page: Page) {
+  let pageErrors = 0
+  page.on('pageerror', () => pageErrors++)
+  await launch(page, SHADOW)
+  let last: ReturnType<typeof phoneWindow> | null = null
+  let pending = false
+  const readX = async () => {
+    pending = true
+    try {
+      last = await page.evaluate(phoneWindow)
+    } finally {
+      pending = false
+    }
+    expect(last.windows).toBeLessThanOrEqual(1)
+    return last.box?.x
+  }
+  try {
+    await expect.poll(readX).toBe(0)
+  } catch (cause) {
+    // A stalled renderer cannot answer a second request for diagnostics.
+    throw new Error(`Phone window arrival ${JSON.stringify({ pending, pageErrors, last })}`, {
+      cause,
+    })
+  }
+}
+
 test.describe('phone', () => {
   test.use(PHONE)
   test('the entire borderless client takes input and paint', async ({ page }) => {
-    await launch(page, SHADOW)
-    await expect.poll(async () => (await page.locator('.wayland-window').boundingBox())?.x).toBe(0)
+    await expectPhoneArrival(page)
     await expectInput(page, await expectEdges(page, SHADOW, false), SHADOW, false)
   })
 })
