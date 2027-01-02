@@ -17,7 +17,7 @@ import type { PendingPrograms } from './pending'
 import { ShellPrompt } from './terminals/prompt'
 import { Provisioner } from './provision'
 import { ShellReadiness } from './shell-startup'
-import { storageInfo } from './storage'
+import { requestPersistence, storageInfo } from './storage'
 import type { TerminalGeometry } from './terminal-io'
 import type { openWaylandRuntime, WaylandRuntimePort, WaylandRuntimePrefetch } from './wayland'
 
@@ -159,12 +159,17 @@ export class GuestServices {
     return hostControl
   }
 
-  scheduleBackgroundDownloads(ready: Promise<ShellReadiness>, eligible: () => boolean): void {
+  afterFirstPrompt(
+    ready: Promise<ShellReadiness>,
+    eligible: () => boolean,
+    download: boolean,
+  ): void {
     const provisioner = this.image
     if (!provisioner || !eligible()) return
     void ready.then((readiness) => {
       if (readiness !== ShellReadiness.Ready || this.image !== provisioner || !eligible()) return
-      provisioner.start()
+      void requestPersistence(globalThis.navigator)
+      if (download) provisioner.start()
     })
   }
 
@@ -220,7 +225,6 @@ export class GuestServices {
     isOpen: () => boolean,
   ): Promise<boolean> {
     const image = this.requireOpen(isOpen)
-    if (image.held.length === 0) return true
     const signal = callerSignal ? AbortSignal.any([waitingSignal, callerSignal]) : waitingSignal
     let declined = false
     await image.cleanup(signal, async (paths) => {

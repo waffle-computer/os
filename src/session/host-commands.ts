@@ -135,7 +135,7 @@ export function formatStatusLines(snapshot: StatusSnapshot): string {
     `Image: ${image}`,
   ]
   for (const id of held) {
-    lines.push(`Saved edits in /.waffle/images/${id} (copy files, then run pkg clean)`)
+    lines.push(`Previous image at /.waffle/images/${id} (copy any edits before pkg clean)`)
   }
   if (cols !== undefined && rows !== undefined) lines.push(`Terminal: ${cols}x${rows}`)
   return lines.join('\n') + '\n'

@@ -327,6 +327,18 @@ async function hasPendingJournal(session: Fixture): Promise<boolean> {
   }
 }
 
+export async function reloadAndWaitForCleanup(page: Page, held: readonly string[] = []) {
+  await page.reload()
+  await ready(page)
+  const next = await current(page)
+  await expect
+    .poll(async () => (await next.evaluate((s) => s.status())).held, {
+      timeout: SEED_SETTLE_TIMEOUT_MS,
+    })
+    .toEqual(held)
+  return next
+}
+
 async function seedBoot(page: Page): Promise<void> {
   const watched = await watchResources(page)
   await open(page, '/', ShellMode.Console)
@@ -338,6 +350,10 @@ async function seedBoot(page: Page): Promise<void> {
     .poll(() => owner.evaluate(hasPendingJournal), { timeout: SEED_SETTLE_TIMEOUT_MS })
     .toBe(false)
   await owner.evaluate((s) => s.close())
+  await watched.expectTextOnly()
+  // Finish first-boot cleanup once. Later tests can edit files shared by the old images.
+  const next = await reloadAndWaitForCleanup(page)
+  await next.evaluate((s) => s.close())
   await watched.expectTextOnly()
 }
 

@@ -619,14 +619,14 @@ test('a hidden popup parent keeps its page position while another four-column st
   run(h, { kind: Cmd.CreateWorkspace, output: MAIN_OUTPUT, workspaceId: 'other' })
   for (const id of ['e', 'f', 'g', 'h']) h.mount(addTerminal(id))
   expect(layer(h).scrollLeft).toBe(left)
-  expect(h.views.placeOf('d')).toEqual(place)
+  expect(h.views.placeOf('d')).toEqual({ ...place, hidden: true })
 
   manualSlides(h)
   run(h, focus('e'))
   scroll(h, left / 2)
   const moving = h.views.placeOf('h')!
   expect(moving.now.x).not.toBe(moving.atRest.x)
-  expect(h.views.placeOf('d')).toEqual(place)
+  expect(h.views.placeOf('d')).toEqual({ ...place, hidden: true })
   run(h, { kind: Cmd.SelectWorkspace, output: MAIN_OUTPUT, workspaceId: DEFAULT_WORKSPACE })
   expect(h.views.placeOf('d')).toEqual(place)
 })
@@ -640,13 +640,13 @@ test('a minimized column stops sliding and keeps its own popup anchor', () => {
   const parent = h.frameOf('d')
   const slide = parent.animations.at(-1)!
   expect(slide.playState).toBe('running')
-  const place = h.views.placeOf('d')
+  const place = h.views.placeOf('d')!
   run(h, { kind: Cmd.ToggleState, id: 'd', state: WindowStateKey.Minimized })
   expect(parent.hidden).toBe(true)
   expect(slide.playState).toBe('idle')
   run(h, focus('c'))
   expect(layer(h).scrollLeft).toBeGreaterThan(0)
-  expect(h.views.placeOf('d')).toEqual(place)
+  expect(h.views.placeOf('d')).toEqual({ ...place, hidden: true })
 })
 
 test('exclusive input and presentation replacement stop a pending gesture and remove listeners', () => {

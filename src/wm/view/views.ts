@@ -204,6 +204,7 @@ export class WmViews {
   /** Yield every output to a native DOM subtree. Pass null to resume normal routing. */
   setExclusiveInput(root: HTMLElement | null): void {
     if (!this.#exclusive.set(root) || !root) return
+    for (const view of this.#views.values()) view.stopMotion()
     for (const [doc, { signal }] of this.#documents) this.#exclusive.bind(doc, signal)
     for (const { pointer, router } of this.#documents.values()) {
       pointer.suspend()

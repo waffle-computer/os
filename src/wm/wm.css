@@ -54,7 +54,7 @@
 
 .wos-win {
   position: absolute;
-  z-index: var(--wos-window-level);
+  z-index: var(--wos-paint-level, var(--wos-window-level));
   left: 0;
   top: 0;
   box-sizing: border-box;
@@ -73,7 +73,8 @@
   contain: layout style;
 }
 
-.wos-win.is-leaving {
+.wos-win.is-leaving,
+.wos-win.is-minimizing {
   pointer-events: none;
 }
 
@@ -94,6 +95,10 @@
 
 .wayland-window.is-focused:not(.is-borderless) {
   outline-color: #ffc53d;
+}
+
+.wos-wm[data-wm-presentation='windows'] > .wos-win {
+  transform-origin: 0 0;
 }
 
 /* A dropped window stays above the others until it lands or finishes fading out. */
@@ -129,13 +134,13 @@
 }
 
 /* Hidden windows keep their size, so terminal grids never collapse while another is shown. */
-.wos-win[hidden] {
+.wos-win[hidden]:not(.is-minimizing) {
   visibility: hidden;
 }
 
 /* Park even an oversized grid against the right edge. Its inline position belongs to its own
  * workspace and must never add scrollable width to the live strip. */
-.wos-wm-scrolling > .wos-win[hidden] {
+.wos-wm-scrolling > .wos-win[hidden]:not(.is-minimizing) {
   left: auto;
   right: 0;
   translate: none !important;

@@ -382,9 +382,9 @@ describe('Window motion', () => {
     h.doc.defaultView.prefersReducedMotion = false
     h.mount(addTerminal('term-1'))
     const frame = h.frameOf('term-1')
-    const [rise, fade] = frame.animations
-    expect(rise!.keyframes.at(-1)).toEqual({ transform: 'none' })
-    expect(fade!.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }])
+    const [opening] = frame.animations
+    expect(opening!.keyframes[0]).toMatchObject({ opacity: 0 })
+    expect(opening!.keyframes.at(-1)).toEqual({ transform: 'none', opacity: 1 })
 
     h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'term-1' }])
     h.clock.tick()
@@ -401,7 +401,7 @@ describe('Window motion', () => {
     expect(frame.parentElement).toBeNull()
   })
 
-  test('maximize slides with translate only; size changes at once', () => {
+  test('maximize scales the frame while its client gets the final size at once', () => {
     const h = createViews()
     h.doc.defaultView.prefersReducedMotion = false
     h.mount(addTerminal('term-1'))
@@ -414,6 +414,7 @@ describe('Window motion', () => {
     h.clock.tick()
     const slide = frame.animations.slice(before)
     expect(slide).toHaveLength(1)
+    expect(slide[0]!.keyframes[0]!.transform).toContain('scale(')
     for (const keyframe of slide[0]!.keyframes) {
       expect(Object.keys(keyframe)).toEqual(['transform'])
     }

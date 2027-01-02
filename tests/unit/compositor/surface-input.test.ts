@@ -165,6 +165,17 @@ describe('input of a window with subsurfaces', () => {
     await page().shows({ [Id.Parent]: ALL_LAYERS })
   }
 
+  test('a scaled window maps a pointer back into its subsurfaces', async () => {
+    await showAll()
+    const [host] = page().host.mounts.values()
+    Object.assign(host!, {
+      offsetWidth: 20,
+      offsetHeight: 20,
+      getBoundingClientRect: () => ({ left: 5, top: 4, width: 10, height: 15 }),
+    })
+    expect(await move(9, 8.5)).toEqual(['enter 12 at 2,2', 'motion to 2,2'])
+  })
+
   /** Let the client replace a role between the press and the rest of the queued input. */
   function splitAfterPress(act: () => void) {
     let later: WorkerInMessage[] = []

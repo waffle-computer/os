@@ -160,6 +160,29 @@ describe('a popup of a window that moves', () => {
     expect(ime.style.top).toBe(`${current.y + cursorRect.y}px`)
   })
 
+  test('a popup hides as soon as its still-painted parent minimizes', async () => {
+    await openMenu()
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().shows({ ...WINDOW, ...MENU })
+    const [id, mount] = page().host.mounts.entries().next().value!
+    // The departure inherits visible paint from the layer despite its logical hidden flag.
+    const browser = mount.ownerDocument.defaultView!
+    const read = browser.getComputedStyle.bind(browser)
+    const visible = read(mount)
+    const styles = spyOn(browser, 'getComputedStyle').mockImplementation((node) =>
+      node === mount ? visible : read(node),
+    )
+    try {
+      desktop().run({ kind: WmCommandKind.ToggleState, id, state: WindowStateKey.Minimized })
+      expect(desktop().placeOf(id)?.hidden).toBe(true)
+      expect(page().screen()).toEqual({})
+      desktop().run({ kind: WmCommandKind.Focus, id })
+      expect(page().screen()).toEqual({ ...WINDOW, ...MENU })
+    } finally {
+      styles.mockRestore()
+    }
+  })
+
   test('hides while the window is dragged, and its submenu too', async () => {
     await openMenu()
     await page().send(draw(Id.Child, Id.SmallBuffer), openSubmenu(Id.ChildXdg))

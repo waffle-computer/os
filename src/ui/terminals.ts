@@ -23,7 +23,7 @@ import {
   type PreparedTerminal,
   type View,
 } from '../terminal/terminal'
-import { MAIN_OUTPUT, STAND_IN } from '../wm'
+import { afterWindowExit, MAIN_OUTPUT, STAND_IN } from '../wm'
 import {
   adoptMount,
   stage,
@@ -767,7 +767,10 @@ export class Terminals {
   #remove(term: TerminalWindow): void {
     if (!this.#retire(term)) return
     if (term.offer && term.port) {
-      void term.port.close().then(() => this.#dispose(term))
+      void term.port
+        .close()
+        .catch((error: unknown) => this.#options.report(describe(error)))
+        .finally(() => this.#dispose(term))
       return
     }
     this.#dispose(term)
@@ -797,9 +800,11 @@ export class Terminals {
   }
 
   #dispose(term: TerminalWindow): void {
-    term.view?.dispose()
-    term.prepared?.dispose()
-    term.mount.remove()
+    afterWindowExit(term.mount, () => {
+      term.view?.dispose()
+      term.prepared?.dispose()
+      term.mount.remove()
+    })
   }
 }
 

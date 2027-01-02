@@ -2,7 +2,7 @@ import { createSignal, Errored } from 'solid-js'
 import { render, type JSX } from '@solidjs/web'
 import type { CommandContext, OpenInput, Outcome } from '../commands/contract'
 import { Open } from '../commands/open'
-import { LayoutConst, WindowKind, WmCommandKind as Op } from '../wm'
+import { afterWindowExit, LayoutConst, WindowKind, WmCommandKind as Op } from '../wm'
 import {
   App,
   Panel,
@@ -226,7 +226,7 @@ export class Clients {
       try {
         wm.removeWindow(id, client.root)
       } finally {
-        client.dispose()
+        afterWindowExit(client.root, client.dispose)
       }
     })
   }
