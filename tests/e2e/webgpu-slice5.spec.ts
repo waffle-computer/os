@@ -124,18 +124,20 @@ test.describe('Chromium software WebGPU', () => {
         await expect.poll(() => screen(page)).toContain('published\nframe2-ok')
 
         const canvas = '.wayland-window .wayland-canvas'
-        const geometry = await page.evaluate((sel) => {
-          const el = document.querySelector<HTMLCanvasElement>(sel)
-          if (!el) return null
-          const rect = el.getBoundingClientRect()
-          return {
-            bufferWidth: el.width,
-            bufferHeight: el.height,
-            cssWidth: Math.round(rect.width),
-            cssHeight: Math.round(rect.height),
-          }
-        }, canvas)
-        expect(geometry).toEqual({
+        // A second buffer can arrive before the frame finishes scaling into place.
+        const geometry = () =>
+          page.evaluate((sel) => {
+            const el = document.querySelector<HTMLCanvasElement>(sel)
+            if (!el) return null
+            const rect = el.getBoundingClientRect()
+            return {
+              bufferWidth: el.width,
+              bufferHeight: el.height,
+              cssWidth: Math.round(rect.width),
+              cssHeight: Math.round(rect.height),
+            }
+          }, canvas)
+        await expect.poll(geometry).toEqual({
           bufferWidth: 400,
           bufferHeight: 320,
           cssWidth: 200,

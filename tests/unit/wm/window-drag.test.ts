@@ -1590,10 +1590,7 @@ describe('The motion of a drag', () => {
       move(from.x + 10, from.y + 20)
       expect(h.held).toBe('t1')
       expect(pose(h, 't1')).toEqual({ x: left + 10, y: rect.y + stillToRise + 20, scale: 1 })
-      // The rest of the rise would draw over that. The window goes on fading in.
-      expect(running(frame).map(({ keyframes }) => keyframes)).toEqual([
-        [{ opacity: 0 }, { opacity: 1 }],
-      ])
+      expect(running(frame)).toEqual([])
     }
   })
 

@@ -1037,7 +1037,7 @@ export class RuntimeCompositorHost {
     return {
       now: inWindow(place.now),
       atRest: inWindow(place.atRest),
-      isShown: isVisible(win.surfaceHost) && win.windowId !== this.#heldWindowId,
+      isShown: !place.hidden && isVisible(win.surfaceHost) && win.windowId !== this.#heldWindowId,
       document: win.surfaceHost.ownerDocument,
     }
   }
