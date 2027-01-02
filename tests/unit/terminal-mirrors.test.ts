@@ -4,7 +4,16 @@ import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { INPUT_CAPACITY } from '../../src/session/terminal-io'
 import { MirrorConsumer, type Line } from './fixtures/mirror-consumer'
-import { changed, encode, follower, geometry, replay, reply, View } from './fixtures/terminal-view'
+import {
+  changed,
+  encode,
+  follower,
+  geometry,
+  type Remote,
+  replay,
+  reply,
+  View,
+} from './fixtures/terminal-view'
 import { mirrorDisplay, TEXT_FORMAT } from './fixtures/terminal-display'
 
 const ids = { console: 'z', extras: ['b', 'a'] }
@@ -194,36 +203,91 @@ async function oneExtra() {
   return { session, presence, view, a }
 }
 
-test('a final answer survives list removal and EOF while typing stops immediately', async () => {
-  const { session, view, a } = await oneExtra()
+function finalDisplay(remote: Remote, tail: string) {
+  const marker = encode(tail)
+  const pending = encode('previous write')
   const seen: Uint8Array[] = []
+  const waiting = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   let parser!: AbortSignal
-  const display = mirrorDisplay(({ bytes, isCut }, signal) => {
+  let blocked = false
+  const display = mirrorDisplay(async ({ bytes, isCut }, signal) => {
     if (isCut) parser = signal
+    if (blocked) {
+      waiting.resolve()
+      await release.promise
+    }
+    signal.throwIfAborted()
     seen.push(bytes)
   })
-  try {
-    const port = session.mirrors!.extras[0]!.open(geometry, display, () => {})!
-    a.push()
-    expect(await port.io.ready).toBe(ShellReadiness.Ready)
-    const tail = encode('last line')
-    a.push(tail)
-    const gone = changed(session, () => !session.mirrors)
-    a.end()
-    view.grant()
-    expect(port.io.readiness).toBe(ShellReadiness.Ended)
-    port.io.resize(105, 30)
-    await Promise.all([port.io.send(interrupt), port.io.reply(reply), gone])
-    expect(session.mirrors).toBeUndefined()
-    expect(parser.aborted).toBe(true)
-    expect(seen).toEqual([replay, tail])
-    expect(a.resizes).toEqual([geometry])
-    expect(a.writes).toBeEmpty()
-    expect(a.closes).toBe(0)
-  } finally {
-    await session.close()
+  return {
+    display,
+    block() {
+      blocked = true
+      remote.push(pending)
+      return waiting.promise
+    },
+    finish() {
+      remote.push(marker)
+      remote.close()
+    },
+    release: release.resolve,
+    verify() {
+      expect(seen).toEqual(blocked ? [replay, pending, marker] : [replay, marker])
+      expect(parser.aborted).toBe(true)
+      expect(remote.writes).toBeEmpty()
+      expect(remote.closes).toBe(1)
+    },
   }
-})
+}
+
+test.each([false, true])(
+  'console and extra drain exactly once on same-turn close (blocked display = %p)',
+  async (blocked) => {
+    const { session, view, presence, opened } = await follower()
+    const z = view.terminal('z')
+    const a = view.terminal('a')
+    const primary = finalDisplay(z, 'last console line')
+    const extra = finalDisplay(a, 'last extra line')
+    session.output = primary.display
+    view.publish(ids)
+    view.grant(z, a)
+    presence.follow()
+    await opened
+    try {
+      const mirrors = session.mirrors!
+      const port = mirrors.extras[0]!.open(geometry, extra.display, () => {})!
+      z.push()
+      a.push()
+      expect(await session.console.ready).toBe(ShellReadiness.Ready)
+      expect(await port.io.ready).toBe(ShellReadiness.Ready)
+      if (blocked) await Promise.all([primary.block(), extra.block()])
+      const gone = changed(session, () => !session.mirrors)
+      primary.finish()
+      extra.finish()
+      expect(view.terminals).toBeEmpty()
+      expect(session.mirrors).toBe(mirrors)
+      expect(session.console.readiness).toBe(ShellReadiness.Ended)
+      expect(port.io.readiness).toBe(ShellReadiness.Ended)
+      port.io.resize(105, 30)
+      await Promise.all([
+        session.writeInput(interrupt),
+        port.io.send(interrupt),
+        port.io.reply(reply),
+      ])
+      primary.release()
+      extra.release()
+      await gone
+      primary.verify()
+      extra.verify()
+      expect(a.resizes).toEqual([geometry])
+    } finally {
+      primary.release()
+      extra.release()
+      await session.close()
+    }
+  },
+)
 
 test('a dismissed offer stays closed across regrant until its ID leaves the publication', async () => {
   const { session, view, a } = await oneExtra()

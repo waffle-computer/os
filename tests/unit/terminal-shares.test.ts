@@ -1,4 +1,5 @@
 import { PowerAction } from '@waffle-os/runtime'
+import * as workspaces from '@waffle-os/runtime/workspaces'
 import {
   PresenceRole,
   type GrantFollower,
@@ -171,6 +172,61 @@ test('extras need successful send, init and prompt in any order, retaining openi
   expect(first.current()).toEqual([])
   await power
   await session.close()
+})
+
+test('an extra keeps its grant and published ID past local EOF until the final answer is queued', async () => {
+  const { session, first, boot, started, report } = await leader()
+  const queued = Promise.withResolvers<void>()
+  const exited = Promise.withResolvers<void>()
+  const seen: Uint8Array[] = []
+  // Keep the runtime's local stream and EOF. Model a viewer still waiting for its final answer.
+  const share = workspaces.shareTerminal
+  spyOn(workspaces, 'shareTerminal').mockImplementationOnce((tty, options) => {
+    const terminal = share(tty, options)
+    return { ...terminal, settled: terminal.settled.then(() => queued.promise) }
+  })
+  try {
+    boot.consoleHandle.pushOutput(replay)
+    await session.console.ready
+    const port = await session.openExtraTerminal(geometry, {
+      output: localDisplay((bytes) => void seen.push(bytes)),
+      onExited: exited.resolve,
+    })
+    const tty = boot.extraHandles[0]!
+    started(tty)
+    tty.pushOutput(replay)
+    await port!.io.ready
+    const grants = first.current()
+    const primary = grants[0]!
+    const extra = grants[1]!
+    const console = primary.terminal.id
+    const both = { console, extras: [extra.terminal.id] }
+    expect(first.published.at(-1)).toEqual(both)
+    const publications = first.published.length
+    const last = encode('last extra line')
+    tty.pushOutput(last)
+    report({
+      event: LifecycleEvent.TtyExited,
+      tty: tty.slavePath,
+      generation: tty.generation,
+      pid: 4,
+      status: 0,
+    })
+    await exited.promise
+    expect(seen).toEqual([replay, last])
+    expect(first.current()).toEqual([primary, extra])
+    expect(first.published).toHaveLength(publications)
+    queued.resolve()
+    await extra.terminal.settled
+    expect(first.current()).toEqual([primary])
+    expect(first.published.slice(publications)).toEqual([{ console, extras: [] }])
+    const input = encode('echo alive\r')
+    await session.writeInput(input)
+    expect(boot.consoleHandle.writes).toEqual([input])
+  } finally {
+    queued.resolve()
+    await session.close()
+  }
 })
 
 function delayedOpen() {
