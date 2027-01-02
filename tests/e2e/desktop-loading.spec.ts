@@ -25,7 +25,7 @@ import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { expectNear, PHONE } from './phone'
 import { screenshotCanvas } from './screenshot'
-import { test, WorkspaceProfile } from './workspace'
+import { ready, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -246,7 +246,7 @@ test.describe('phone', () => {
   })
 })
 
-test('a corrupt selected image loads only the theme fallback behind the dark splash', async ({
+test('a broken wallpaper falls back behind the splash and keeps the saved choice', async ({
   page,
 }) => {
   const wallpapers = watchWallpapers(page)
@@ -260,21 +260,19 @@ test('a corrupt selected image loads only the theme fallback behind the dark spl
     await desktop(page).click()
     await waitForAsset(page, terminal)
     await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const saved = localStorage.getItem('waffle.desktop.preferences')
-          return saved && (JSON.parse(saved) as { wall?: string }).wall
-        }),
-      )
-      .toBe(DEFAULT_WALL)
+      .poll(() => wallpapers)
+      .toEqual([expect.stringContaining(SELECTED_WALL), expect.stringContaining(DEFAULT_WALL)])
     await expectProgress(page, OPENING)
-    expect(wallpapers).toEqual([
-      expect.stringContaining(SELECTED_WALL),
-      expect.stringContaining(DEFAULT_WALL),
-    ])
   } finally {
     terminal.release()
   }
+  await ready(page)
+  await expect(page.locator('main.waffle-desktop')).toHaveCSS(
+    'background-image',
+    new RegExp(DEFAULT_WALL),
+  )
+  const saved = await page.evaluate(() => localStorage.getItem('waffle.desktop.preferences'))
+  expect(JSON.parse(saved!)).toMatchObject({ wall: SELECTED_WALL })
 })
 
 test('failed terminal loading exposes panic and Retry while the wallpaper is pending', async ({

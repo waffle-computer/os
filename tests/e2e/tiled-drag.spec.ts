@@ -100,10 +100,15 @@ test('Tiling: a drop splits a tile, trades places with it or takes half the desk
   await expect(announcement(page)).toHaveText(/ swapped with /)
   expect(await rects()).toEqual({ ...split, [client]: other, [second]: split[client] })
 
-  const { width, height } = page.viewportSize()!
-  const [x, y] = [LayoutConst.DesktopPaddingPx, first.y]
-  const half = leftHalf({ x, y, width: width - 2 * x, height: height - y - x })
-  await drag({ x: 4, y: height / 2 }, half)
+  const stage = (await page.locator('#desktop-stage').boundingBox())!
+  const pad = LayoutConst.DesktopPaddingPx
+  const half = leftHalf({
+    x: stage.x + pad,
+    y: stage.y + pad,
+    width: stage.width - 2 * pad,
+    height: stage.height - 2 * pad,
+  })
+  await drag({ x: stage.x + 4, y: stage.y + stage.height / 2 }, half)
   await expect(announcement(page)).toHaveText(/, left half$/)
   await expectRect(page, client, half)
 })
