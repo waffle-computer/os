@@ -2,6 +2,7 @@ import { PAUSED, UNAVAILABLE } from '../commands/automation'
 import { Application, Source, refused, type Caller } from '../commands/contract'
 import { DesktopCommands } from '../commands/desktop'
 import { Open } from '../commands/open'
+import { pending } from '../commands/pending'
 import { openTerminal } from '../commands/terminal'
 import type { GuestCommand, GuestDispatch, TerminalOrigin } from '../session/desktop-command'
 import type { Session } from '../session/session'
@@ -117,7 +118,7 @@ export class BootCommands {
     }
     await automation.track(async () => {
       automation.announce(this.#caller(request, signal), 'Desktop command')
-      const [adapter, origin] = await Promise.all([cli, request.origin()])
+      const [adapter, origin] = await Promise.all([cli, pending(request.origin(), signal)])
       if (request.signal.aborted) return
       const caller = this.#caller(request, signal, origin)
       const refusal = caller.current() ? undefined : UNAVAILABLE

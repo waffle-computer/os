@@ -10,9 +10,11 @@ const action: Command<string> = {
   id: 'sample choose',
   title: 'Choose sample',
   kind: Kind.Change,
-  usage: 'VALUE',
   aliases: ['select'],
-  parse: ([input]) => (input ? { ok: true, input } : { ok: false, error: 'Missing value' }),
+  grammar: () => ({
+    usage: 'VALUE',
+    parse: ([input]) => (input ? { ok: true, input } : { ok: false, error: 'Missing value' }),
+  }),
 }
 
 function fixture() {
@@ -59,7 +61,7 @@ test('IDs and aliases have one owner. Disposal never redirects a captured action
   expect(runs).toEqual(['new'])
 })
 
-test('an owner can revoke a pending edit and later use the same name', async () => {
+test('revoking the owner ends the caller before an outstanding read returns', async () => {
   const { catalogue, caller, owner } = fixture()
   const input = Promise.withResolvers<string>()
   let value = 'initial'
@@ -72,10 +74,11 @@ test('an owner can revoke a pending edit and later use the same name', async () 
     },
     owner.signal,
   )
-  const pending = catalogue.bind(caller)(action, 'late')
+  const pending = catalogue.bind({ ...caller, source: Source.Guest })(action, 'late')
   owner.abort()
+  expect(await pending).toMatchObject({ ok: false })
   input.resolve('done')
-  await pending
+  await input.promise
   expect(value).toBe('initial')
 })
 
@@ -123,8 +126,8 @@ test('automation follows the boot across attachments and refuses requests begun 
     const late = response(() => wait.promise)
     automation.stop()
     automation.resume()
-    wait.resolve(undefined)
     expect(await late).toMatchObject({ ok: false, status: 1 })
+    wait.resolve(undefined)
     const other = Promise.withResolvers<undefined>()
     const retired = response(() => other.promise)
     h.view.dispose()

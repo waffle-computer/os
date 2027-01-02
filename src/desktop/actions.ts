@@ -158,7 +158,7 @@ export class Workspaces {
         output: this.outputId,
         workspaceId: activeWorkspaceId,
       })
-      this.#wm.engine.run(commands)
+      this.#wm.views.runUserCommands(commands)
     }
     this.#wm.engine.frame.flush()
     initialized.add(this.#wm.engine)

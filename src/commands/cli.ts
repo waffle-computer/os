@@ -15,17 +15,20 @@ function names({ id, aliases }: Declaration) {
   return [id].concat(aliases ?? [])
 }
 
-function usage(command: Declaration) {
+async function usage(command: Declaration) {
+  const grammar = await command.grammar()
   const choices = names(command).map((name) => {
-    const suffix = command.aliasUsage?.[name] ?? command.usage
+    const suffix = grammar.aliasUsage?.[name] ?? grammar.usage
     return (name + ' ' + suffix).trimEnd()
   })
   const summary = '  ' + choices.join(' or ') + '   ' + command.title
-  return command.details ? summary + '\n    ' + command.details() : summary
+  return grammar.details ? summary + '\n    ' + grammar.details : summary
 }
 
-function help(declarations: readonly Declaration[]): Invocation {
-  const lines = ['Usage: waffle COMMAND [--json]'].concat(declarations.map(usage))
+async function help(declarations: readonly Declaration[]): Promise<Invocation> {
+  const lines = ['Usage: waffle COMMAND [--json]'].concat(
+    await Promise.all(declarations.map(usage)),
+  )
   return { ok: true, kind: Kind.Look, run: () => ({ ok: true, help: lines.join('\n') }) }
 }
 
@@ -53,7 +56,7 @@ async function resolve(
   const { command, name, count } = route
   const args = words.slice(count)
   if (args.length === 1 && args[0] === Flag.Help) return help([command])
-  const parsed = await command.parse(args, name)
+  const parsed = (await command.grammar()).parse(args, name)
   if (!parsed.ok) return parsed
   return { ok: true, kind: command.kind, run: parsed.run }
 }

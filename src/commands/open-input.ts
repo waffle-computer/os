@@ -1,11 +1,11 @@
 import { DesktopProgram } from '../session/desktop-command'
 import { Flag, invalidArguments, isName } from '../session/desktop-options'
-import type { OpenInput } from './contract'
-import type { Arguments } from './declaration'
+import { Application, type OpenInput } from './contract'
+import type { Arguments, Grammar } from './declaration'
 
 const Option = { Application: '-a', Additional: '-n' } as const
 
-export function parseOpen(args: readonly string[], name: string): Arguments<OpenInput> {
+function parseOpen(args: readonly string[], name: string): Arguments<OpenInput> {
   if (name === DesktopProgram.XdgOpen) {
     const path = args[0] === Flag.End ? args[1] : args[0]
     const single = args[0] === Flag.End ? args.length === 2 : args.length === 1 && isName(path)
@@ -40,4 +40,19 @@ export function parseOpen(args: readonly string[], name: string): Arguments<Open
   if (!input.path && !input.app)
     return invalidArguments('Give a path or choose an app with -a APP.')
   return { ok: true, input }
+}
+
+export const open: Grammar<Arguments<OpenInput>> = {
+  usage: '[-n] [-a APP] [PATH]',
+  aliasUsage: { [DesktopProgram.XdgOpen]: 'PATH' },
+  details:
+    'Run waffle list for available apps. Paths start in your working directory and must stay in Home. ' +
+    'Use open . or xdg-open "./Friday notes.txt". Try open -a ' +
+    Application.Files +
+    ', open -a ' +
+    Application.Settings +
+    ' or open -n -a ' +
+    Application.Terminal +
+    ' for a new shell.',
+  parse: parseOpen,
 }

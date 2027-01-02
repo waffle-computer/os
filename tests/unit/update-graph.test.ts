@@ -170,6 +170,21 @@ test('firmware and Console stay independent of the Solid desktop', () => {
   for (const path of firmware) expect(readFileSync('dist' + path, 'utf8')).not.toContain('overview')
 })
 
+test('both boot targets leave command parsing and peer lookup for the first guest request', () => {
+  const owners = Object.values(PageLoad)
+  const startup = new Set(owners.flatMap(graph).concat(Object.values(SystemLoad).flatMap(graph)))
+  for (const stem of [
+    'cli',
+    'desktop-options',
+    'open-input',
+    'window-input',
+    'theme-input',
+    'peer-terminal',
+  ]) {
+    expect(startup.has(asset(stem))).toBe(false)
+  }
+})
+
 test('all built files have one verdict and Console preloads and update evidence stay inside it', () => {
   const all = files.map((file) => '/assets/' + file)
   const classified = allowed.concat(forbidden)

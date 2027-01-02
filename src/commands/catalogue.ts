@@ -1,6 +1,7 @@
 import type { Caller, CommandContext, Dispatch, Handler, Kind, Outcome } from './contract'
+import { pending } from './pending'
 import { refused, Source } from './contract'
-import type { Command, Declaration, Parsed } from './declaration'
+import type { Command, Declaration, Grammar, Parsed } from './declaration'
 
 const RETIRED = 'This command is no longer available.'
 const RESTRICTED = 'This command is not allowed here.'
@@ -66,21 +67,42 @@ export class Catalogue {
       }
       // Registration couples the input and handler. Identity above rules out a reused name.
       const handler = entry.handler as Handler<Input>
-      return handler(input, context)
+      const result = handler(input, context)
+      if (caller.source === Source.User || !(result instanceof Promise)) return result
+      return pending(result, signal).then((value) => value ?? refused(RETIRED))
     }
     return dispatch
+  }
+
+  choices(dispatch: Dispatch) {
+    const entries = Array.from(this.#entries.values())
+    return entries.flatMap(({ command, signal, available }) => {
+      const choices = command.choices?.() ?? []
+      return choices.map(({ input, title, image }) => ({
+        id: command.id,
+        title,
+        image,
+        keywords: command.title,
+        available: () => !signal.aborted && available(),
+        run: () => (signal.aborted ? refused(RETIRED) : dispatch(command, input)),
+      }))
+    })
   }
 
   declarations(caller: Caller, allow?: Kind): readonly Declaration[] {
     const dispatch = this.bind(caller, allow)
     return Array.from(this.#entries.values(), ({ command, signal }) => ({
       ...command,
-      async parse(words: readonly string[], name: string): Promise<Parsed> {
-        const result = await command.parse(words, name)
-        if (!result.ok) return result
-        const run = (): Outcome =>
-          signal.aborted ? refused(RETIRED) : dispatch(command, result.input)
-        return { ok: true, run }
+      async grammar(): Promise<Grammar<Parsed>> {
+        const grammar = await command.grammar()
+        const parse = (words: readonly string[], name: string): Parsed => {
+          const result = grammar.parse(words, name)
+          if (!result.ok) return result
+          const run = (): Outcome =>
+            signal.aborted ? refused(RETIRED) : dispatch(command, result.input)
+          return { ok: true, run }
+        }
+        return { ...grammar, parse }
       },
     }))
   }

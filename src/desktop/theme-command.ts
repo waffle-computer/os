@@ -15,15 +15,13 @@ export const SetTheme: Command<ThemeInput> = {
   aliases: ['theme'],
   title: 'Change theme',
   kind: Kind.Change,
-  usage: 'THEME',
-  details: () =>
-    'Use waffle theme nord. Choose from ' + themes.map((theme) => theme.key).join(', ') + '.',
-  async parse(words) {
-    const { isName } = await import('../session/desktop-options')
-    if (words.length !== 1 || !isName(words[0]))
-      return { ok: false, error: 'Choose one theme.', usage: true }
-    return { ok: true, input: { theme: words[0] } }
-  },
+  choices: () =>
+    themes.map((theme) => ({
+      title: theme.name,
+      image: theme.wallpapers[0].thumbnail,
+      input: { theme: theme.key },
+    })),
+  grammar: async () => (await import('./theme-input')).theme,
 }
 
 export function themeCommand(settings: Settings): Handler<ThemeInput> {

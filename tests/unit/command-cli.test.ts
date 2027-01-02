@@ -63,11 +63,14 @@ test('a new owner supplies help, aliases, validation, kind and dispatch without 
   const command: Command<string> = {
     id: 'sample change',
     title: 'Choose a color',
+    choices: () => [{ title: 'Choose green', input: 'green' }],
     kind: Kind.Change,
     aliases: ['recolor'],
-    usage: 'COLOR',
-    parse: ([color]) =>
-      color ? { ok: true, input: color } : { ok: false, error: 'Missing color.', usage: true },
+    grammar: () => ({
+      usage: 'COLOR',
+      parse: ([color]) =>
+        color ? { ok: true, input: color } : { ok: false, error: 'Missing color.', usage: true },
+    }),
   }
   const catalogue = new Catalogue(
     () => undefined,
@@ -96,11 +99,18 @@ test('a new owner supplies help, aliases, validation, kind and dispatch without 
   expect(parsed.kind).toBe(Kind.Change)
   expect(visits).toBeEmpty()
   expect(await parsed.run()).toEqual({ ok: true, after: 'dark blue' })
+  const controls = catalogue.bind({ ...caller, source: Source.User })
+  const choices = catalogue.choices(controls)
+  expect(choices[0]?.title).toBe('Choose green')
+  expect(await choices[0]!.run()).toEqual({ ok: true, after: 'green' })
   const denied = catalogue.declarations(caller, Kind.Look)
   expect((await invoke(denied, ['recolor', 'red'])).exit).toEqual([ExitCode.Error])
   lifetime.abort()
   expect(await parsed.run()).toMatchObject({ ok: false })
-  expect(visits).toEqual(['dark blue'])
+  expect(choices[0]?.available()).toBe(false)
+  expect(await choices[0]!.run()).toMatchObject({ ok: false })
+  expect(catalogue.choices(controls)).toBeEmpty()
+  expect(visits).toEqual(['dark blue', 'green'])
 })
 
 test('window arguments use the WM regions and preserve omitted targets', async () => {
@@ -210,7 +220,7 @@ test('locked, stopped and retired requests skip grammar and execution, including
   let parsed = false
   const command: Declaration = {
     ...List,
-    parse() {
+    grammar() {
       parsed = true
       throw new Error('Unexpected parse.')
     },
@@ -263,8 +273,11 @@ test('a failed lazy import or handler still produces one failure result', async 
   const fail = () => {
     throw new Error('internal details')
   }
-  const parser: Declaration = { ...List, parse: fail }
-  const handler: Declaration = { ...List, parse: () => ({ ok: true, run: fail }) }
+  const parser: Declaration = { ...List, grammar: fail }
+  const handler: Declaration = {
+    ...List,
+    grammar: async () => ({ usage: '', parse: () => ({ ok: true, run: fail }) }),
+  }
   for (const command of [parser, handler]) {
     const result = await invoke([command], ['list', '--json'])
     expect(result.exit).toEqual([ExitCode.Error])
