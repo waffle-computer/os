@@ -1,5 +1,5 @@
 import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os/runtime'
-import { Mode } from './catalog'
+import { Mode } from './catalog.ts'
 
 export const Kind = { Directory: 'directory', File: 'file', Link: 'symlink' } as const
 export const DURABLE = 'durable'
@@ -8,6 +8,7 @@ export const ROOT_OPTIONS = { symlinks: 'reject' } as const
 const ROOT_UID = 0
 const WRITE = 'write'
 const CHUNK = 512 * 1024
+const READ_FILE_LIMIT = 64 * 1024 * 1024
 const decoder = new TextDecoder('utf-8', { fatal: true })
 export const encode = (text: string) => new TextEncoder().encode(text)
 export const decode = (bytes: Uint8Array) => decoder.decode(bytes)
@@ -103,6 +104,30 @@ export async function write(
     await file.close()
   }
   signal.throwIfAborted()
+}
+
+export async function readImageFile(
+  root: RootedFilesystem,
+  path: string,
+  size: number,
+  signal?: AbortSignal,
+) {
+  if (size <= READ_FILE_LIMIT) return root.readFile(path, { maxBytes: size })
+  const reader = await root.openRevision(path)
+  try {
+    if (reader.size !== BigInt(size)) throw conflict(path)
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    while (offset < size) {
+      signal?.throwIfAborted()
+      const count = await reader.read(bytes.subarray(offset, offset + CHUNK), BigInt(offset))
+      if (!count) throw conflict(path)
+      offset += count
+    }
+    return { bytes, version: reader.version }
+  } finally {
+    await reader.close()
+  }
 }
 
 export async function digest(bytes: Uint8Array) {

@@ -1,6 +1,6 @@
 import type { Runtime, RuntimeFilesystem } from '@waffle-os/runtime'
 import { imagePath, type Image, type Manifest } from './catalog'
-import { rooted } from './disk'
+import { readImageFile, rooted } from './disk'
 import type { FetchFile } from './load'
 import { writeEtc } from './etc'
 import { checkMembership, inspect, reusable, verifiedProfile } from './inventory'
@@ -15,6 +15,7 @@ async function cachedUnitBytes(
   previous: Manifest,
   scan: Scan,
   reusedKeys: ReadonlySet<string>,
+  signal: AbortSignal,
 ): Promise<Map<string, Uint8Array>> {
   const existingByUnit = new Map<string, Uint8Array>()
   for (const unit of image.units) {
@@ -26,7 +27,7 @@ async function cachedUnitBytes(
     const path = imagePath(previous.generation) + verified.path
     const bytes = await rooted(
       fs,
-      async (root) => (await root.readFile(path, { maxBytes: unit.file.bytes })).bytes,
+      async (root) => (await readImageFile(root, path, unit.file.bytes, signal)).bytes,
     )
     existingByUnit.set(unit.name, bytes)
   }
@@ -44,7 +45,9 @@ async function upgrade(
   const payloads = previous && scan ? reusablePayloads(previous, image, scan) : []
   const reusedKeys = new Set(payloads.map((payload) => payload.key))
   const existingByUnit =
-    previous && scan ? await cachedUnitBytes(fs, image, previous, scan, reusedKeys) : undefined
+    previous && scan
+      ? await cachedUnitBytes(fs, image, previous, scan, reusedKeys, signal)
+      : undefined
   const { record, pending } = await publish(fs, {
     image,
     previous,
