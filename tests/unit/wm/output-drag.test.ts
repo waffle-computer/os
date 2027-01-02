@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  afterWindowExit,
   DEFAULT_VIEWPORT,
   KeyForwardResult,
   LayerKind,
@@ -699,6 +700,24 @@ test('a covered terminal or a focus-holding layer cannot be displaced by an old 
   h.engine.run([{ kind: Cmd.LayerEscape }])
   expect(h.engine.focusedId).toBe('two')
   h.abort.abort()
+})
+
+test('retiring a secondary document releases a closing client exactly once', () => {
+  const { h, side, remote } = occupied()
+  const frame = remote.parentElement!.parentElement!
+  side.doc.defaultView.prefersReducedMotion = false
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: 'two' }])
+  h.engine.frame.flush()
+  const late = frame.animations.at(-1)!.onfinish!
+  let releases = 0
+  afterWindowExit(element(remote), () => releases++)
+  expect(releases).toBe(0)
+  side.output.retireDocument()
+  expect(releases).toBe(1)
+  late()
+  side.owner.abort()
+  h.abort.abort()
+  expect(releases).toBe(1)
 })
 
 test('retiring a disappearing document leaves the active terminal alone and releases every binding', () => {

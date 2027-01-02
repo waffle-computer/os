@@ -470,3 +470,21 @@ test('Enter in the command bar focuses the file preview and Escape returns to th
   const folder = page.getByRole('list', { name: 'Folder contents' })
   await expect(folder.getByRole('button', { name, exact: true })).toBeVisible()
 })
+
+test('the system motion notice follows the open Desktop panel without Solid diagnostics', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Desktop', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: 'Animate windows' })
+  await expect(toggle).not.toBeChecked()
+  await toggle.press('Space')
+  await expect(toggle).toHaveAccessibleDescription('Reduced motion is on for this device')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(toggle).toHaveAccessibleDescription('')
+  await page.getByRole('button', { name: 'Shortcuts', exact: true }).click()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.getByRole('button', { name: 'Desktop', exact: true }).click()
+  await expect(toggle).toHaveAccessibleDescription('Reduced motion is on for this device')
+})

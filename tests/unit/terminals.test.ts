@@ -117,7 +117,7 @@ interface Request {
   readonly io: FakeIo
   readonly callbacks: Parameters<Session['openExtraTerminal']>[1]
   closed: boolean
-  open(): Promise<void>
+  open(closing?: Promise<void>): Promise<void>
   /** Throws `error`, or gives no reason. */
   refuse(error?: string): Promise<void>
   failShell(message: string, errno?: number, file?: RuntimeFileError): void
@@ -160,12 +160,12 @@ function boot({
         callbacks,
         io: new FakeIo(),
         closed: false,
-        open: async () => {
+        open: async (closing) => {
           answer.resolve({
             io: request.io,
             close: () => {
               request.closed = true
-              return Promise.resolve()
+              return closing ?? Promise.resolve()
             },
           })
           await settled()
@@ -708,6 +708,44 @@ test('a pending terminal keeps accepted typing and output across a presentation 
   request.callbacks.onExited()
   expect(terminal.dispose).toHaveBeenCalledTimes(1)
 })
+
+for (const portFirst of [true, false]) {
+  test(`a terminal waits for both its paint and a rejected port close (port first: ${portFirst})`, async () => {
+    const h = createViews()
+    const { terminals, wm, requests } = boot({ doc: h.doc })
+    const opening = terminals.openFirst()
+    await settled()
+    const id = 'terminal-1'
+    const mount = wm.views.mountOf(id)!
+    const terminal = terminals.visible(id)!
+    h.views.registerMount(id, mount)
+    h.engine.run([addTerminal(id)])
+    h.engine.frame.flush()
+    const frame = h.frameOf(id)
+    const port = Promise.withResolvers<void>()
+    await requests[0]!.open(port.promise)
+    await opening
+    wm.removeWindow = (windowId) => {
+      h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: windowId }])
+      h.views.unregisterMount(windowId, mount)
+      h.engine.frame.flush()
+    }
+    h.doc.defaultView.prefersReducedMotion = false
+    const closing = terminals.close(id)
+    expect(requests[0]!.closed).toBe(true)
+    const exit = frame.animations.at(-1)!
+    if (!portFirst) exit.finish()
+    expect(terminal.dispose).not.toHaveBeenCalled()
+    port.reject(new Error('Port failed'))
+    await expect(closing).rejects.toThrow('Port failed')
+    if (portFirst) {
+      expect(terminal.dispose).not.toHaveBeenCalled()
+      exit.finish()
+    }
+    expect(terminal.dispose).toHaveBeenCalledTimes(1)
+    h.abort.abort()
+  })
+}
 
 test('an old exit, failure or output cannot touch a reused window number', async () => {
   const { terminals, requests, open, refusals, state } = boot()

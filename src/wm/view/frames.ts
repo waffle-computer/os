@@ -8,7 +8,7 @@ import type { ArrangeReport } from '../engine/arrange'
 import { WmCommandKind, type ArrangeCommand, type WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
-import { sameDesktop, type Point } from '../engine/geometry'
+import { computeWorkArea, sameDesktop, sameRect, type Point } from '../engine/geometry'
 import { canPan } from '../engine/layout-scrolling'
 import { Presentation } from '../engine/model'
 import {
@@ -26,7 +26,7 @@ import { describeReport } from './announce'
 import { ColumnScroll } from './column-scroll'
 import { type Box, isBoxCovered, isHiddenByCover, updateCoverage } from './coverage'
 import { FocusReveal, sameFocusPlacement } from './focus-reveal'
-import { WindowMotion, WindowMotionConst, type Offset } from './motion'
+import { WindowMotion, type Slide } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
@@ -78,6 +78,8 @@ export interface FrameViewActions {
  * this is where it belongs.
  */
 export interface WindowPlace {
+  /** A departing window can still have pixels, but its popups are gone. */
+  readonly hidden?: boolean
   /** As the strip is scrolled now. */
   readonly now: Point
   /** As the strip will be scrolled once nothing moves it any more. */
@@ -97,7 +99,7 @@ const WINDOW_TOP = '--wos-window-top'
 /** A slide decided while writing a frame, started once the strip has its new scroll. */
 interface PendingSlide {
   readonly el: HTMLElement
-  readonly from: Offset
+  readonly from: Slide
 }
 
 /** A window the pointer let go of, and how it was drawn then. */
@@ -153,14 +155,14 @@ function movedFrom(prev: WindowView | null, view: WindowView): boolean {
 }
 
 /**
- * A window slides (translate-only FLIP from engine deltas) when its position changed because it
- * was maximized, restored, made fullscreen or re-laid out, or a drag ended.
+ * Fill changes fit both corners. Other layout changes and drops only slide.
  */
 function slides(view: WindowView, prev: WindowView | null, pass: RenderPass): boolean {
   if (pass.single || !prev?.visible || !view.visible) return false
   if (pass.landing) return pass.landing.drag.id !== view.id
-  if (prev.rect.x === view.rect.x && prev.rect.y === view.rect.y) return false
-  return pass.relaid || prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen
+  if (prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen)
+    return !sameRect(prev.rect, view.rect)
+  return pass.relaid && movedFrom(prev, view)
 }
 
 /**
@@ -317,6 +319,7 @@ export class FrameView {
     const nodes = this.#frames.get(id)
     if (nodes?.mount !== mount) return
     this.#frames.delete(id)
+    this.#motion.stop(nodes.frame)
     detach(nodes)
   }
 
@@ -427,7 +430,7 @@ export class FrameView {
     if (!nodes?.view) return null
     const origin = mountOrigin(this.#layer, nodes, nodes.view.rect)
     // Inactive columns already have viewport coordinates, independent of the current strip.
-    if (!nodes.view.visible) return { now: origin, atRest: origin }
+    if (!nodes.view.visible) return { now: origin, atRest: origin, hidden: true }
     const { x, y } = origin
     return {
       now: { x: x - this.#layer.scrollLeft, y },
@@ -641,6 +644,11 @@ export class FrameView {
     )
   }
 
+  stopMotion(): void {
+    this.#motion.stopAll()
+    this.#updateCoverage()
+  }
+
   render(frame: WmFrame, notify = false): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
@@ -668,6 +676,15 @@ export class FrameView {
       entering: [],
     }
     this.#placing = pass
+    if (
+      prev &&
+      (prev.activeWorkspaceId !== output.activeWorkspaceId ||
+        pass.relaid ||
+        prev.presentation !== output.presentation)
+    ) {
+      this.#motion.stopAll()
+      if (this.#placing !== pass) return
+    }
     if (prev !== output && this.#applyOutput(output, prev)) pass.reportLayout = true
     for (const id of output.liveWindowIds) {
       const view = frame.windows.get(id)
@@ -690,7 +707,7 @@ export class FrameView {
     const scrolled = this.#moveStrip(output, pass.previous, pass)
     // Each slide starts where its frame was on screen, before the strip under it jumped.
     for (const { el, from } of pass.slides) {
-      const start = { x: from.x + scrolled, y: from.y }
+      const start = scrolled ? { ...from, x: from.x + scrolled } : from
       this.#motion.slide(el, start, () => this.#settled())
     }
     if (landing) this.#comeDown(landing, scrolled)
@@ -802,12 +819,23 @@ export class FrameView {
     }
     const prev = nodes.view
     nodes.view = view
+    const { frame } = nodes
     const from =
-      this.#presented && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
-    // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
+      this.#presented && slides(view, prev, pass)
+        ? this.#motion.slideOrigin(frame, this.#layer, pass.scrollBefore, prev!, view)
+        : null
     const hiding = prev?.visible && !view.visible
-    if (hiding) this.#motion.stop(nodes.frame)
-    else if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
+    const toggling = prev && prev.visible !== view.visible && prev.minimized !== view.minimized
+    const minimize =
+      toggling &&
+      this.#presented &&
+      !pass.single &&
+      !isHiddenByCover(nodes) &&
+      pass.previous?.activeWorkspaceId === this.#output?.activeWorkspaceId
+    if (minimize) {
+      const work = computeWorkArea(this.#output!.viewport)
+      this.#motion.minimize(frame, view, work.y + work.height, () => this.#settled())
+    } else if (hiding || from || view.interacting || movedFrom(prev, view)) this.#motion.stop(frame)
     if (writeFrame(nodes, view, prev)) pass.reportLayout = true
     if (!nodes.decoration) this.#decorate(nodes)
     else if (view !== prev) nodes.decoration.update(view)
@@ -815,10 +843,11 @@ export class FrameView {
     if (!prev && view.visible) pass.entering.push(view.id)
     if (!hiding) return
     // Let the next client inherit the keyboard during its focus effect before clearing stale focus.
-    const { frame } = nodes
     this.#actions.afterRun(() => {
-      if (frame.hidden && this.#actions.currentFrame().windows.get(view.id)?.visible === false)
-        blurWithin(frame)
+      if (!frame.hidden || this.#actions.currentFrame().windows.get(view.id)?.visible !== false)
+        return
+      blurWithin(frame)
+      if (frame.hidden && this.#motion.moving(frame)) frame.inert = true
     })
   }
 
@@ -827,18 +856,10 @@ export class FrameView {
    * brings in is opaque from the start: the screen behind it never shows through.
    */
   #enter(id: string, pass: RenderPass): void {
-    const frame = this.#frames.get(id)?.frame
-    if (!frame || !this.#presented || this.#phone?.arriving(id)) return
+    const nodes = this.#frames.get(id)
+    if (!nodes || !this.#presented || this.#phone?.arriving(id)) return
     if (pass.single && this.#phone && !this.#phone.animated) return
-    const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
-    this.#motion.enter(frame, rise, () => this.#settled())
-  }
-
-  /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
-  #slideOrigin(nodes: FrameNodes, prev: WindowView, pass: RenderPass): Offset {
-    const next = nodes.view!.rect
-    const live = this.#motion.liveOffset(nodes.frame, this.#layer, pass.scrollBefore, next)
-    return live ?? { x: prev.rect.x - next.x, y: prev.rect.y - next.y }
+    this.#motion.enter(nodes, pass.single, () => this.#settled())
   }
 
   #decorate(nodes: FrameNodes): void {
@@ -871,7 +892,6 @@ export class FrameView {
       this.#frames.delete(id)
       pass.reportLayout = true
       // A card already left (flicked away, or out of the overview): no fade where it was.
-      this.#motion.stop(nodes.frame)
       nodes.decoration?.retire()
       // A relocated window is still live elsewhere. Only a closing client that shows can fade here.
       const moved = this.#frame?.windows.has(id)
@@ -883,13 +903,13 @@ export class FrameView {
         isHiddenByCover(nodes) ||
         this.#phone?.posed(id)
       ) {
+        this.#motion.stop(nodes.frame)
         detach(nodes)
         continue
       }
-      retire(nodes.frame, nodes.view.kind)
+      retire(nodes)
       // One that closes in the pointer's hands fades where it is held.
-      const fall = pass.landing?.drag.id === id ? 0 : WindowMotionConst.OffsetPx
-      this.#motion.exit(nodes.frame, fall, () => detach(nodes))
+      this.#motion.exit(nodes, pass.single || pass.landing?.drag.id === id, () => detach(nodes))
     }
   }
 
@@ -1052,7 +1072,7 @@ export class FrameView {
       this.#motion.stop(nodes.frame)
       releaseDecoration(nodes)
     }
-    this.#motion.finishExits()
+    this.#motion.stopAll()
     // Delivery already consumed this frame. Complete interrupted placement without parts,
     // before a popup asks for the client origin or a replacement can present.
     if (this.#placing && !this.#lifetime.aborted) return this.render(this.#frame!, true)
@@ -1079,7 +1099,7 @@ export class FrameView {
       this.#motion.forget(nodes.frame)
       nodes.decoration?.dispose()
     }
-    this.#motion.finishExits()
+    this.#motion.stopAll()
     if (drag) this.#actions.held(null)
   }
 

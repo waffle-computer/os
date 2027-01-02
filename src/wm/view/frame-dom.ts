@@ -3,11 +3,13 @@ import type { WindowView } from '../engine/frame'
 import type { Point } from '../engine/geometry'
 import { releaseDecoration, type FrameNodes } from './frame-parts'
 
-const FrameClass = {
+export const FrameClass = {
   Focused: 'is-focused',
   Borderless: 'is-borderless',
   Maximized: 'is-maximized',
   Leaving: 'is-leaving',
+  Minimizing: 'is-minimizing',
+  DepartingFront: 'is-departing-front',
 } as const
 
 /** Marks an element that has the keyboard in a window until the window's content is there. */
@@ -99,7 +101,8 @@ export function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView
   const shown = prev?.visible !== view.visible
   const chrome =
     prev?.borderless !== view.borderless || prev.titleBarHeightPx !== view.titleBarHeightPx
-  if (moved) frame.style.translate = `${rect.x}px ${rect.y}px`
+  if (moved && !frame.classList.contains(FrameClass.Minimizing))
+    frame.style.translate = `${rect.x}px ${rect.y}px`
   if (resizedX) frame.style.width = `${rect.width}px`
   if (resizedY) frame.style.height = `${rect.height}px`
   if (shown) frame.hidden = !view.visible
@@ -111,17 +114,36 @@ export function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView
   return moved || resizedX || resizedY || shown || chrome
 }
 
+const exiting = new WeakMap<HTMLElement, FrameNodes>()
+
+/** Run the client's visual disposer after its last paint, immediately if it has no exit. */
+export function afterWindowExit(mount: HTMLElement, dispose: () => void): void {
+  const nodes = exiting.get(mount)
+  if (!nodes) return dispose()
+  nodes.release = dispose
+}
+
 export function detach(nodes: FrameNodes): void {
-  releaseDecoration(nodes)
-  if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
-  nodes.frame.remove()
+  if (exiting.get(nodes.mount) === nodes) exiting.delete(nodes.mount)
+  const release = nodes.release
+  nodes.release = undefined
+  try {
+    releaseDecoration(nodes)
+  } finally {
+    if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
+    nodes.frame.remove()
+    release?.()
+  }
 }
 
 /**
  * A closing frame stops being a window at once: sensors and tests no longer find it, and a
  * frame closed mid-drag gives up its compositor layer for the exit fade.
  */
-export function retire(frame: HTMLElement, kind: WindowKindValue): void {
+export function retire(nodes: FrameNodes): void {
+  const { frame, mount } = nodes
+  const { kind } = nodes.view!
+  exiting.set(mount, nodes)
   // The successor can take focus before inert blurs the outgoing client or its title bar.
   blurWithin(frame)
   frame.style.willChange = NO_WILL_CHANGE

@@ -10,6 +10,7 @@ import type { CardPicker } from '../card-picker'
 import { formatTime, now } from '../clock'
 import { Heading, Toggle, type SettingsView } from './controls'
 import { TipButton } from './tip'
+import { reducedMotion } from './reduced-motion'
 
 const hints = {
   [LayoutMode.Floating]: 'Drag a window to an edge to snap it',
@@ -26,6 +27,7 @@ interface DesktopProps extends SettingsView {
 
 export function Desktop(props: DesktopProps) {
   const date = now()
+  const reduced = reducedMotion()
   const modes = layouts.map((id) => ({
     id,
     name: layoutTitles[id],
@@ -74,6 +76,9 @@ export function Desktop(props: DesktopProps) {
         />
         <Toggle
           label='Animate windows'
+          detail={
+            props.prefs.motion && reduced() ? 'Reduced motion is on for this device' : undefined
+          }
           icon={Wind}
           checked={props.prefs.motion}
           change={(motion) => props.model.update({ motion })}

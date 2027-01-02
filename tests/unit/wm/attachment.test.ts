@@ -273,15 +273,14 @@ test('abort cancels motion, returns exiting mounts and ignores queued completion
   h.doc.defaultView.prefersReducedMotion = false
   const { mount } = h.mount(addTerminal('one'))
   const frame = h.frameOf('one')
-  const rise = frame.animations[0]!
-  const fade = frame.animations[1]!
+  const fade = frame.animations[0]!
   const settled = fade.onfinish!
   h.engine.run([{ kind: Cmd.RemoveWindow, id: 'one' }])
   h.engine.frame.flush()
   const exit = frame.animations.at(-1)!
   const finished = exit.onfinish!
   h.abort.abort()
-  expect([rise.playState, fade.playState, exit.playState]).toEqual(['idle', 'idle', 'idle'])
+  expect([fade.playState, exit.playState]).toEqual(['idle', 'idle'])
   expect(mount.parentElement).toBeNull()
   const lifetime = new AbortController()
   const output = h.views.attachOutput(MAIN_OUTPUT, element(h.root), lifetime.signal)

@@ -509,7 +509,10 @@ export class SurfaceInput {
 
   #pointOf(event: MouseEvent): { x: number; y: number } {
     const rect = this.#element.getBoundingClientRect()
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+    const { offsetWidth, offsetHeight } = this.#element
+    const scaleX = rect.width && offsetWidth ? offsetWidth / rect.width : 1
+    const scaleY = rect.height && offsetHeight ? offsetHeight / rect.height : 1
+    return { x: (event.clientX - rect.left) * scaleX, y: (event.clientY - rect.top) * scaleY }
   }
 
   /**

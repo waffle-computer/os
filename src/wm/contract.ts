@@ -6,6 +6,8 @@ export const WindowKind = {
 
 export type WindowKindValue = (typeof WindowKind)[keyof typeof WindowKind]
 
+export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
 export const LayoutMode = {
   Floating: 'floating',
   Scrolling: 'scrolling',
