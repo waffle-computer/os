@@ -18,7 +18,7 @@ const FIRST = '/tmp/first'
 const SECOND = '/tmp/second'
 const RUNS = '/tmp/runs'
 const COMMAND = `echo $$ >>${RUNS}; echo $$`
-const PROMPT = '~ $'
+const PROMPT = '❯'
 const SCROLL_TO_TOP_PX = -4000
 
 // Source this in the interactive Bash. Each gate splits a euro sign between PTY writes.
@@ -74,9 +74,11 @@ async function startStream(page: Page) {
       await page.keyboard.press('Enter')
       const answered = complete.concat('extra 0')
       await expect.poll(async () => (await lines()).at(-1)).toBe(PROMPT)
-      expect(await lines()).toEqual(answered.concat(PROMPT))
+      expect(await lines()).toEqual(answered.concat('~', PROMPT))
       await submit(page, COMMAND)
-      await expect.poll(lines).toEqual(answered.concat(`${PROMPT} ${COMMAND}`, pid, PROMPT))
+      await expect
+        .poll(lines)
+        .toEqual(answered.concat('~', `${PROMPT} ${COMMAND}`, pid, '~', PROMPT))
       expect(await owner.evaluate((s, path) => s.runtime.filesystem.readText(path), RUNS)).toBe(
         `${pid}\n`,
       )
@@ -131,5 +133,5 @@ export async function runLiveReplacement(page: Page, step: Step) {
   await page.locator('.wayland-close').click()
   await expectNoWaylandLeaks(page, desktop)
   await focusWindow(page, desktop, FIRST_TERMINAL)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }

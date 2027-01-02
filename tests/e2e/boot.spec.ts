@@ -120,7 +120,7 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
     .poll(() => screen(page))
     .toMatch(
       new RegExp(
-        `/home/user on OPFS\\nStorage: \\d+ bytes used, \\d+ bytes quota\\nPersisted: (true|false|unknown)\\nPrograms: ${TOTAL_PROGRAMS}/${TOTAL_PROGRAMS} installed, 0 pending, 0 failed\\nImage: [a-f0-9]{64}\\nTerminal: \\d+x\\d+\\n~ \\$$`,
+        `/home/user on OPFS\\nStorage: \\d+ bytes used, \\d+ bytes quota\\nPersisted: (true|false|unknown)\\nPrograms: ${TOTAL_PROGRAMS}/${TOTAL_PROGRAMS} installed, 0 pending, 0 failed\\nImage: [a-f0-9]{64}\\nTerminal: \\d+x\\d+\\n~\\n❯$`,
       ),
     )
 
@@ -175,7 +175,7 @@ test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-
 
     const download = await watchDownload(page, 'ls', await shellPid(page))
     await submit(page, 'ls')
-    await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
+    await expect.poll(() => screen(page)).toMatch(/~\n❯ ls$/)
     await download.interrupt()
     await command(page, 'pwd', '/home/user')
 
@@ -185,7 +185,7 @@ test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-
   } finally {
     release()
   }
-  await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/~ \$ ls\n~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/~\n❯ ls\n~\n❯$/)
   expect(requests).toHaveLength(1)
   await closeSession(page)
 })
@@ -305,7 +305,7 @@ test.describe('warm power transitions', () => {
     await expect(resetBar).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(resetBar).toBeHidden()
-    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
     await command(page, 'ls', 'saved')
 
     // Reboot clears screen, reboots PID 1 in place, and preserves OPFS files.

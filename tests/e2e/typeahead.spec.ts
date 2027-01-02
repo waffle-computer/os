@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { TerminalSession } from 'ghostty-webgpu/core'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { TerminalIo } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
@@ -14,9 +15,6 @@ const COMMAND = `echo run >>${RAN}; echo $((40+2))`
 const PRINTED = '42\r\n'
 const TAKEN_BACK = `echo lost >>${RAN}`
 const CTRL_C = '\x03'
-const CONTROL_SEQUENCE = '\x1b['
-const PROMPT_MARK = '\x1b]133;'
-const BELL = '\x07'
 const CURSOR_QUERY = '\x1b[6n'
 const CURSOR_ANSWER = '\x1b[7;3R'
 const BASHRC = '/home/user/.bashrc'
@@ -90,21 +88,18 @@ async function ran(page: Page) {
   return session.evaluate((s, path) => s.runtime.filesystem.readText(path), RAN)
 }
 
-function withoutPromptMarks(output: string): string {
-  const [first = '', ...rest] = output.split(PROMPT_MARK)
-  return first + rest.map((part) => part.slice(part.indexOf(BELL) + BELL.length)).join('')
-}
-
-/** The lines of `output`, without prompt marks, colours, bracketed paste and the like. */
-function shown(output: string): string {
-  const [first = '', ...rest] = withoutPromptMarks(output).split(CONTROL_SEQUENCE)
-  const text = first + rest.map((part) => part.replace(/^[?\d;]*[A-Za-z]/, '')).join('')
-  return text.replaceAll('\r', '')
-}
-
-/** What the terminal shows from its first byte until the command has printed its result. */
-function shownUntilPrinted(output: string): string {
-  return shown(output.slice(0, output.indexOf(PRINTED) + PRINTED.length))
+/** Readline can repaint the input row with a carriage return before accepting early typing. */
+async function shownUntilPrinted(output: string) {
+  const terminal = await TerminalSession.create()
+  try {
+    terminal.write(output.slice(0, output.indexOf(PRINTED) + PRINTED.length))
+    return terminal
+      .readLines(0, terminal.geometry().cursor.y + 1)
+      .map((line) => line.text)
+      .join('\n')
+  } finally {
+    terminal.dispose()
+  }
 }
 
 async function writeBashrc(page: Page, text: string) {
@@ -123,7 +118,7 @@ test('a command typed as soon as a terminal exists runs once, after the prompt',
   const { before, readiness, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
   expect(readiness).toBe(ShellReadiness.Ready)
-  expect(shownUntilPrinted(output)).toBe(`~ $ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toBe(`~\n❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -134,7 +129,7 @@ test('Ctrl+C before the prompt takes back what came first and nothing after it',
   const keys = [`${TAKEN_BACK}\r`, CTRL_C, `${COMMAND}\r`]
   const { before, output } = await typeAhead(page, keys)
   expect(before).toBe(ShellReadiness.Starting)
-  expect(shownUntilPrinted(output)).toBe(`~ $ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toBe(`~\n❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -144,7 +139,7 @@ test('a startup file gets the display’s answer while typing is held', async ({
   const { before, output } = await typeAhead(page, [`${COMMAND}\r`])
   expect(before).toBe(ShellReadiness.Starting)
   // The kernel may echo the answer first, as `read` turns echo off only after the query.
-  expect(shownUntilPrinted(output)).toContain(`cursor 7;3\n~ $ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toContain(`cursor 7;3\n~\n❯ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })
 
@@ -169,9 +164,9 @@ test('typing on the console as soon as the session runs lands after its prompt',
 }) => {
   await navigate(page, shellUrl('/', ShellMode.Console))
   await typeAtReady(page)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n42\n~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n42\n~\n❯$/)
   const lines = (await screen(page)).split('\n')
-  expect(lines.slice(-3)).toEqual([`~ $ ${COMMAND}`, '42', '~ $'])
+  expect(lines.slice(-5)).toEqual(['~', `❯ ${COMMAND}`, '42', '~', '❯'])
   expect(lines.filter((line) => line.includes(COMMAND))).toHaveLength(1)
   expect(await ran(page)).toBe('run\n')
 })
@@ -182,6 +177,6 @@ test('a shell without a line editor gets early typing once its prompt stands', a
   const { before, readiness, output } = await typeAhead(page, [`${COMMAND}\r`])
   expect(before).toBe(ShellReadiness.Starting)
   expect(readiness).toBe(ShellReadiness.Ready)
-  expect(shownUntilPrinted(output)).toBe(`$ ${COMMAND}\n42\n`)
+  expect(await shownUntilPrinted(output)).toBe(`$ ${COMMAND}\n42\n`)
   expect(await ran(page)).toBe('run\n')
 })

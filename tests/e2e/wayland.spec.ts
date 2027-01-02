@@ -102,7 +102,7 @@ test('failed compositor worker download disconnects waiting and subsequent Wayla
   expect(requests.fetched(COMPOSITOR_WORKER_CHUNK)).toBe(true)
   await expectNoCompositorDom(page)
 
-  await expect.poll(() => screen(page)).toContain('FIRST_DONE\n~ $')
+  await expect.poll(() => screen(page)).toContain('FIRST_DONE\n~\n❯')
 
   // Subsequent guest connects after Wayland teardown and exits immediately instead of hanging.
   await command(page, './wl-shm; echo SECOND_DONE', 'SECOND_DONE')
@@ -148,6 +148,6 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
   await focusWindow(page, desktop, FIRST_TERMINAL)
   await page.keyboard.press('Control+c')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await command(page, 'pwd', '/home/user')
 })

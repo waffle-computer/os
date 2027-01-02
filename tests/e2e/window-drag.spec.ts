@@ -84,7 +84,7 @@ test('Scrolling: a column goes from one end of eight to the other', async ({ pag
   expect(after).toMatchObject({ width: size.width, height: size.height })
   // It still takes keys.
   await page.keyboard.type('echo moved')
-  await expect.poll(() => screen(page)).toMatch(/ \$ echo moved$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯ echo moved$/)
 })
 
 test('Escape puts a window back, and the app below gets no key', async ({ page }) => {
@@ -106,7 +106,7 @@ test('Escape puts a window back, and the app below gets no key', async ({ page }
     await expect(announcement(page)).toHaveText('')
   }
   await page.keyboard.type('true')
-  await expect.poll(() => screen(page)).toMatch(/ \$ true$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯ true$/)
 })
 
 test('a drag that the desktop ends is over, whatever the pointer does after it', async ({

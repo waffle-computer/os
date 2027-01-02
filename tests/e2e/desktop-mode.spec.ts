@@ -292,7 +292,7 @@ test('closing the last window leaves the desktop up', async ({ page }) => {
   const terminal = page.locator(`.wos-win[data-window-kind="${WindowKind.Terminal}"]`)
   await expect(terminal).toHaveCount(1)
   await expect(notice).toBeHidden()
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
   await command(page, 'echo again', 'again')
 })
 
@@ -326,7 +326,7 @@ test('the system menu steps through items by key and closes before a new termina
   await expect.poll(async () => (await snapshot(desktop)).windowIds.length).toBe(2)
   const second = (await snapshot(desktop)).windowIds[1]!
   await expect.poll(async () => (await snapshot(desktop)).focusedId).toBe(second)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
   await command(page, 'echo second', 'second')
 })
 
@@ -385,9 +385,9 @@ test('dismissing a Desktop copy keeps its shell alive and later windows follow t
   await expect(frames).toHaveCount(1)
   const desktop = await loadDesktopModule(other)
   await mirrorReady(other)
-  await expect.poll(() => screen(other)).toContain(`shell=${shell}\n~ $`)
+  await expect.poll(() => screen(other)).toContain(`shell=${shell}\n~\n❯`)
   await command(other, 'echo copy=$$', `copy=${shell}`)
-  await expect.poll(() => screen(page)).toContain(`copy=${shell}\n~ $`)
+  await expect.poll(() => screen(page)).toContain(`copy=${shell}\n~\n❯`)
 
   // A shared terminal remains selectable, but no desktop control can launch a local one.
   const terminal = task(other, 'Terminal')
@@ -457,7 +457,7 @@ test('Desktop shows the full-screen app while a Console follower sees only its s
       windowIds: [FIRST_TERMINAL],
       waylandSurfaces: 0,
     })
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await command(page, 'echo back', 'back')
 })
 

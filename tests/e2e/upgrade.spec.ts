@@ -96,7 +96,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   await expect(cleanBar).toBeVisible({ timeout: 60_000 })
   await cleanBar.locator('[data-action="cancel"]').click()
   await expect(cleanBar).toBeHidden()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   expect((await owner.evaluate((s) => s.status())).held).toEqual([before.generation])
 
   // Fingerprint revalidation: tamper held file while confirm bar is open -> retirement must abort!
@@ -127,7 +127,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   await expect(cleanBar).toBeVisible({ timeout: 60_000 })
   await cleanBar.locator('[data-action="confirm"]').click()
   await expect(cleanBar).toBeHidden()
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
   expect((await owner.evaluate((s) => s.status())).held).toEqual([])
   expect(
     await owner.evaluate(async (s, heldPath) => {
@@ -149,7 +149,7 @@ async function opensByPattern(page: Page) {
   await page.keyboard.press('Enter')
   await expect.poll(() => screen(page)).toContain('in the other file')
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }
 
 test('less opens a file by pattern in a new home and after an upgrade that adds less', async ({

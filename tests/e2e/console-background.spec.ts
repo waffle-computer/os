@@ -14,7 +14,7 @@ const VIEWPORT = { width: 1432, height: 861 }
 const DENSITY = 2
 const BACKGROUND = [0x11, 0x13, 0x1a]
 const CHANNEL_TOLERANCE = 2
-const PROMPT = '~ $'
+const PROMPT = '~\n❯'
 
 interface Copy {
   operation: GlobalCompositeOperation
@@ -47,7 +47,12 @@ async function samplePrompt(page: Page, name: string) {
   await rendered(page)
   const lines = await visibleLines(page)
   const prompt = lines.findLastIndex((line) => line.trimEnd().length > 0)
-  expect(lines[prompt]?.trimEnd()).toBe(PROMPT)
+  expect(
+    lines
+      .slice(prompt - 1, prompt + 1)
+      .map((line) => line.trimEnd())
+      .join('\n'),
+  ).toBe(PROMPT)
   expect(prompt + 1).toBeLessThan(lines.length)
 
   // Capture the composite before reading the live canvas. Transparent cells can still paint black.
@@ -99,13 +104,13 @@ async function checkBackground(page: Page) {
   expect(first.density).toBe(DENSITY)
 
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toMatch(/~ \$\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯\n~\n❯$/)
   await samplePrompt(page, 'After Enter')
 
   // Put one unique prompt on row three. Ctrl+L moves it up two rows, as in the reported frame.
   const header = String.raw`printf '\e[H\e[2Jone\e[48;2;0;0;0m%*s\e[0m\n%s\n' "$((COLUMNS-4))" '' "$BASH_VERSION"`
   await submit(page, header)
-  await expect.poll(() => screen(page)).toMatch(/^one\n\d+\.\d+.*\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/^one\n\d+\.\d+.*\n~\n❯$/)
   const before = await samplePrompt(page, 'Two lines above the prompt')
   expect.soft(before.samples[0]!.rgb, 'Explicit ANSI black').toEqual([0, 0, 0])
   await page.keyboard.press('Control+l')

@@ -3,6 +3,7 @@ import { expect, type Page } from '@playwright/test'
 import { PageLoad, type Owner } from '../../scripts/update-contract'
 import { requiredAssets } from '../required-assets'
 
+export const PROMPT_FILES = /^\/assets\/prompt-files-[\w-]+\.js$/
 export const SELECTED_WALL = 'tokyo-night-1-winding-road'
 export const DEFAULT_WALL = 'tokyo-night-0-liftoff'
 // The picker thumbnail and the full still share the same basename.

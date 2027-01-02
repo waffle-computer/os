@@ -5,18 +5,23 @@ import { current, open, screen } from './workspace'
 
 export { screen }
 
+/** The directory and the editable row of an unwrapped Bash prompt. */
+export async function promptRows(page: Page) {
+  return (await screen(page)).split('\n').slice(-2)
+}
+
 /** Boots Console mode: `/dev/console` fills the stage and shows the boot banner. */
 export async function start(page: Page) {
   await open(page, '/', ShellMode.Console)
   await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }
 
 /** Closes the first Wayland window from its titlebar and waits for the shell prompt. */
 export async function closeWaylandWindow(page: Page): Promise<void> {
   await closeButton(page.locator('.wayland-window').first()).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }
 
 /**
@@ -67,14 +72,14 @@ export async function submit(page: Page, line: string) {
 
 export async function command(page: Page, line: string, output = '') {
   await submit(page, line)
-  const ending = ['~ $ ' + line, output, '~ $'].filter(Boolean).join('\n')
+  const ending = ['~\n❯ ' + line, output, '~\n❯'].filter(Boolean).join('\n')
   await expect.poll(() => screen(page), { timeout: 120_000 }).toContain(ending)
 }
 
 /** The PID of the shell in front. */
 export async function shellPid(page: Page) {
   await submit(page, 'echo shell=$$')
-  const pid = async () => (await screen(page)).match(/\nshell=(\d+)\n~ \$$/)?.[1]
+  const pid = async () => (await screen(page)).match(/\nshell=(\d+)\n~\n❯$/)?.[1]
   await expect.poll(pid).toBeDefined()
   return (await pid())!
 }
@@ -123,7 +128,7 @@ export async function runShellCapture(
     },
     { outPath, errPath, donePath },
   )
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   return result
 }
 
@@ -169,7 +174,7 @@ export async function launched(page: Page, name: string) {
 
 export async function cat(page: Page) {
   await submit(page, 'cat')
-  await expect.poll(() => screen(page)).toMatch(/~ \$ cat$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯ cat$/)
   await launched(page, 'cat')
 }
 

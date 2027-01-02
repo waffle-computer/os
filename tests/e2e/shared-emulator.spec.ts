@@ -101,7 +101,7 @@ test('terminals on one emulator keep their own screens', async ({ page }) => {
   // Enough output to grow the emulator's memory, then modes a full-screen program leaves set.
   await focusWindow(page, desktop, second)
   await submit(page, 'seq 1 100000')
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n99999\n100000\n~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n99999\n100000\n~\n❯$/)
   await submit(page, String.raw`printf '\033[?1049h\033[31msecond'`)
   await expect.poll(() => screen(page)).toContain('second')
 
@@ -131,7 +131,7 @@ test('terminals on one emulator keep their own screens', async ({ page }) => {
   expect(await screen(page)).toBe(pausedA)
   await page.keyboard.press('Enter')
 
-  const tail = (letter: string) => new RegExp(`(^|\\n)${letter}2499\\n${letter}2500\\n~ \\$$`)
+  const tail = (letter: string) => new RegExp(`(^|\\n)${letter}2499\\n${letter}2500\\n~\\n❯$`)
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(tail('a'))
   expect(await screen(page)).not.toContain('b')
   await focusWindow(page, desktop, second)
@@ -144,5 +144,5 @@ test('terminals on one emulator keep their own screens', async ({ page }) => {
   expect(await screen(page)).toMatch(tail('a'))
   await command(page, 'echo still here', 'still here')
   await openTerminalWindow(page, desktop)
-  expect(await screen(page)).toBe('~ $')
+  expect(await screen(page)).toBe('~\n❯')
 })

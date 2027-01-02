@@ -177,14 +177,17 @@ async function terminalIds(page: Page) {
   return desktop.evaluate((d) => d.desktopSnapshot().windowIds)
 }
 
-const PROMPT = '~ $ '
+const INPUT = '❯ '
+const PROMPT = '~\n' + INPUT
 
 /** The terminal shows each of `commands` once, at a prompt and in order, and nothing typed elsewhere. */
 async function expectTyped(page: Page, commands: readonly string[]) {
   const names = commands.map((line) => line.split(' ', 1)[0]!)
   const typed = async () => {
     const lines = (await screen(page)).split('\n')
-    return lines.filter((line) => names.some((name) => line.includes(name)))
+    return lines.flatMap((line, index) =>
+      names.some((name) => line.includes(name)) ? [lines[index - 1] + '\n' + line] : [],
+    )
   }
   // The display may still be drawing the last line when its command has already run.
   await expect.poll(typed).toEqual(commands.map((line) => PROMPT + line))
@@ -244,11 +247,11 @@ async function expectEarlyTyping(page: Page, words: readonly string[]) {
 /** `time true` ran at its prompt: its report follows it, before the next prompt. */
 function expectTimed(text: string) {
   const lines = text.split('\n')
-  const typed = lines.indexOf(`${PROMPT}time true`)
+  const typed = lines.indexOf(`${INPUT}time true`)
   const report = lines.findIndex(
     (line, index) => index > typed && /^real\s+\d+m[\d.]+s$/.test(line),
   )
-  const next = lines.findIndex((line, index) => index > typed && line.startsWith(PROMPT.trimEnd()))
+  const next = lines.findIndex((line, index) => index > typed && line.startsWith(INPUT.trimEnd()))
   expect(typed).toBeGreaterThanOrEqual(0)
   expect(report).toBeGreaterThan(typed)
   expect(next).toBeGreaterThan(report)
@@ -371,7 +374,7 @@ test('a silent startup file gets the keyboard while Ready waits for Bash', async
   await expect(status(page)).toHaveText(STARTING)
   await expect.poll(() => readLines(page, lines), { timeout: 90_000 }).toEqual(['quiet'])
   await expect(status(page)).toHaveText(STARTING)
-  expect(await screen(page)).not.toContain(PROMPT.trimEnd())
+  expect(await screen(page)).not.toContain(INPUT.trimEnd())
   await enter(page, 'again')
   await ready(page)
   expect(await readLines(page, lines)).toEqual(['quiet', 'again'])
@@ -717,7 +720,7 @@ test.describe('during cold follower and IME boot', () => {
     await mirrorReady(other)
     await expect(confirmBar(other, RecoveryBanner.Following)).toBeHidden()
     const pid = await shellPid(page)
-    await expect.poll(() => screen(other)).toContain(`shell=${pid}\n~ $`)
+    await expect.poll(() => screen(other)).toContain(`shell=${pid}\n~\n❯`)
     await command(other, `echo live-$$ >>${LOG}`)
     expect(await logged(page)).toEqual([`live-${pid}`])
     const leader = await current(page)
@@ -738,7 +741,7 @@ test.describe('during cold follower and IME boot', () => {
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Input.imeSetComposition', { text: 'word', selectionStart: 4, selectionEnd: 4 })
     boot.release()
-    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$ echo word$/)
+    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯ echo word$/)
     await enter(page, ` >>${LOG}`)
     await expect.poll(() => logged(page)).toEqual(['word'])
   })

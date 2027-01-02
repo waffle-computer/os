@@ -70,7 +70,7 @@ for (const stage of ['build', 'update', 'retired build', 'retired update']) {
     await expect(page.getByText('Partial frame')).toHaveCount(0)
     const frame = windowFrame(page, FIRST_TERMINAL)
     await expect.poll(async () => errors[0] ?? (await frame.locator('canvas').count())).toBe(1)
-    await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~ \$$/)
+    await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~\n❯$/)
     const field = await frame.locator('textarea').elementHandle()
 
     await retry.evaluate((button: HTMLButtonElement) => button.click())

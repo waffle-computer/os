@@ -20,7 +20,7 @@ async function tap(page: Page, name: string) {
 
 test.beforeEach(async ({ page }) => {
   await open(page)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await expect(keys(page)).toBeVisible()
 })
 
@@ -28,7 +28,7 @@ async function expectRawKeys(page: Page, expected: string) {
   const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
   await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }
 
 test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
@@ -114,17 +114,17 @@ test('Ctrl consumes one letter, preserving IME composition and clipboard content
     element.dispatchEvent(new InputEvent('input', edit))
   })
   await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
-  await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/\^C\n~\n❯$/)
   await page.keyboard.type('wd')
   await tap(page, 'Ctrl')
   await page.keyboard.press('a')
   await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
   await submit(page, 'p')
-  await expect.poll(() => screen(page)).toContain('pwd\n/home/user\n~ $')
+  await expect.poll(() => screen(page)).toContain('pwd\n/home/user\n~\n❯')
   await tap(page, '↑')
   await expect.poll(() => screen(page)).toMatch(/pwd$/)
   await tap(page, 'Ctrl-C')
-  await expect.poll(() => screen(page)).toMatch(/user\n~ \$ pwd\^C\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/user\n~\n❯ pwd\^C\n~\n❯$/)
   await command(page, 'echo c', 'c')
   await button(page, 'Ctrl-D').tap()
   await halted(page)
@@ -158,7 +158,7 @@ test('the touch interrupt cancels a pending reset confirmation and returns to ed
   await expect(bar).toBeVisible()
   await tap(page, 'Ctrl-C')
   await expect(bar).toBeHidden()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await command(page, 'ls', 'safe')
 })
 

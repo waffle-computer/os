@@ -23,6 +23,7 @@ import {
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
+const BASHRC = '.bashrc'
 const CONFIG = '.config'
 const DIRECTORY = `${CONFIG}/btop`
 const PROFILE: HomeDefault = {
@@ -59,7 +60,7 @@ async function openWithoutProfile(page: Page) {
 
 const PROFILE_TREE = {
   home: HOME,
-  paths: [CONFIG, DIRECTORY, PROFILE.path],
+  paths: [BASHRC, CONFIG, DIRECTORY, PROFILE.path],
   mask: Mode.Permissions,
 }
 
@@ -77,13 +78,13 @@ async function permissions({ runtime }: Fixture, { home, paths, mask }: typeof P
   }
 }
 
-test('a fresh home gets one private, guest-editable profile without downloading it', async ({
+test('a fresh home gets private, guest-editable Bash and btop files without downloading them', async ({
   page,
 }) => {
   const requests: string[] = []
   page.context().on('request', (request) => {
     const url = new URL(request.url())
-    if (url.origin === RELEASE_ORIGIN || /home-defaults|btop\.conf/.test(url.pathname))
+    if (url.origin === RELEASE_ORIGIN || /home-defaults|btop\.conf|\.bashrc/.test(url.pathname))
       requests.push(url.origin + url.pathname)
   })
   await open(page)
@@ -98,6 +99,7 @@ test('a fresh home gets one private, guest-editable profile without downloading 
   expect(requests.filter((url) => !allowed.includes(url))).toEqual([])
   const directory = { ...GUEST, kind: Kind.Directory, mode: Mode.Private }
   expect(await owner.evaluate(permissions, PROFILE_TREE)).toEqual([
+    { ...GUEST, kind: Kind.File, mode: 0o600 },
     directory,
     directory,
     { ...GUEST, kind: Kind.File, mode: 0o600 },
@@ -110,7 +112,9 @@ test('a fresh home gets one private, guest-editable profile without downloading 
     .trimEnd()
     .split('\n')
     .filter((name) => name !== `${HOME}/.bash_history`)
-  expect(paths).toEqual(['/home', HOME].concat(PROFILE_TREE.paths.map((path) => `${HOME}/${path}`)))
+  expect(paths.toSorted()).toEqual(
+    ['/home', HOME].concat(PROFILE_TREE.paths.map((path) => `${HOME}/${path}`)),
+  )
   const edit = `command -v btop && cat ${PROFILE.path} && echo edited > ${PROFILE.path}`
   expect(await runShellCapture(page, edit)).toEqual({
     code: 0,
@@ -144,7 +148,7 @@ test('selecting a profile later leaves an existing home and its XDG choice alone
 }) => {
   await openWithoutProfile(page)
   const setup = [
-    `echo 'export XDG_CONFIG_HOME="$HOME/custom"' > .bashrc`,
+    `echo 'export XDG_CONFIG_HOME="$HOME/custom"' > ${BASHRC}`,
     'mkdir -p custom/btop',
     'echo mine > custom/btop/btop.conf',
   ]
@@ -168,7 +172,7 @@ test.describe('warm home reset', () => {
     await open(page)
     const owner = await current(page)
     const files = () => owner.evaluate((s, path) => s.runtime.filesystem.listFiles(path), HOME)
-    expect(await files()).toEqual([`${HOME}/${PROFILE.path}`])
+    expect((await files()).toSorted()).toEqual([`${HOME}/${BASHRC}`, `${HOME}/${PROFILE.path}`])
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')
     await ready(page)

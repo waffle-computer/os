@@ -1,9 +1,9 @@
 import { expect, type Page } from '@playwright/test'
-import { command, screen, start } from './console'
+import { command, promptRows, start } from './console'
 import { current, ready, test } from './workspace'
 
 const line = (page: Page, text: string) =>
-  expect.poll(async () => (await screen(page)).split('\n').at(-1)).toBe(`~ $ ${text}`.trimEnd())
+  expect.poll(() => promptRows(page)).toEqual(['~', `❯ ${text}`.trimEnd()])
 
 async function reload(page: Page) {
   // Files reach the disk a little after they are written.

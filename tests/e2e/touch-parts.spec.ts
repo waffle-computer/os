@@ -60,7 +60,7 @@ test('custom keys share the pre-console field and keep one Bash across row chang
   await old!.evaluate((node) => (node as HTMLButtonElement).click())
   await page.keyboard.type('kept')
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toContain('~ $ echo kept\nkept\n~ $')
+  await expect.poll(() => screen(page)).toContain('~\n❯ echo kept\nkept\n~\n❯')
   await button(page, 'Swap keys').click()
   await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
   await page.keyboard.type('wd')
@@ -69,7 +69,7 @@ test('custom keys share the pre-console field and keep one Bash across row chang
   await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
   await page.keyboard.type('p')
   await button(page, 'Return').tap()
-  await expect.poll(() => screen(page)).toContain('~ $ pwd\n/home/user\n~ $')
+  await expect.poll(() => screen(page)).toContain('~\n❯ pwd\n/home/user\n~\n❯')
   await command(page, 'echo id-$first', 'id-123')
 })
 
@@ -96,7 +96,7 @@ test('touch Ctrl belongs to one shell and the cards of the picker keep inert pic
   await expectFront(page, 'terminal-1')
   await expect(modifier(page)).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('c')
-  await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~\n❯$/)
   await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
   await command(page, 'echo $v', 'one')
   expect(await row(page).boundingBox()).toEqual(bounds)
@@ -110,9 +110,9 @@ test('a Return pressed while loading still belongs to the same console on releas
   await button(page, 'Return').hover()
   await page.mouse.down()
   wasm.release()
-  await expect.poll(() => screen(page)).toMatch(/~ \$ echo held$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯ echo held$/)
   await page.mouse.up()
-  await expect.poll(() => screen(page)).toMatch(/echo held\nheld\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/echo held\nheld\n~\n❯$/)
 })
 
 function endPointer(page: Page) {
@@ -308,7 +308,7 @@ test('a same-boot Console gap retires the Ctrl latch and pending touch', async (
   // Install the real byte-reporting guest before attaching the mirror.
   await raw(page)
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 
   const other = await page.context().newPage()
   await touchConsumer(other, ShellMode.Console)
@@ -360,8 +360,8 @@ test('a same-boot Console gap retires the Ctrl latch and pending touch', async (
     expect(bytes.replaceAll(/size \d+x\d+\s*/g, '').trim()).toBe('120 047 004 121')
   }
   await other.keyboard.press('q')
-  await expect.poll(() => screen(other)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(other)).toMatch(/~\n❯$/)
   await command(other, 'echo resumed-$$', 'resumed-' + pid)
-  await expect.poll(() => screen(page)).toContain(`\nresumed-${pid}\n~ $`)
+  await expect.poll(() => screen(page)).toContain(`\nresumed-${pid}\n~\n❯`)
   expect((await sessionState(page)).bootId).toBe(bootId)
 })

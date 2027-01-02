@@ -62,7 +62,7 @@ export const BOOT_TIMEOUT_MS = 60_000
 export async function ready(page: Page) {
   await expect(page.getByRole('status')).toContainText('Ready', { timeout: BOOT_TIMEOUT_MS })
   await expect(page.getByRole('status')).toContainText('/home/user · OPFS')
-  await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~\n❯$/)
 }
 
 /** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
@@ -247,7 +247,7 @@ export async function watchDownload(page: Page, program: string, shell: string) 
     }, shell)
   return {
     waiting,
-    async interrupt(prompt = /~ \$$/) {
+    async interrupt(prompt = /~\n❯$/) {
       await expect.poll(async () => (await foreground()) && (await waiting()) === 1).toBe(true)
       await page.keyboard.press('Control+c')
       await expect
@@ -272,7 +272,7 @@ export async function reset(page: Page, confirm = true) {
   await bar.locator(`[data-action="${confirm ? 'confirm' : 'cancel'}"]`).click()
   if (!confirm) {
     await expect(bar).toBeHidden()
-    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   }
 }
 

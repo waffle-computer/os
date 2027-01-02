@@ -32,7 +32,7 @@ async function closeWindowUnderPopup(page: Page) {
   await close.press('Enter')
   await expect(frame).toHaveCount(0)
   await expect(page.locator(POPUP)).toHaveCount(0)
-  await expect.poll(() => terminalScreen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => terminalScreen(page)).toMatch(/~\n❯$/)
 }
 
 test('a popup shows the subsurfaces that its first commit brings', async ({ page }) => {
