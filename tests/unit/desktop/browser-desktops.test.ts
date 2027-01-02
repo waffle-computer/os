@@ -181,7 +181,7 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
     expect(side.spaces.current().layout).toBe(LayoutMode.Tiling)
     expect(primary.spaces.current().layout).toBe(first.layout)
     expect(primary.spaces.current().workspaces).toEqual(first.workspaces)
-    side.services.newTerminal()
+    await side.services.newTerminal()
     await Promise.all(side.pending)
     expect(h.app.boots).toHaveLength(1)
     const id = side.wm.engine.focusedId!
@@ -194,7 +194,7 @@ test('a secondary uses the same WM, its own workspace and only its live terminal
     child.close()
     expect(side.signal.aborted).toBe(true)
     expect(side.services.canOpenTerminal()).toBe(false)
-    side.services.newTerminal()
+    await side.services.newTerminal()
     await nextMacrotask()
     expect(primary.spaces.current().windowIds).toContain(id)
     expect(row.hidden).toBe(false)
@@ -337,7 +337,7 @@ test('the follower keeps its output across grant refreshes and loses it when gra
     await nextMacrotask()
     const side = h.views[2]!
     expect(side.services.canOpenTerminal()).toBe(false)
-    side.services.newTerminal()
+    await side.services.newTerminal()
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
     h.mode().following({ extras: [] })
     expect(side.signal.aborted).toBe(false)
@@ -358,7 +358,7 @@ async function focusSecondaryWithMainFullScreen(app: Awaited<ReturnType<typeof s
   const id = wm.engine.focusedId!
   expect(wm.views.executeCommand(main, WmShortcut.ToggleFullscreen, id)).toBe(true)
   const side = await app.attach()
-  side.services.newTerminal()
+  await side.services.newTerminal()
   await Promise.all(side.pending)
   const other = wm.engine.focusedId!
   expect(other).not.toBe(id)
@@ -529,7 +529,7 @@ test('the system menu cannot take a guest from an unfocused, locked or retired d
   try {
     const side = await attach()
     const move = desktops.links(WINDOW_ID)[0]!.move!
-    side.services.newTerminal()
+    await side.services.newTerminal()
     await Promise.all(side.pending)
     expect(wm.engine.focusedId).not.toBe(WINDOW_ID)
     openPanel(wm, Panel.System)

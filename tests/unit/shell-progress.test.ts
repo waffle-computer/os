@@ -82,6 +82,7 @@ function desktopContext(phone = false) {
     bar: new ConfirmBar({ open: () => {}, close: () => {} }),
     signal: h.abort.signal,
     session: () => undefined,
+    commands: () => undefined,
     setTerminalAppearance() {},
     restoreFocus() {},
     newTerminal: () => {

@@ -14,12 +14,12 @@ import {
   type HostCommandWriter,
 } from './host-commands'
 import { DIRECTORY } from './storage'
+import { INIT_PID } from './terminals/login-shell'
 
 export const HOST_SOCKET_DIR = '/run'
 export const HOST_SOCKET_NAME = 'waffle-host.sock'
 export const HOST_SOCKET_PATH = `${HOST_SOCKET_DIR}/${HOST_SOCKET_NAME}`
 
-const INIT_PID = 1
 const GUEST_UID = 1000
 const GUEST_GID = 1000
 const HOST_CREDENTIALS = Object.freeze({ pid: INIT_PID, uid: GUEST_UID, gid: GUEST_GID })
@@ -62,6 +62,7 @@ export const MAX_PENDING_LIFECYCLE_COMMANDS = 64
 const MAX_OUTBOUND_BYTES = 64 * 1024
 const MAX_SEND_CHUNK = 32 * 1024
 const MAX_FRAME_TEXT_CHARS = 16 * 1024
+const LAST_BMP_CODE_POINT = 0xffff
 const READ_CHUNK_BYTES = 4096
 const NEWLINE_BYTE = 0x0a
 const WRITE_DEADLINE_MS = 5_000
@@ -577,13 +578,19 @@ export class HostControlServer {
       type: typeof FrameType.Stdout | typeof FrameType.Stderr,
       text: string,
     ) => {
-      for (let offset = 0; offset < text.length; offset += MAX_FRAME_TEXT_CHARS) {
-        const chunk = text.slice(offset, offset + MAX_FRAME_TEXT_CHARS)
+      let offset = 0
+      while (offset < text.length && !conn.abort.signal.aborted) {
+        let end = Math.min(text.length, offset + MAX_FRAME_TEXT_CHARS)
+        // Each NDJSON frame must decode independently, even across a title's surrogate pair.
+        if (text.codePointAt(end - 1)! > LAST_BMP_CODE_POINT) end--
+        const chunk = text.slice(offset, end)
         const ok = await this.enqueueOutbound(
           conn,
           encode(JSON.stringify({ type, data: chunk }) + '\n'),
         )
         if (!ok) return
+        offset = end
+        if (offset < text.length) await conn.drainDone
       }
     }
     return {
@@ -628,7 +635,7 @@ export class HostControlServer {
     parsed: Record<string, unknown>,
   ): Promise<void> {
     const writer = this.createCommandWriter(conn)
-    const { cmd, argv } = parsed
+    const { cmd, argv, cwd } = parsed
     if (
       typeof cmd !== 'string' ||
       !Array.isArray(argv) ||
@@ -640,7 +647,11 @@ export class HostControlServer {
     }
     const cancelWatch = this.watchCommandCancel(conn)
     try {
-      await dispatchHostCommand(cmd, argv, this.callbacks.commands, writer, conn.abort.signal)
+      await dispatchHostCommand(
+        { cmd, argv, cwd, pid: conn.pid, signal: conn.abort.signal },
+        this.callbacks.commands,
+        writer,
+      )
     } finally {
       await this.flushAndClose(conn)
       await cancelWatch.catch(() => {})

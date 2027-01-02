@@ -4,3 +4,8 @@ export interface NavigationProps {
   state: FilesState
   model: FilesModel
 }
+
+export interface LocationProps {
+  state: FilesState
+  openPath(path: string): void
+}

@@ -1,10 +1,8 @@
 import { createSignal, type Accessor } from 'solid-js'
 import {
-  DismissReason,
   LayoutMode,
   LayoutConst,
   MAIN_OUTPUT,
-  OVERVIEW_LAYER,
   Presentation,
   WmCommandKind as Op,
   WmShortcut,
@@ -138,7 +136,7 @@ export class Workspaces {
   }
   run(...commands: WmCommand[]) {
     if (this.#signal.aborted) return
-    this.#wm.engine.run(commands)
+    this.#wm.views.runUserCommands(commands)
     this.#wm.engine.frame.flush()
   }
   bindLayout(settings: DesktopHost['settings']) {
@@ -160,7 +158,7 @@ export class Workspaces {
         output: this.outputId,
         workspaceId: activeWorkspaceId,
       })
-      this.#wm.engine.run(commands)
+      this.#wm.views.runUserCommands(commands)
     }
     this.#wm.engine.frame.flush()
     initialized.add(this.#wm.engine)
@@ -230,20 +228,9 @@ export class Workspaces {
   focus(target: WindowTarget | string) {
     if (typeof target !== 'string' && !target.current()) return
     const id = typeof target === 'string' ? target : target.id
-    const { windows, layers } = this.currentFrame()
-    const w = windows.get(id)
+    const w = this.currentFrame().windows.get(id)
     if (w?.output !== this.outputId) return
-    const commands: WmCommand[] = [
-      { kind: Op.SelectWorkspace, output: this.outputId, workspaceId: w.workspaceId },
-      { kind: Op.Focus, id },
-    ]
-    if (layers.some((layer) => layer.id === OVERVIEW_LAYER.id))
-      commands.unshift({
-        kind: Op.DismissLayer,
-        id: OVERVIEW_LAYER.id,
-        reason: DismissReason.Owner,
-      })
-    this.run(...commands)
+    this.run(...this.#wm.views.focusCommands(w))
   }
   move(windowId: string, workspaceId: string) {
     if (this.#wm.engine.get(windowId)?.output === this.outputId)

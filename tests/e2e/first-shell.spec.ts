@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { LifecycleEvent } from '../../src/session/host-control'
 import { HaltReason, Phase } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/shell-mode'
@@ -11,7 +12,8 @@ import {
   windowFrame,
 } from './desktop'
 import { desktopNotice, openSystemMenu, systemItem, task } from './desktop-controls'
-import { aroundOpens, BOOT_PACKAGE, openWithoutTerminal } from './early'
+import { aroundOpens, BOOT_PACKAGE } from './early'
+import { Init, openWithInit } from './first-init'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
@@ -27,7 +29,6 @@ import {
   visibleLines,
   waitForReboot,
   WorkspaceProfile,
-  type Fixture,
 } from './workspace'
 
 const WELCOME = 'Waffle OS (wasm32-wasi)'
@@ -67,73 +68,9 @@ async function loginShells(page: Page): Promise<readonly string[]> {
   })
 }
 
-interface HostControl {
-  setBootContext(context: unknown): void
-  readonly lifecycleConn: unknown
-  dropClient(connection: unknown): void
-  readLifecycleLoop(connection: unknown): Promise<void>
-}
-
-/** Runs in the page before the boot: `answer` tells init its terminal, and `drop` cuts it off. */
-function controlInit(session: Fixture) {
-  const services = Reflect.get(session, 'services') as {
-    bindHostControl(...args: unknown[]): Promise<HostControl>
-  }
-  const bind = services.bindHostControl.bind(services)
-  const answered = Promise.withResolvers<void>()
-  let loseReport = false
-  const init = {
-    answer: (dropBeforeReport: boolean) => {
-      loseReport = dropBeforeReport
-      answered.resolve()
-    },
-    drop: () => {},
-  }
-  services.bindHostControl = async (...args) => {
-    services.bindHostControl = bind
-    const control = await bind(...args)
-    const setBootContext = control.setBootContext.bind(control)
-    control.setBootContext = (context) =>
-      void answered.promise.then(setBootContext.bind(null, context))
-    init.drop = () => control.dropClient(control.lifecycleConn)
-    // The registration reply has gone to init. Drop the connection before reading its first report.
-    const read = control.readLifecycleLoop.bind(control)
-    control.readLifecycleLoop = async (connection) => {
-      if (loseReport) return control.dropClient(connection)
-      return read(connection)
-    }
-    return control
-  }
-  return init
-}
-
-/** Opens Desktop mode, where init has no answer yet. */
-async function openBeforeInit(page: Page) {
-  const wasm = await openWithoutTerminal(page)
-  await loaded(page)
-  const session = await current(page)
-  const init = await session.evaluateHandle(controlInit)
-  const around = await aroundOpens(session)
-  const adopted = await around.evaluateHandle((wrap) => {
-    const first = Promise.withResolvers<string | undefined>()
-    wrap(async (open, ...args) => {
-      const port = await open(...args)
-      first.resolve(port?.tty)
-      return port
-    })
-    return () => first.promise
-  })
-  wasm.release()
-  return {
-    firstTty: () => adopted.evaluate((tty) => tty()),
-    answer: (loseReport = false) => init.evaluate(({ answer }, lose) => answer(lose), loseReport),
-    drop: () => init.evaluate(({ drop }) => drop()),
-  }
-}
-
 /** The page answers init only once init stopped waiting and runs its shell on `/dev/console`. */
 async function openWithoutInit(page: Page) {
-  const init = await openBeforeInit(page)
+  const init = await openWithInit(page, Init.Hold)
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
   await expect.poll(() => loginShells(page), { timeout: 60_000 }).toHaveLength(1)
   await init.answer()
@@ -204,7 +141,7 @@ async function gatePrompt(page: Page, { fallback = false } = {}) {
   expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
   if (fallback) {
     await setup.close()
-    const init = await openBeforeInit(page)
+    const init = await openWithInit(page, Init.Hold)
     await expect(log(page)).toContainText('waiting-for-choice', { timeout: 60_000 })
     await init.answer()
     expect(await init.firstTty()).toBe('/dev/console')
@@ -335,10 +272,12 @@ test('an error of the page shows in the bar while the windows cover the stage', 
   await openDesktop(page)
   const session = await current(page)
   await session.evaluate((s) => {
-    s.openExtraTerminal = () => Promise.reject(new Error('Too many terminals'))
+    // Refuse at the first check, even if init already fell back to the console.
+    Object.defineProperty(s, 'terminalOpenError', { value: 'Too many terminals' })
   })
   await page.keyboard.press('Alt+Shift+Enter')
   await expect(confirmBar(page, NOTICE)).toContainText('Too many terminals')
+  await expect(log(page)).toContainText('Too many terminals')
   await expect(page.locator('#console')).toBeHidden()
   await command(page, 'echo typing', 'typing')
 })
@@ -443,11 +382,16 @@ test.describe('init gave up on the page', () => {
   })
 })
 
-test('init lost before it reported leaves the shell where init started it', async ({ page }) => {
-  const init = await openBeforeInit(page)
-  await init.answer(true)
+test('init lost before the page receives its first report leaves the shell where init started it', async ({
+  page,
+}) => {
+  const init = await openWithInit(page, Init.LoseReport)
   await ready(page)
   await expectOneShell(page)
+  expect(await init.lost()).toMatchObject({
+    event: LifecycleEvent.TtyStarted,
+    tty: await init.firstTty(),
+  })
   // This is the terminal that the page named. The system's messages went elsewhere.
   expect(await screen(page)).not.toContain('waffle init: kernel')
   await expect(log(page)).toContainText('waffle init: kernel')
@@ -458,8 +402,7 @@ test('init lost before it reported leaves the shell where init started it', asyn
 })
 
 test('a window goes with its shell after init is lost', async ({ page }) => {
-  const init = await openBeforeInit(page)
-  await init.answer()
+  const init = await openWithInit(page, Init.Reply)
   await ready(page)
   await openTerminalWindow(page, await loadDesktopModule(page))
   await init.drop()

@@ -171,7 +171,7 @@ export function followDesktopFocus(
     if (!id || engine.focusedId === id) return
     const mount = views.mountOf(id)
     if (mount && !mount.inert && mount.contains(doc.activeElement))
-      engine.run([{ kind: WmCommandKind.Focus, id }])
+      views.runUserCommands([{ kind: WmCommandKind.Focus, id }])
   }
   doc.defaultView!.addEventListener('focus', resume, { signal })
 }

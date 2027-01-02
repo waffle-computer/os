@@ -149,6 +149,17 @@ export class Terminals {
     return this.#windows.has(id)
   }
 
+  origin(io: ManagedTerminalPort['io']): string | undefined {
+    for (const term of this.#windows.values()) {
+      if (!term.offer && term.port?.io === io && this.#owns(term)) return term.id
+    }
+  }
+
+  title(id: string) {
+    const number = this.#windows.get(id)?.number
+    return number === undefined ? undefined : TERMINAL_TITLE_PREFIX + number
+  }
+
   /** Focuses the terminal window `id`; returns false when `id` is not a terminal window. */
   focus(id: string, takeFocus = true): boolean {
     const term = this.#windows.get(id)
@@ -439,14 +450,16 @@ export class Terminals {
    * Opens a terminal window on the live boot and focuses it; `null` when it closed before its
    * terminal opened. The window is there at once and takes typing while its terminal opens.
    */
-  open(output = MAIN_OUTPUT): Promise<string | null> {
-    return this.#open(new EarlyInput(), undefined, output)
+  open(output = MAIN_OUTPUT, signal?: AbortSignal): Promise<string | null> {
+    if (signal?.aborted) return Promise.resolve(null)
+    return this.#open(new EarlyInput(), undefined, output, signal)
   }
 
   async #open(
     early: EarlyInput,
     first?: FirstShellPort,
     output = MAIN_OUTPUT,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     const session = this.#options.session()
     if (!session?.canRequestTerminal || !isLive(session, this.#bootId)) {
@@ -460,11 +473,19 @@ export class Terminals {
     const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const term = this.#add({ early, number, title, first }, output, doc, true)
     if (first) this.#handStage(term)
+    const cancel = () => {
+      if (!term.port && this.#owns(term)) this.#remove(term)
+    }
+    if (signal?.aborted) cancel()
+    if (!this.#owns(term)) return null
+    signal?.addEventListener('abort', cancel, { once: true })
     try {
       await this.#start(session, term)
     } catch (error) {
       if (isLive(session, term.bootId)) this.#refused(term, describe(error), errno(error))
       else this.#remove(term)
+    } finally {
+      signal?.removeEventListener('abort', cancel)
     }
     return this.#owns(term) ? term.id : null
   }

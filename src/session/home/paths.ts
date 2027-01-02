@@ -1,3 +1,5 @@
+import { HOME } from '../storage'
+
 export const HOME_PATH = '~'
 const PREFIX = HOME_PATH + '/'
 const names = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -12,6 +14,27 @@ export function validName(name: string) {
     !name.includes('\\') &&
     !name.includes('\0')
   )
+}
+
+/** Translate shell paths to Files paths. The rooted filesystem still checks each lookup. */
+export function homePath(path: string, cwd = HOME): string | undefined {
+  if (!path || /^[a-z][a-z\d+.-]*:/i.test(path)) return
+  if (path === HOME_PATH || path.startsWith(PREFIX)) path = HOME + path.slice(HOME_PATH.length)
+  const absolute = path.startsWith('/') ? path : cwd + '/' + path
+  if (absolute === HOME) return HOME_PATH
+  if (!absolute.startsWith(HOME + '/')) return
+  const parts = [HOME_PATH]
+  for (const name of absolute.slice(HOME.length + 1).split('/')) {
+    if (!name || name === '.') continue
+    if (name === '..' && parts.length === 1) return
+    if (name === '..') {
+      parts.pop()
+      continue
+    }
+    if (!validName(name)) return
+    parts.push(name)
+  }
+  return parts.join('/')
 }
 
 export function child(parent: string, name: string) {

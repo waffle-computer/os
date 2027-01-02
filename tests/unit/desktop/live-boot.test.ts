@@ -70,15 +70,15 @@ test('waits, stops and a missing mirror dismiss loading independently of the sta
     expect(mode.coversSystemLog).toBe(false)
     mode.status(text, true)
     const [, , retry] = h.mountBoot.mock.calls[1]!
-    mode.stopped()
+    h.stage().stopped()
     expect(retry.aborted).toBe(true)
     mode.status(text, true)
     const [, , local] = h.mountBoot.mock.calls[2]!
-    mode.following(undefined)
+    h.stage().follow(undefined)
     expect(local.aborted).toBe(true)
     mode.status(text, true)
     expect(mode.coversSystemLog).toBe(false)
-    mode.following({ extras: [] })
+    h.stage().follow({ extras: [] })
     mode.status(text, true)
     expect(mode.coversSystemLog).toBe(true)
     await h.view.mounted
@@ -86,7 +86,7 @@ test('waits, stops and a missing mirror dismiss loading independently of the sta
     expect(h.mountBoot).toHaveBeenCalledTimes(4)
     const { settings } = h.views[0]!.services
     using dispose = spyOn(settings, 'dispose')
-    mode.stopped()
+    h.stage().stopped()
     expect(dispose).not.toHaveBeenCalled()
     mode.status(text, true)
     expect(mode.coversSystemLog).toBe(true)
@@ -220,7 +220,7 @@ test('a stalled font falls back only after its deadline and still needs the sele
   const h = desktop(() => font.promise)
   try {
     const mode = h.mode()
-    mode.following({ extras: [] })
+    h.stage().follow({ extras: [] })
     jest.advanceTimersByTime(FONT_LOAD_LIMIT_MS)
     await Promise.resolve()
     expect(mode.coversSystemLog).toBe(true)
@@ -269,16 +269,16 @@ test('stopping during decode prevents a late reveal and leaves the next attempt 
   const h = desktop()
   try {
     const mode = h.mode()
-    mode.following({ extras: [] })
+    h.stage().follow({ extras: [] })
     expect(mode.coversSystemLog).toBe(true)
-    mode.stopped()
+    h.stage().stopped()
     expect(mode.coversSystemLog).toBe(false)
     mode.status('Opening workspace', true)
     wallpaper.release()
     await nextMacrotask()
     expect(h.views).toHaveLength(0)
     expect(mode.coversSystemLog).toBe(true)
-    mode.following({ extras: [] })
+    h.stage().follow({ extras: [] })
     await h.view.mounted
     expect(mode.coversSystemLog).toBe(false)
     expect(h.views).toHaveLength(1)

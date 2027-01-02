@@ -27,7 +27,9 @@ interface FilesProps {
   saveFile?: SaveFile
 }
 
-function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
+function Item(
+  props: FilesProps & { entry: FileEntry; begin: Begin; openPath(path: string): void },
+) {
   let button!: HTMLButtonElement
   const canRemove = () => props.model.canRemove(props.entry)
   const canEdit = () => props.model.download !== undefined || props.model.canRename || canRemove()
@@ -56,7 +58,7 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
         class='wf-open'
         title={props.entry.name}
         aria-label={props.entry.name}
-        onClick={() => void props.model.open(props.entry.path)}
+        onClick={() => props.openPath(props.entry.path)}
         ref={(el) => {
           button = el
         }}
@@ -79,7 +81,12 @@ function Item(props: FilesProps & { entry: FileEntry; begin: Begin }) {
   )
 }
 
-export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }) {
+export function FilesApp(
+  props: FilesProps & {
+    canFocusPreview?: () => boolean
+    openPath?(path: string): void
+  },
+) {
   const model = createMemo(() => props.model)
   // Track state fields separately and leave captured entries as immutable snapshots.
   const [state, setState] = createStore<FilesState>(() => model().state, null, { shallow: true })
@@ -104,6 +111,11 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
       setState(() => next)
     })
   })
+
+  function openPath(path: string) {
+    if (props.openPath) return props.openPath(path)
+    void model().open(path)
+  }
 
   function toggle() {
     model().setFilter('')
@@ -151,9 +163,10 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
   return (
     <div class='w-files' onKeyDown={escape}>
       <div class='wf-shell' inert={Boolean(edit())}>
-        <Places model={model()} state={state} />
+        <Places openPath={openPath} state={state} />
         <div class='wf-directory'>
           <Toolbar
+            openPath={openPath}
             model={model()}
             state={state}
             searching={searching()}
@@ -190,7 +203,13 @@ export function FilesApp(props: FilesProps & { canFocusPreview?: () => boolean }
                   }
                 >
                   {(entry) => (
-                    <Item entry={entry()} model={model()} bindItem={props.bindItem} begin={begin} />
+                    <Item
+                      entry={entry()}
+                      openPath={openPath}
+                      model={model()}
+                      bindItem={props.bindItem}
+                      begin={begin}
+                    />
                   )}
                 </For>
               </ul>

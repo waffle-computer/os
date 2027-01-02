@@ -1,5 +1,6 @@
 import { expect, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { FailedLoad } from '../../src/session/load'
+import { TerminalIo } from '../../src/session/terminal-io'
 import { Phase, Wait, type State } from '../../src/session/state'
 import {
   desktopSnapshot,
@@ -617,3 +618,33 @@ test.each([Phase.Ready, Phase.Failed])(
     }
   },
 )
+
+test('a terminal opened by the retained host appears on reattachment', async () => {
+  using fixture = presentationFixture()
+  const { roots, slots, publish, session } = fixture
+  const target = desktopTarget()
+  const host = createShellHost({ roots, target })
+  Object.assign(session, {
+    canRequestTerminal: true,
+    openExtraTerminal: async () => ({
+      io: new TerminalIo(),
+      tty: '/dev/pts/2',
+      generation: 1,
+      async close() {},
+    }),
+  })
+  try {
+    const view = host.attach(slots, target.defaults)
+    await host.start()
+    publish({ phase: Phase.Ready, bootId: 1 })
+    view.dispose()
+    const opened = await openNewTerminal()
+    expect(opened).not.toBeNull()
+    expect(desktopSnapshot()?.focusedId).toBe(opened)
+    host.attach(slots, target.defaults)
+    expect(desktopSnapshot()?.windowIds).toEqual([opened!])
+  } finally {
+    publish({ phase: Phase.Closed })
+    await host.shutdown()
+  }
+})

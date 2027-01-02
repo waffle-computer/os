@@ -1,18 +1,22 @@
 import { createSignal, Errored } from 'solid-js'
 import { render, type JSX } from '@solidjs/web'
+import type { CommandContext, OpenInput, Outcome } from '../commands/contract'
+import { Open } from '../commands/open'
 import { afterWindowExit, LayoutConst, WindowKind, WmCommandKind as Op } from '../wm'
 import {
   App,
+  Panel,
   matchesApp,
   TITLE_HEIGHT,
   type AppName,
   type DesktopHost,
   type Windows,
 } from './contracts'
-import { FilesApp, focusFiles, type BindFileItem } from './files'
+import { FilesApp, focusFiles, type BindFileItem, type FilesModel } from './files'
 import { SettingsApp, SettingsPage, type SettingsPageValue } from './settings'
 import { shortcuts } from './keys'
 import type { Workspaces } from './actions'
+import { launch, type OpenHost } from './open'
 import { ClientFailure } from './client-failure'
 
 interface ClientMount {
@@ -54,10 +58,26 @@ function initialSize({ root, spaces }: Options, app: AppName) {
 export class Clients {
   readonly #mounts = new Map<string, ClientMount>()
   readonly #options: Options
+  readonly #apps: OpenHost
   readonly #page = createSignal<SettingsPageValue>(SettingsPage.Appearance, { equals: false })
 
   constructor(options: Options) {
     this.#options = options
+    const { services, spaces, wm } = options
+    this.#apps = {
+      services,
+      frame: () => spaces.currentFrame(),
+      mountKey: (id) => wm.views.mountKey(id),
+      focus: (id) => spaces.focus(id),
+      showFiles: (model) => this.#files(model),
+      showSettings: () => this.#settings(),
+      selectPage: (name) => {
+        const page = Object.values(SettingsPage).find((value) => value === name)
+        if (!page) return false
+        this.#page[1](page)
+        return true
+      },
+    }
   }
 
   available(app: AppName) {
@@ -75,36 +95,34 @@ export class Clients {
   }
 
   openSettings(page: SettingsPageValue) {
-    this.#page[1](page)
-    this.open(App.Settings)
+    this.#request({ app: App.Settings, page })
   }
 
   open(app: AppName, additional = false) {
-    const { wm, spaces, services, signal } = this.#options
-    if (signal.aborted || (!spaces.primary && app !== App.Terminal)) return
-    const mounted = wm.engine.frame.get().windows
-    const output = spaces.current()
-    const newTerminal = app === App.Terminal && services.canOpenTerminal()
-    const existing = output.liveWindowIds.find((id) => {
-      const window = mounted.get(id)!
-      return (
-        matchesApp(window, app) && (!newTerminal || window.workspaceId === output.activeWorkspaceId)
-      )
-    })
-    if (existing && !(additional && newTerminal)) return spaces.focus(existing)
-    if (newTerminal) return services.newTerminal()
-    if (app === App.Editor) return services.openEditor?.()
-    if (app === App.Settings) return this.#settings()
-    if (app !== App.Files) return
-    const model = services.files()
-    if (!model) return
-    // The guest may have written since boot, even when this disk has no live watch.
-    model.reload()
-    this.mount(
-      app,
+    this.#request({ app, additional })
+  }
+
+  openPath(path: string) {
+    this.#request({ app: App.Files, path })
+  }
+
+  #request(input: OpenInput) {
+    const { signal, services, spaces } = this.#options
+    if (!signal.aborted) void services.dispatch(Open, { ...input, output: spaces.outputId })
+  }
+
+  launch(input: OpenInput, context: CommandContext): Outcome {
+    const current = () => context.current() && !this.#options.wm.isOpen(Panel.Lock)
+    return launch(this.#apps, input, { ...context, current })
+  }
+
+  #files(model: FilesModel) {
+    return this.mount(
+      App.Files,
       (id) => (
         <FilesApp
           model={model}
+          openPath={(path) => this.openPath(path)}
           bindItem={this.#options.bindFileItem}
           canFocusPreview={() => this.#canFocus(id)}
         />
@@ -127,9 +145,10 @@ export class Clients {
 
   #settings() {
     const { services, wm, lock, spaces } = this.#options
-    this.mount(App.Settings, () => (
+    return this.mount(App.Settings, () => (
       <SettingsApp
         model={services.settings}
+        dispatch={services.dispatch}
         prefs={services.prefs}
         cards={services.cards}
         page={this.#page[0]()}
@@ -174,12 +193,16 @@ export class Clients {
       undefined,
       { onError: (error) => console.error(`Could not render ${app}.`, error) },
     )
-    if (signal.aborted) return dispose()
+    if (signal.aborted) {
+      dispose()
+      return
+    }
     this.#mounts.set(id, { root, dispose, focus })
     try {
       wm.views.registerMount(id, root)
       const windowKind = app === App.Terminal ? WindowKind.Terminal : WindowKind.App
       spaces.run({ kind: Op.AddWindow, id, appId: app, windowKind, title: app, committed })
+      return id
     } catch (error) {
       this.closeRequested(id)
       throw error

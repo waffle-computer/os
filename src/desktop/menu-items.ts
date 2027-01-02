@@ -1,3 +1,4 @@
+import { SetTheme } from './preferences/theme-command'
 import { createMemo, createSignal, from } from 'solid-js'
 import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'
@@ -11,7 +12,6 @@ import {
 import { layoutTitles, desktopNumber, layouts, type WindowTarget } from './actions'
 import { App, Panel } from './contracts'
 import { SettingsPage } from './settings'
-import { themes } from './preferences'
 import type { Desktop } from './shell'
 import type { InstalledProgram } from './programs'
 import { ARRANGE_ENTRIES, CardLook, Presentation, WmShortcut } from '../wm'
@@ -55,13 +55,28 @@ function workspaces(d: Desktop, target: WindowTarget | undefined, current: () =>
   return options
 }
 
-export function themeItems(d: Desktop): CommandItem[] {
-  return themes.map((theme) => ({
-    title: theme.name,
-    image: theme.wallpapers[0].thumbnail,
-    hint: d.services.prefs.theme === theme ? 'Current' : '',
-    run: () => d.perform(d.services.settings.chooseTheme(theme)),
-  }))
+function registeredItems(d: Desktop) {
+  const themes: CommandItem[] = []
+  const actions: CommandItem[] = []
+  const { commands, dispatch, prefs } = d.services
+  for (const choice of commands.catalogue.choices(dispatch)) {
+    const theme = choice.id === SetTheme.id
+    const group = theme ? themes : actions
+    group.push({
+      title: choice.title,
+      image: choice.image,
+      keywords: choice.keywords,
+      hint: theme && prefs.theme.name === choice.title ? 'Current' : '',
+      available: choice.available,
+      run: () =>
+        d.perform(
+          Promise.resolve(choice.run()).then((result) => {
+            if (!result.ok) d.notice(result.error)
+          }),
+        ),
+    })
+  }
+  return { themes, actions }
 }
 
 function programItem(
@@ -138,7 +153,7 @@ export function menuItems(d: Desktop, target: string | null) {
         hint: desktopNumber(output.workspaces.findIndex((s) => s.id === w.workspaceId)),
       }
     }),
-    themes: spaces.primary ? themeItems(d) : undefined,
+    ...(spaces.primary ? registeredItems(d) : undefined),
   })
   const commands = createMemo(() => {
     // Recheck the same captured actions when the layout changes under the open launcher.
@@ -184,8 +199,7 @@ function followFileItems(d: Desktop, model: FilesModel, publish: (files: Command
       hint: path,
       run() {
         if (d.signal.aborted || d.services.files() !== model || rows.get(path) !== this) return
-        d.clients.open(App.Files)
-        d.perform(model.open(path))
+        d.clients.openPath(path)
       },
     }
   }

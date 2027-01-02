@@ -40,6 +40,12 @@ const Load = {
 type Load = (typeof Load)[keyof typeof Load]
 type Refresh = typeof Load.Watch | typeof Load.Reload
 
+interface OpenRequest {
+  current(): boolean
+  readonly folder: boolean
+  readonly report?: (message: string) => void
+}
+
 export class FilesModel {
   private readonly listeners = new Set<Listener>()
   private readonly searches = new Set<() => void>()
@@ -143,8 +149,8 @@ export class FilesModel {
     }
   }
 
-  open(path: string) {
-    return this.load(path)
+  open(path: string, request?: OpenRequest) {
+    return this.load(path, Load.Open, request)
   }
 
   reload() {
@@ -332,12 +338,17 @@ export class FilesModel {
     })
   }
 
-  private async load(target: string, mode: Load = Load.Open): Promise<void> {
+  private async load(
+    target: string,
+    mode: Load = Load.Open,
+    open?: OpenRequest,
+  ): Promise<FilesState | undefined> {
     if (this.disposed || this.current.saving) return
     this.preserveRefresh()
     const request = { mode, demand: this.dirty }
     this.loading = request
     this.dirty = undefined
+    const active = () => this.loading === request && (!open || open.current())
     const refresh = mode === Load.Watch || mode === Load.Reload
     const history = mode === Load.Back || mode === Load.Forward
     const folder = history || (refresh && target === this.current.path)
@@ -345,17 +356,19 @@ export class FilesModel {
     try {
       // History contains only folders. Never preview a file that replaced one.
       const file = !folder && (await this.port.kind(target)) === Kind.File
-      if (this.loading !== request) return
+      if (!active()) return
+      if (file && open?.folder) throw new Error('This item is not a folder.')
       const path = file ? target.slice(0, target.lastIndexOf('/')) : target
       const listing = await this.port.list(path)
       listedTarget = true
-      if (this.loading !== request) return
+      if (!active()) return
       const home = path === HOME_PATH ? listing : await this.port.list(HOME_PATH)
-      if (this.loading !== request) return
+      if (!active()) return
       const entries = this.retainEntries(path, listing)
       const preview = file ? await this.preview(entries, target) : undefined
+      if (!active()) return
       const places = await this.places(home, path)
-      if (this.loading !== request) return
+      if (!active()) return
       if (!refresh) this.record(path, mode)
       this.loading = undefined
       this.all = entries
@@ -369,17 +382,23 @@ export class FilesModel {
         ...this.navigation(path, preview),
         error: refresh ? this.current.error : undefined,
       })
+      return this.current
     } catch (error) {
-      if (this.loading !== request) return
+      if (!active()) return
       // A failed Places lookup says nothing about the target folder.
       const invalid = !listedTarget && isInvalidFolder(error)
       if (!refresh) this.preserveRefresh()
+      if (open?.report) {
+        open.report(fileError(error))
+        return
+      }
       if (invalid && history) return this.skipInvalidFolder(mode)
       this.update({ error: fileError(error) })
       if (!refresh || this.loading !== request || target === HOME_PATH) return
       if (target !== this.current.path) return this.load(this.current.path, mode)
       if (invalid) return this.load(HOME_PATH, mode)
     } finally {
+      if (this.loading === request && open && !open.current()) this.preserveRefresh()
       if (this.loading === request) this.loading = undefined
       this.refresh()
     }

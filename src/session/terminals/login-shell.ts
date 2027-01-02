@@ -2,13 +2,13 @@ import type { Runtime } from '@waffle-os/runtime'
 import { decode, names, ROOT_OPTIONS } from '../disk'
 
 const PROC = '/proc'
-const INIT_PID = 1
+export const INIT_PID = 1
 const PID_NAME = /^\d+$/
 /** Fields of `/proc/<pid>/stat` after the name, which may itself hold spaces and brackets. */
 const NAME_END = ') '
 const FIELD_GAP = ' '
 const Field = { State: 0, Parent: 1, Session: 3, Terminal: 4 } as const
-const ZOMBIE = 'Z'
+export const ZOMBIE = 'Z'
 
 const PTS = '/dev/pts'
 /** The major device number of `/dev/pts/N`, whose minor number is N. */
@@ -48,7 +48,10 @@ function parseStat(bytes: Uint8Array): ProcessState {
 }
 
 /** `undefined` once the process is gone. */
-async function processState(files: ProcessFiles, pid: number): Promise<ProcessState | undefined> {
+export async function processState(
+  files: ProcessFiles,
+  pid: number,
+): Promise<ProcessState | undefined> {
   const stat = await files.readFile(`${PROC}/${pid}/stat`)
   return stat && parseStat(stat)
 }

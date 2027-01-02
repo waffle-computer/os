@@ -64,7 +64,7 @@ export function browserDesktops(
     target.stage.ownerDocument.defaultView?.focus()
     if (!active() || !target.current()) return
     const id = wm.engine.frame.get().outputs.get(target.id)?.recentIds[0]
-    if (id) wm.engine.run([{ kind: WmCommandKind.Focus, id }])
+    if (id) wm.views.runUserCommands([{ kind: WmCommandKind.Focus, id }])
   }
 
   function linkTo(

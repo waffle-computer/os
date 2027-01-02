@@ -4,7 +4,9 @@ import Blend from '@lucide/solid/icons/blend'
 import ChevronRight from '@lucide/solid/icons/chevron-right'
 import Droplets from '@lucide/solid/icons/droplets'
 import { createEffect, createMemo, createSignal, For, getOwner, isDisposed, Show } from 'solid-js'
+import type { Dispatch } from '../../commands/contract'
 import { ranges, themes, type Theme, type Wallpaper } from '../preferences'
+import { chooseTheme } from '../preferences/theme-command'
 import { ariaState, Heading, Range, type SettingsView } from './controls'
 import { ThemePreview } from './theme-preview'
 import { Tick } from './tick'
@@ -15,7 +17,7 @@ import './previews.css'
 const featuredCount = 4
 const escapeKey = 'Escape'
 
-export function Appearance(props: SettingsView) {
+export function Appearance(props: SettingsView & { dispatch: Dispatch }) {
   const [error, setError] = createSignal('')
   const [expanded, setExpanded] = createSignal(false)
   const visible = createMemo(() => {
@@ -64,7 +66,7 @@ export function Appearance(props: SettingsView) {
 
   async function pick(theme: Theme) {
     const browsing = expanded()
-    const applied = await choose(() => props.model.chooseTheme(theme))
+    const applied = await choose(() => chooseTheme(props.dispatch, theme))
     if (browsing && applied && props.model.snapshot().theme === theme) back()
   }
 

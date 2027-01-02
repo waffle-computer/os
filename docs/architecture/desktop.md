@@ -16,7 +16,7 @@ The [GitHub command palette](https://docs.github.com/en/get-started/accessibilit
 
 ## Production prerequisites
 
-The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog names runtime 0.0.214. [Release verification](../../scripts/verify-programs.ts) checks the 0.0.215 archive against its own digest and the lockfile.
+The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.46/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog pins runtime 0.0.215. [Release verification](../../scripts/verify-programs.ts) checks the runtime archive against the catalog and lockfile and verifies the hostctl aliases in the image.
 
 Desktop opens the [Wayland display](../../src/session/wayland.ts) before starting PID 1. [Console](console.md) skips that step. Both modes use [the same runtime and Ghostty packages](../../package.json).
 
@@ -102,11 +102,11 @@ An initial Desktop mount failure stops startup before the workspace opens. If a 
 
 The launcher, taskbar, context menus and shortcut guide share available actions. Run installed tools through the guest. Use the context for new terminals, clipboard decisions and power. Followers can type into granted terminals. Only the leader can open terminals, control power or access the disk directly.
 
-Command+P on Mac and Alt+Shift+K elsewhere open one launcher layer. Leave Ctrl+P to Readline. Capture the target before focus moves. After dismissal recheck the mount and command eligibility, then use the keyboard's WM executor. Discard stale actions and search results.
+Command+P on Mac and Alt+Shift+K elsewhere open one launcher layer. Leave Ctrl+P to Readline. Capture the target before focus moves. After dismissal recheck the mount and command eligibility, then dispatch the action through the [desktop catalogue](commands.md). Discard stale actions and search results.
 
 When the leader opens search, read [`Session.listPrograms()`](../../src/session/session.ts) and keep one result per installed executable. Match its name, path and aliases only after the user types. Check the boot and installation again on selection. If the browser provides `clipboard.writeText`, **Copy executable path** copies the displayed canonical path and reports a denied write. Otherwise, **Show executable path** selects the same path in the search field for manual copying. Leave the guest's terminal input and Wayland selection alone.
 
-Launching a selected executable still needs a guest interface. The [PID 1 connection](../../src/session/host-control.ts) accepts `open-tty`, `close-tty` and `shutdown`. Opening a terminal supplies a TTY and generation for a login shell. It has no executable or argument fields. [Host commands](../../src/session/host-commands.ts) go the other way, from the guest to the page, for package management, status, save and reset.
+Launching a selected executable still needs a guest interface. The [PID 1 connection](../../src/session/host-control.ts) accepts `open-tty`, `close-tty` and `shutdown`. Opening a terminal supplies a TTY and generation for a login shell. It has no executable or argument fields. [Host commands](../../src/session/host-commands.ts) go the other way, from the guest to the page, for package management, status, save, reset, and [desktop commands](commands.md).
 
 Keep both bars outside the work area and distinguish pinned, running and focused apps. [Each output](../../src/wm/engine/outputs.ts) owns its viewport, layout and active workspace. Workspaces retain stable IDs, membership, focus history, floating rectangles, tile splits and column widths. Restore membership and selection by stable keys. Keep minimized and inactive clients mounted and inert. The overview reads the WM frame and sends moves. Reuse `WmViews` for drag, resize and phone cards. The engine computes snap hints and drops in work-area coordinates.
 

@@ -2,9 +2,9 @@ import ChevronRight from '@lucide/solid/icons/chevron-right'
 import House from '@lucide/solid/icons/house'
 import { createMemo, For, Show } from 'solid-js'
 import { HOME_PATH } from '../../session/home/files'
-import type { NavigationProps } from './types'
+import type { LocationProps } from './types'
 
-export function Trail(props: NavigationProps) {
+export function Trail(props: LocationProps) {
   const folder = createMemo(() => props.state.path)
   const paths = createMemo(() =>
     folder()
@@ -19,11 +19,7 @@ export function Trail(props: NavigationProps) {
             <Show when={path !== HOME_PATH}>
               <ChevronRight size={12} />
             </Show>
-            <button
-              title={path}
-              aria-label={'Go to ' + path}
-              onClick={() => void props.model.open(path)}
-            >
+            <button title={path} aria-label={'Go to ' + path} onClick={() => props.openPath(path)}>
               {path === HOME_PATH ? <House size={15} /> : <bdi>{path.split('/').at(-1)}</bdi>}
             </button>
           </>

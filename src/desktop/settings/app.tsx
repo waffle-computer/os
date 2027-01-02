@@ -4,6 +4,7 @@ import Palette from '@lucide/solid/icons/palette'
 import PanelsTopLeft from '@lucide/solid/icons/panels-top-left'
 import Terminal from '@lucide/solid/icons/terminal'
 import { createSignal, For, Show } from 'solid-js'
+import type { Dispatch } from '../../commands/contract'
 import type { LayoutModeValue } from '../../wm'
 import type { CardPicker } from '../card-picker'
 import type { shortcuts } from '../keys'
@@ -25,6 +26,7 @@ export const SettingsPage = {
 export type SettingsPageValue = (typeof SettingsPage)[keyof typeof SettingsPage]
 
 interface SettingsProps extends SettingsView {
+  dispatch: Dispatch
   cards: CardPicker
   page: SettingsPageValue
   layout: (layout: LayoutModeValue) => void
@@ -44,7 +46,9 @@ export function SettingsApp(props: SettingsProps) {
   const [page, navigate] = createSignal(() => props.page)
 
   const panels = {
-    [SettingsPage.Appearance]: () => <Appearance model={props.model} prefs={props.prefs} />,
+    [SettingsPage.Appearance]: () => (
+      <Appearance model={props.model} prefs={props.prefs} dispatch={props.dispatch} />
+    ),
     [SettingsPage.Desktop]: () => (
       <Desktop
         model={props.model}

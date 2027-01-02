@@ -7,8 +7,14 @@ import {
 } from '../contract'
 import type { ArrangeReport, RefusalValue } from '../engine/arrange'
 import type { WmEngine } from '../engine/engine'
-import { WmCommandKind, type AddWindowCommand, type ArrangeCommand } from '../engine/commands'
+import {
+  WmCommandKind,
+  type AddWindowCommand,
+  type ArrangeCommand,
+  type WmCommand,
+} from '../engine/commands'
 import { draggable } from '../engine/drop'
+import type { WindowView } from '../engine/frame'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
 import type { Point } from '../engine/geometry'
 import { MAIN_OUTPUT } from '../engine/model'
@@ -119,6 +125,7 @@ export class WmViews {
   /** The one keymap every document's keyboard router dispatches through. */
   readonly keymap: Keymap
   readonly #options: WmViewsOptions
+  #userCommands?: { run: WmEngine['run']; signal: AbortSignal }
   readonly #mounts = new Map<string, HTMLElement>()
   #reserved?: { id: string; mount: HTMLElement }
   readonly #registered = new WeakMap<HTMLElement, Registration>()
@@ -134,6 +141,45 @@ export class WmViews {
   constructor(options: WmViewsOptions) {
     this.#options = options
     this.keymap = new Keymap(options.platform)
+  }
+
+  /** All attached outputs use one command owner for the current boot. */
+  bindUserCommands(run: WmEngine['run'], signal: AbortSignal): void {
+    signal.throwIfAborted()
+    if (this.#userCommands && !this.#userCommands.signal.aborted)
+      throw new Error('Window commands are already bound')
+    const binding = { run, signal }
+    this.#userCommands = binding
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (this.#userCommands === binding) this.#userCommands = undefined
+      },
+      { once: true },
+    )
+  }
+
+  /** Keep compound gestures in one synchronous solve, including during focus effects. */
+  readonly runUserCommands: WmEngine['run'] = (batch) => {
+    const binding = this.#userCommands
+    if (!binding) return this.#options.engine.run(batch)
+    if (!binding.signal.aborted) binding.run(batch)
+  }
+
+  /** Selecting a task can leave the phone overview and switch desktops in one solve. */
+  focusCommands({ id, output, workspaceId }: WindowView): readonly WmCommand[] {
+    const commands: WmCommand[] = []
+    if (this.#options.engine.layers.some((layer) => layer.id === OVERVIEW_LAYER.id))
+      commands.push({
+        kind: WmCommandKind.DismissLayer,
+        id: OVERVIEW_LAYER.id,
+        reason: DismissReason.Owner,
+      })
+    commands.push(
+      { kind: WmCommandKind.SelectWorkspace, output, workspaceId },
+      { kind: WmCommandKind.Focus, id },
+    )
+    return commands
   }
 
   /** How layers above the window manager bind keys on `doc`, once an output is attached there. */
@@ -493,7 +539,7 @@ export class WmViews {
       {
         run: (commands) => {
           if (this.#exclusive.active) return
-          engine.run(commands)
+          this.runUserCommands(commands)
           engine.frame.flush()
         },
         afterRun: (action) => engine.afterRun(action),
@@ -502,11 +548,12 @@ export class WmViews {
         held: (id) => this.#options.onWindowHeld(id),
         takeActivation: (event, hit) =>
           this.#documents.get(root.ownerDocument)?.pointer.takeActivation(event, hit) ?? false,
-        focus: (id, keepLayers) => engine.run([{ kind: WmCommandKind.Focus, id, keepLayers }]),
+        focus: (id, keepLayers) =>
+          this.runUserCommands([{ kind: WmCommandKind.Focus, id, keepLayers }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
         // A window is focused before it fills the output, so it never fills it from behind.
         toggle: (id, state) =>
-          engine.run([
+          this.runUserCommands([
             { kind: WmCommandKind.Focus, id },
             { kind: WmCommandKind.ToggleState, id, state },
           ]),
@@ -550,11 +597,17 @@ export class WmViews {
     new LayerSensor(doc, backgroundLayers(engine, exclusive), this.layerElements, signal, outputId)
     const timers = this.#options.timers ?? windowTimers(doc)
     const windows = this.#pointerWindows(view, signal)
-    const pointer = new PointerSensor(doc, { engine, windows, clock, timers, exclusive }, signal)
+    const { runUserCommands } = this
+    const pointer = new PointerSensor(
+      doc,
+      { engine, windows, clock, timers, exclusive, runUserCommands },
+      signal,
+    )
     const router = new KeyboardRouter(
       doc,
       {
         engine,
+        runUserCommands,
         output: outputId,
         exclusive,
         local: (id) => {

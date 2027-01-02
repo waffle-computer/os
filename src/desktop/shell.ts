@@ -1,6 +1,7 @@
+import { SetTheme, themeCommand } from './preferences/theme-command'
 import { createRoot, createSignal } from 'solid-js'
 import { LayerKind, OVERVIEW_LAYER, WindowKind, WmShortcut, type LayerEntry } from '../wm'
-import { Panel, type DesktopHost, type PanelName, type Windows } from './contracts'
+import { Panel, pinned, type DesktopHost, type PanelName, type Windows } from './contracts'
 import { Workspaces } from './actions'
 import { Clients } from './clients'
 import { onRelease, releaseFocus } from './lifetime'
@@ -88,6 +89,13 @@ export class Desktop {
       }, signal)
       return
     }
+    const { commands } = services
+    commands.applications(
+      () => pinned.filter((app) => this.clients.available(app)),
+      (input, context) => this.clients.launch(input, context),
+      signal,
+    )
+    commands.catalogue.register(SetTheme, themeCommand(services.settings), signal)
     spaces.bindLayout(services.settings)
   }
 
@@ -162,7 +170,10 @@ export class Desktop {
       name === Panel.Commands &&
       this.doc.activeElement?.matches('input, textarea, [contenteditable]')
     if (context || overCards || editing) this.#returnTo = this.#focusOrigin() ?? original
-    if (lock) this.wm.views.setExclusiveInput(this.#layer)
+    if (lock) {
+      this.services.commands.automation.interrupt()
+      this.wm.views.setExclusiveInput(this.#layer)
+    }
     this.#layer.hidden = false
     this.#owned = {
       kind: LayerKind.Launcher,

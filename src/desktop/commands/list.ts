@@ -81,6 +81,7 @@ export interface CommandProviders {
   readonly layouts?: readonly CommandItem[]
   readonly cards?: readonly CommandItem[]
   readonly themes?: readonly CommandItem[]
+  readonly actions?: readonly CommandItem[]
   readonly workspaces?: readonly CommandItem[]
   readonly windows?: readonly CommandItem[]
 }
@@ -138,6 +139,7 @@ export function commandList(providers: CommandProviders): readonly Command[] {
   add(CommandGroup.Apps, CommandIcon.App, providers.apps)
   add(CommandGroup.Settings, CommandIcon.Preference, providers.settings)
   add(CommandGroup.Themes, CommandIcon.Theme, providers.themes)
+  if (providers.actions?.length) add(CommandGroup.System, CommandIcon.Settings, providers.actions)
   if (providers.lock)
     add(CommandGroup.System, CommandIcon.Lock, [{ title: 'Lock screen', run: providers.lock }])
   add(CommandGroup.Windows, CommandIcon.Window, providers.windows)

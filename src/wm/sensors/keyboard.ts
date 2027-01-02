@@ -164,7 +164,7 @@ export class KeyboardRouter implements EventListenerObject {
     if (engine.layers.some(({ id }) => layers.contains(id, field))) return true
     const id = frontClient(field)
     if (id === null || id === engine.focusedId) return true
-    engine.run([{ kind: WmCommandKind.Focus, id }])
+    this.#options.runUserCommands([{ kind: WmCommandKind.Focus, id }])
     // Focus effects can synchronously replace this presentation or the field.
     return (
       engine.focusedId === id &&

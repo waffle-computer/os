@@ -1,3 +1,4 @@
+import { DesktopCommands } from '../../../src/commands/desktop'
 import { expect, mock, spyOn, test } from 'bun:test'
 import { observeControl, observeTaskbar } from '../../../desktop-preview/taskbar-observer'
 import { Panel, type DesktopHost, type Windows } from '../../../src/desktop/contracts'
@@ -169,12 +170,13 @@ test('panel reads skip geometry and follow ownership when the same layer ID reop
     const root = h.root as unknown as HTMLElement
     Object.assign(root.style, { getPropertyPriority: () => '' })
     const layer = doc.createElement('div') as unknown as HTMLElement
+    const commands = new DesktopCommands(wm, h.presentation.signal, () => undefined)
     const desktop = new Desktop(
       root,
       root,
       layer,
       wm,
-      { settings } as DesktopHost,
+      { settings, commands, dispatch: commands.user(h.presentation.signal) } as DesktopHost,
       h.presentation.signal,
     )
     const { spaces } = desktop

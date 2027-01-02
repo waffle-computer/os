@@ -100,3 +100,44 @@ main[data-form-factor='mobile'] #desktop-stage {
   pointer-events: none;
   resize: none;
 }
+
+.wos-automation:not([hidden]) {
+  position: absolute;
+  z-index: var(--wos-panel-level);
+  top: calc(var(--top-bar-h, 36px) + env(safe-area-inset-top) + 8px);
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 24px);
+  padding: 4px 4px 4px 14px;
+  font: 13px/1.4 var(--sans, system-ui);
+  color: var(--fg, white);
+  background: var(--strong, #191a22);
+  box-shadow:
+    inset 0 0 0 1px var(--border, #fff3),
+    0 6px 24px #0003;
+  border-radius: 12px;
+  & button {
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    padding: 0 12px;
+    min-height: 36px;
+    cursor: pointer;
+    background: var(--surface, #ffffff1a);
+    border: 0;
+    border-radius: 8px;
+    &:hover {
+      background: var(--hover, #ffffff30);
+    }
+    &:active {
+      background: var(--hi, #ffffff42);
+    }
+  }
+}
+@media (pointer: coarse) {
+  .wos-automation:not([hidden]) button {
+    min-height: 44px;
+  }
+}
