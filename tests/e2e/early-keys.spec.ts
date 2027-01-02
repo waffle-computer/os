@@ -12,6 +12,7 @@ import {
   softType,
 } from './early'
 import { holdAsset } from './held-asset'
+import { shellOptions } from './shell-options'
 import { current, loaded, test, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
@@ -184,7 +185,8 @@ const pressAll = (page: Page, keys: readonly Press[]) =>
         const press = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
         if (target.dispatchEvent(press) && types(init)) insert(init.key)
         target.dispatchEvent(new KeyboardEvent('keyup', { ...init, bubbles: true }))
-        insert(mark)
+        if (document.activeElement !== target || !insert(mark))
+          throw new Error(`Could not mark the input after ${JSON.stringify(init)}`)
         return press.defaultPrevented
       })
     },
@@ -297,6 +299,8 @@ async function typeTwice<T>(page: Page, labels: readonly string[], type: () => P
 }
 
 test('keys and pastes before there is a terminal send what they send in one', async ({ page }) => {
+  // Use the stock Desktop so the command bar and workspace shortcuts don't take terminal keys.
+  await shellOptions(page, '', '{}')
   const { early, live, keptEarly, keptLive } = await typeTwice(page, LABELS, () => typeAll(page))
   expect(live).toHaveLength(COMPARED)
   expect(early).toEqual(live)
