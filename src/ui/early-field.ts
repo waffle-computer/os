@@ -47,6 +47,8 @@ function createField(doc: Document, standInAttribute?: string): HTMLTextAreaElem
   field.spellcheck = false
   // iOS zooms the page into a focused field with smaller text.
   field.style.fontSize = '16px'
+  // With nowrap, WebKit turns spaces typed into this empty field into nonbreaking spaces.
+  field.style.whiteSpace = 'pre'
   return field
 }
 
