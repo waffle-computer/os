@@ -69,7 +69,7 @@ export class Provisioner {
     return !this.pending.has(unit)
   }
   private idle(unit: Unit, target: Target) {
-    return unit.onDemand && !this.jobs.get(unit)?.has(target)
+    return unit.onDemand && !target.existing && !this.jobs.get(unit)?.has(target)
   }
   private state(unit: Unit) {
     const target = this.pending.get(unit)
@@ -148,7 +148,7 @@ export class Provisioner {
   private scheduleMissing() {
     if (!this.automatic) return
     for (const [unit, target] of this.pending) {
-      if (!unit.onDemand && !target.failure) this.enqueue(unit, target)
+      if (!target.failure && !this.idle(unit, target)) this.enqueue(unit, target)
     }
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))

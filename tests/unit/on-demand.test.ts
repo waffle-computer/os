@@ -2,10 +2,12 @@ import { expect, test } from 'bun:test'
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import { sha256Hex } from '../../scripts/release-pin'
 import { imagePath, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
-import { rooted, stat } from '../../src/session/disk'
+import { encode, rooted, stat } from '../../src/session/disk'
+import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
+import { VALID_ENTRIES } from './fixtures/python-archive'
 import { fixture } from './fixture'
 import { receipt } from './fixtures/receipt'
-import { BLENDER, BLENDER_CONFIG_PATH, dualFamilyImage } from './fixtures/payloads'
+import { BLENDER, BLENDER_CONFIG_PATH, dualFamilyImage, makeUnit } from './fixtures/payloads'
 
 test('lazy payload demand retries, survives reload and retires when omitted from the next image', async () => {
   const { image, py, bl, resources } = dualFamilyImage({ id: '1' })
@@ -84,7 +86,8 @@ test('a large installed program survives a payload upgrade and an edit to its la
     file: { ...bl.unit.file, ...output },
   }
   image.units = [py.unit, unit]
-  const { session, platform, disk } = fixture(image)
+  const app = fixture(image)
+  const { session, platform, disk } = app
   try {
     await session.open()
     await session.installProgram(BLENDER)
@@ -104,9 +107,95 @@ test('a large installed program survives a payload upgrade and an edit to its la
     await rooted(await disk, (root) => editLastByte(root, path, bytes.length))
     platform.image = image
     await session.open()
+    await automaticPass(app)
     expect(await session.status()).toMatchObject({ onDemand: 1, held: [generation] })
+    expect(requests).toBe(1)
   } finally {
     await server.stop(true)
     await session.close()
   }
 }, 60000)
+
+async function automaticPass({ session, boots }: ReturnType<typeof fixture>) {
+  boots.at(-1)!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+  await session.console.ready
+  while ((await session.status()).pending) await Bun.sleep(1)
+}
+
+test('an installed program survives a shared library update and reload before first use', async () => {
+  const first = dualFamilyImage({ id: '5' })
+  const unit = { ...first.bl.unit, onDemand: true as const }
+  first.image.units = [first.py.unit, unit]
+  const app = fixture(first.image)
+  const { session, platform, disk } = app
+  try {
+    await session.open()
+    await session.installProgram(BLENDER)
+    await session.close()
+    const next = dualFamilyImage({
+      id: '6',
+      stdlibEntries: VALID_ENTRIES.concat([['usr/local/lib/python3.15/added.py', 'updated']]),
+      blenderUrl: 'data:,offline',
+      blenderResourcesUrl: 'data:,offline',
+    })
+    const unopened = makeUnit('viewer', 'viewer', '/usr/bin/viewer', [PYTHON_STDLIB_KEY])
+    platform.image = {
+      ...next.image,
+      urls: { ...next.image.urls, viewer: 'data:,offline' },
+      units: [next.py.unit, unit, { ...unopened.unit, onDemand: true }],
+    }
+    await session.open()
+    await automaticPass(app)
+    await session.close()
+    await session.open()
+    const { generation } = await session.status()
+    await session.installProgram(BLENDER)
+    expect(await session.status()).toMatchObject({
+      installed: 2,
+      onDemand: 1,
+      pending: 0,
+      failed: 0,
+      held: [],
+    })
+    await rooted(await disk, async (root) => {
+      const base = imagePath(generation)
+      expect((await root.readFile(base + unit.file.path)).bytes).toEqual(first.bl.bytes)
+      expect((await root.stat(base + unopened.unit.file.path)).pending).toBe(true)
+    })
+  } finally {
+    await session.close()
+  }
+}, 30000)
+
+test('a failed automatic resource update can retry with the verified executable', async () => {
+  const first = dualFamilyImage({ id: '7' })
+  const unit = { ...first.bl.unit, onDemand: true as const }
+  first.image.units = [first.py.unit, unit]
+  const app = fixture(first.image)
+  const { session, platform } = app
+  try {
+    await session.open()
+    await session.installProgram(BLENDER)
+    await session.close()
+    const next = dualFamilyImage({
+      id: '8',
+      blenderEntries: [['config.txt', 'changed']],
+      blenderUrl: 'data:,offline',
+      blenderResourcesUrl: 'data:,corrupt',
+    })
+    platform.image = { ...next.image, units: [next.py.unit, unit] }
+    await session.open()
+    expect(await session.status()).toMatchObject({ pending: 2, onDemand: 0 })
+    await automaticPass(app)
+    expect(await session.status()).toMatchObject({ installed: 1, failed: 1, onDemand: 0 })
+    const { descriptor, dataUrl } = next.resources
+    platform.image.payloads = {
+      ...next.image.payloads,
+      [descriptor.key]: { ...descriptor, url: dataUrl },
+    }
+    await session.installProgram(BLENDER)
+    expect(await session.status()).toMatchObject({ installed: 2, failed: 0, onDemand: 0 })
+  } finally {
+    await session.close()
+  }
+}, 30000)
