@@ -12,7 +12,7 @@
         "@waffle-os/prompt": "https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz",
         "@waffle-os/runtime": "0.0.215",
         "fuzzysort": "4.1.0",
-        "ghostty-webgpu": "0.3.59",
+        "ghostty-webgpu": "0.3.61",
         "smol-toml": "1.9.1",
       },
       "devDependencies": {
@@ -483,7 +483,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.59", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-RVPOJlNL1j+b1CoV6VR4+9PLvOfZ9AW6THTv5jYvwf+ts8Vku+201VHJ/7AJLMFV55javOG+xe/Q3wzQ6aQxfA=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.61", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-UbcHxwqL8Hd1RMbmSr4833r5fUWTkRAopfhbzz6FUVKkvaLO5kRS8OaVplG7fvsyBItSPU/VzRkxBEbd6Y9O+Q=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
 
