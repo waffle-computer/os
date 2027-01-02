@@ -191,16 +191,19 @@ test('a Desktop boot has one shell, and its window shows the welcome text and a 
 /** Boots with a startup file that runs until `open`, so that the first prompt waits for it. */
 async function gatePrompt(page: Page, { fallback = false } = {}) {
   const gate = '/tmp/first-prompt'
-  await openDesktop(page)
+  // Close the setup tab first so the held download belongs to a fresh navigation.
+  const setup = fallback ? await page.context().newPage() : page
+  await openDesktop(setup)
   const wait = `until [ -e ${gate} ]; do sleep 0.05; done`
   // Keep the primary screen behind more than the former 64 KiB replay limit.
   const alternate = String.raw`printf "before-choice\n\e[?1049h%*s\nwaiting-for-choice\n" 65536 ""`
   const startup = fallback ? `${alternate}; ${wait}; printf "\\e[?1049l"` : wait
-  const { code } = await runShellCapture(page, `printf '%s\\n' '${startup}' >~/.bashrc && sync`)
+  const { code } = await runShellCapture(setup, `printf '%s\\n' '${startup}' >~/.bashrc && sync`)
   expect(code).toBe(0)
-  const session = await current(page)
+  const session = await current(setup)
   expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
   if (fallback) {
+    await setup.close()
     const init = await openBeforeInit(page)
     await expect(log(page)).toContainText('waiting-for-choice', { timeout: 60_000 })
     await init.answer()

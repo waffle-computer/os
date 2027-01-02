@@ -17,7 +17,7 @@ export const DESKTOP_RENDERERS = RENDERERS.webgl.concat(
 )
 export const EMULATOR = ['ghostty-vt.wasm', 'bridge.wasm']
 export const RUNTIME = '/@waffle-os/runtime/kernel/page/'
-export const DISPLAY = RUNTIME + 'api/windows/open.ts'
+export const DISPLAY = [RUNTIME + 'api/windows/open.ts', RUNTIME + 'api/pixels/start.ts']
 
 /** The modules that each load imports. */
 export const SOURCES: Record<Owner, readonly string[]> = {

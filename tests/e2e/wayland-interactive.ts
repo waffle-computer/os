@@ -283,7 +283,7 @@ export async function buildWaylandInteractiveGuestWasm(
   (import "runtime_net" "sendmsg" (func $sendmsg (param i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_net" "recvmsg" (func $recvmsg (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "memfd_create" (func $memfd_create (param i32 i32 i32 i32) (result i32)))
-  (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
+  (import "runtime_proc" "pipe2" (func $pipe2 (param i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
@@ -524,7 +524,7 @@ export async function buildWaylandInteractiveGuestWasm(
                     (call $write_fd (i32.const 1) (i32.const 0x00f0) (i32.const 10))
                     (if (i32.ne (i32.load (i32.const 0x012c)) (i32.const 0))
                       (then
-                        (if (i32.eqz (call $pipe (i32.const 0x0180)))
+                        (if (i32.eqz (call $pipe2 (i32.const 0x0180) (i32.const 0)))
                           (then
                             (i32.store (i32.const 0x0c80) (i32.load (i32.const 0x012c)))
                             (call $send_all (local.get $sock) (i32.const 0x0c80) (i32.const ${receiveTemplate.byteLength}) (i32.const 0x0184) (i32.const 1))

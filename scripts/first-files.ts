@@ -48,7 +48,7 @@ export function firstFiles(
   const system = collect(SYSTEM)
   collect(SOURCES[PageLoad.Desktop].concat(SOURCES[PageLoad.Presentation]))
   const pixels = collect(PIXELS)
-  const display = collect([DISPLAY])
+  const display = collect(DISPLAY)
   const renderers = Object.entries(RENDERERS).map(([name, sources]) => {
     return [name, collect(sources, new Set(loaded))] as const
   })

@@ -22,7 +22,7 @@ const PRESENTATION =
 const WINDOWING =
   /\/src\/(?:(?:wm|compositor)\/|session\/wayland\.|terminal\/picture\.|ui\/(?:desktop[.-]|system-log\.|terminals\.|(?:terminal|wayland)-transfer\.|shell\/(?:wm|desktop-[\w-]+|outputs|launcher|default-launcher|top-bar|card-look)\.))/
 const DISPLAY_MODULE =
-  /\/@waffle-os\/runtime\/(?:browser\/(?:display|gpu)\/|kernel\/(?:page\/api\/windows\/|graphics\/(?:calls|connection|sleepers)\.ts))/
+  /\/@waffle-os\/runtime\/(?:browser\/(?:display|gpu)\/|kernel\/(?:page\/api\/(?:windows\/|pixels\/start\.ts)|graphics\/(?:calls|connection|sleepers)\.ts))/
 const RENDERER =
   /^(?:(?:webgl|webgpu|dom|shaders|pixels|shared\/(?:atlas|instances))\/|shared\/(?:fallback|frame-coordinator|font-identity)\.js)/
 
@@ -40,7 +40,7 @@ function desktopRenderer(id: string): boolean {
 }
 
 // Ghostty's selector and the kernel's Windows API are shared. Only their dynamic imports are optional.
-const DEFERRED = [DESKTOP_ENTRY, PRESENTATION_ENTRY, DISPLAY].concat(DESKTOP_RENDERERS, PIXELS)
+const DEFERRED = [DESKTOP_ENTRY, PRESENTATION_ENTRY].concat(DISPLAY, DESKTOP_RENDERERS, PIXELS)
 const LOAD_ENTRIES = Object.values(SOURCES).flat()
 const BACKEND_ORDER = RENDER_CODE + 'shared/backend-order.js'
 

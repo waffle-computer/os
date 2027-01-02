@@ -159,6 +159,7 @@ test.each([
   '/src/terminal/picture.ts',
   '/src/ui/desktop.css',
   RUNTIME + 'kernel/page/api/windows/open.ts',
+  RUNTIME + 'kernel/page/api/pixels/start.ts',
   RUNTIME + 'kernel/graphics/connection.ts',
   RUNTIME + 'kernel/graphics/sleepers.ts',
   RUNTIME + 'browser/display/protocol.ts',
