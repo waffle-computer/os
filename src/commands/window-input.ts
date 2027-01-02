@@ -1,4 +1,4 @@
-import { invalidArguments, isName } from '../session/desktop-options'
+import { invalidArguments, isName } from '../session/commands/desktop-options'
 import { DestinationKind, Direction, Region, type Destination } from '../wm/core'
 import type { PlaceInput, ListInput, FocusInput } from './contract'
 import type { Arguments, Grammar } from './declaration'

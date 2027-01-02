@@ -107,6 +107,12 @@ export function desktop(loadFont?: FontFaceSet['load']) {
     },
   }
   const target = desktopTarget(presentation, { onCardLookChange })
+  const create = target.create
+  let stage: ReturnType<typeof create>
+  target.create = (context) => {
+    stage = create(context)
+    return stage
+  }
   const host = createShellHost({ roots, target, pageKeys: true, onPresentationError: failure })
   const attach = () => {
     mounted = Promise.withResolvers<void>()
@@ -153,6 +159,7 @@ export function desktop(loadFont?: FontFaceSet['load']) {
     failure,
     context: () => context,
     mode: () => mode,
+    stage: () => stage,
     lock: (value = true) => {
       locked = value
     },

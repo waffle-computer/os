@@ -21,7 +21,7 @@ import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
 import { Saves } from './saves'
 import { bootImage } from './boot'
-import type { GuestDispatch } from './desktop-command'
+import type { GuestDispatch } from './commands/desktop-command'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
@@ -40,7 +40,7 @@ import {
   type ClosingSave,
   type Update,
 } from './guest-shutdown'
-import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
+import type { CheckpointResult, StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
 import { DesktopRoots } from './home/open'
 import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
@@ -921,31 +921,14 @@ export class Session {
       )
       signal.throwIfAborted()
 
-      const graphics = desktop
-        ? await this.services.bootWayland(
-            desktop.openWayland,
-            runtime,
-            signal,
-            this.observeLoad,
-            warmup,
-          )
-        : undefined
-      signal.throwIfAborted()
-
-      const bound: { terminals?: LocalTerminals } = {}
-      const hostControl = await this.services.bindHostControl(
-        runtime,
-        commandDelegate(
-          this,
-          this.waiting.signal,
-          () => this.attempt === attempt,
-          () => desktop && bound.terminals,
-        ),
-        (event) => bound.terminals?.lifecycle(event),
-        () => bound.terminals?.disconnected(),
-        signal,
-        warmup?.network,
-      )
+      const { graphics, hostControl, bound } = await this.services.connect(runtime, signal, {
+        session: this,
+        desktop,
+        observeLoad: this.observeLoad,
+        warmup,
+        waiting: this.waiting.signal,
+        current: () => this.attempt === attempt,
+      })
       signal.throwIfAborted()
 
       if (this.mirrored.needsReset) {

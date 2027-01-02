@@ -1,7 +1,7 @@
-import type { ThemeInput } from '../commands/contract'
-import type { Arguments, Grammar } from '../commands/declaration'
-import { isName, invalidArguments } from '../session/desktop-options'
-import { themes } from './preferences'
+import type { ThemeInput } from '../../commands/contract'
+import type { Arguments, Grammar } from '../../commands/declaration'
+import { isName, invalidArguments } from '../../session/commands/desktop-options'
+import { themes } from './index'
 
 export const theme: Grammar<Arguments<ThemeInput>> = {
   usage: 'THEME',

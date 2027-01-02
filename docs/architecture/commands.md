@@ -19,7 +19,7 @@ Use `waffle list` for window IDs, focus, desktops, the layout of each output, an
 
 The window manager keeps its shortcut labels, drag samples, and layout rules. It sends focus and final placement through the catalogue. A gesture that selects a workspace and focuses a window still takes one engine run. Settings checks the pending selection as it writes to storage. The app that opens a path owns the actual read. Files handles implicit paths by default. A trusted host can select Files or Editor with `fileHandler`. An explicit `-a` bypasses that choice.
 
-The [session](../../src/session/host-control.ts) accepts `waffle`, `open`, and `xdg-open` from the existing host socket. It supplies the peer PID from the connection. [Parent lookup](../../src/session/peer-terminal.ts) finds the nearest tracked login shell, even across a detached session or nested PTY. Omitting a window targets that shell's live terminal. Without a match the caller must name a window.
+The [session](../../src/session/host-control.ts) accepts `waffle`, `open`, and `xdg-open` from the existing host socket. It supplies the peer PID from the connection. [Parent lookup](../../src/session/terminals/peer-terminal.ts) finds the nearest tracked login shell, even across a detached session or nested PTY. Omitting a window targets that shell's live terminal. Without a match the caller must name a window.
 
 ## Results
 

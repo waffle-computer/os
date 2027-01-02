@@ -3,7 +3,7 @@ import { Catalogue } from '../../src/commands/catalogue'
 import { Kind, Source, type Caller } from '../../src/commands/contract'
 import type { Command } from '../../src/commands/declaration'
 import { parseCli } from '../../src/commands/cli'
-import { DesktopProgram } from '../../src/session/desktop-command'
+import { DesktopProgram } from '../../src/session/commands/desktop-command'
 import { desktop } from './desktop/live-harness'
 
 const action: Command<string> = {

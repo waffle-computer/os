@@ -105,7 +105,7 @@ test('the shell takes early typing once while the wallpaper still holds back the
     expect(signal.aborted).toBe(true)
     expect(services.files()).toBeUndefined()
     expect(wm.views.mountOf(terminal.id)).toBe(mount)
-    services.newTerminal()
+    await services.newTerminal()
     expect(boot.extraHandles).toHaveLength(1)
     await h.attach().mounted
     const next = h.views[1]!
@@ -114,13 +114,13 @@ test('the shell takes early typing once while the wallpaper still holds back the
     expect(wm.views.mountOf(terminal.id)).toBe(mount)
     expect(boot.extraHandles).toHaveLength(1)
     await Promise.all(next.pending)
-    next.services.newTerminal()
+    await next.services.newTerminal()
     await Promise.all(next.pending)
     expect(boot.extraHandles).toHaveLength(2)
     expect(wm.engine.windowIds).toHaveLength(2)
     expect(wm.engine.focusedId).not.toBe(terminal.id)
     h.lock()
-    next.services.newTerminal()
+    await next.services.newTerminal()
     expect(boot.extraHandles).toHaveLength(2)
     expect(h.mode().toggleOverview()).toBe(false)
     expect(h.failure).not.toHaveBeenCalled()
@@ -181,7 +181,7 @@ test('a live view restores the selected empty desktop and both terminals on thei
     await h.start()
     const { spaces, wm, services, pending } = h.views[0]!
     const first = wm.engine.focusedId!
-    services.newTerminal()
+    await services.newTerminal()
     await Promise.all(pending)
     const second = wm.engine.focusedId!
     expect(second).not.toBe(first)
@@ -258,7 +258,7 @@ test('the live app, layer and system intents reach the attached host only', asyn
     h.view.dispose()
     system.confirmClipboard()
     system.reboot()
-    services.newTerminal()
+    await services.newTerminal()
     expect(power).toHaveBeenCalledTimes(2)
     expect(copy).toHaveBeenCalledTimes(1)
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
@@ -286,7 +286,7 @@ test('followers and a stopped desktop drop local disk, power and launch capabili
     expect(follower.services.programs).toBeUndefined()
     expect(follower.services.canOpenTerminal()).toBe(false)
     expect(follower.services.openEditor).toBeUndefined()
-    follower.services.newTerminal()
+    await follower.services.newTerminal()
     mode.newTerminal()
     expect(h.app.boots[0]!.extraHandles).toHaveLength(1)
     mode.following(undefined)

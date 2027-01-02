@@ -12,7 +12,8 @@ function directWrites(file: string, code: string) {
       const target = code.slice(callee.object.start, callee.object.end)
       const name = callee.property.name
       if (name === 'run' && /(?:^|\.)#?engine$/.test(target)) writes.push(target + '.run')
-      if (name === 'chooseTheme' && file !== 'src/desktop/theme-command.ts') writes.push(name)
+      if (name === 'chooseTheme' && file !== 'src/desktop/preferences/theme-command.ts')
+        writes.push(name)
       if (name === 'newTerminal' && file !== 'src/desktop/live.ts') writes.push(name)
     },
   }).visit(program)

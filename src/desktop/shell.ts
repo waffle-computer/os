@@ -1,4 +1,4 @@
-import { SetTheme, themeCommand } from './theme-command'
+import { SetTheme, themeCommand } from './preferences/theme-command'
 import { createRoot, createSignal } from 'solid-js'
 import { LayerKind, OVERVIEW_LAYER, WindowKind, WmShortcut, type LayerEntry } from '../wm'
 import { Panel, pinned, type DesktopHost, type PanelName, type Windows } from './contracts'

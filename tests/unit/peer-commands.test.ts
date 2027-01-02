@@ -1,6 +1,6 @@
 import { BootOutcomeKind } from '@waffle-os/runtime'
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import type { GuestCommand, TerminalOrigin } from '../../src/session/desktop-command'
+import type { GuestCommand, TerminalOrigin } from '../../src/session/commands/desktop-command'
 import { createMockBootedTerminal, fixture } from './fixture'
 import { useDesktop } from './fixtures/desktop-boot'
 import { localDisplay } from './fixtures/terminal-display'

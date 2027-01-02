@@ -1,6 +1,6 @@
 import { aborted } from './attempt'
 import type { ProgramState } from './catalog'
-import { DesktopProgram, type GuestCommand, type GuestDispatch } from './desktop-command'
+import { DesktopProgram, type GuestCommand, type GuestDispatch } from './commands/desktop-command'
 import type { Confirmation } from './ownership'
 import type { HostConfirmationPort } from './session-contract'
 import type { storageInfo } from './storage'
@@ -67,7 +67,7 @@ export interface HostCommandDelegate {
   triggerReset(): void
 }
 
-interface CommandSession extends Omit<
+export interface CommandSession extends Omit<
   HostCommandDelegate,
   keyof HostConfirmationPort | 'triggerReset' | 'desktop'
 > {
@@ -259,7 +259,7 @@ async function desktopFailure(
   error: string,
   code: number = ExitCode.Error,
 ) {
-  const { cliWords } = await import('./desktop-options')
+  const { cliWords } = await import('./commands/desktop-options')
   if (!cliWords(cmd, argv).json) return writer.error(error, code)
   const result = { ok: false, error, usage: code === ExitCode.Usage || undefined }
   await writer.stdout(JSON.stringify(result) + '\n')

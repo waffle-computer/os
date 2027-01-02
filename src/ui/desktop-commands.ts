@@ -4,7 +4,11 @@ import { DesktopCommands } from '../commands/desktop'
 import { Open } from '../commands/open'
 import { pending } from '../commands/pending'
 import { openTerminal } from '../commands/terminal'
-import type { GuestCommand, GuestDispatch, TerminalOrigin } from '../session/desktop-command'
+import type {
+  GuestCommand,
+  GuestDispatch,
+  TerminalOrigin,
+} from '../session/commands/desktop-command'
 import type { Session } from '../session/session'
 import { MAIN_OUTPUT } from '../wm'
 import { showAutomation } from './automation'

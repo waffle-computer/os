@@ -6,8 +6,10 @@ import type {
 } from '@waffle-os/runtime'
 import type { Attempt } from './attempt'
 import type { Image, Manifest } from './catalog'
-import type { HostCommandDelegate, StatusSnapshot } from './host-commands'
-import { HostControlServer, type InitLifecycleEvent } from './host-control'
+import { commandDelegate, type CommandSession, type StatusSnapshot } from './host-commands'
+import { HostControlServer, type HostControlCallbacks } from './host-control'
+import type { DesktopBoot } from './session-contract'
+import type { LocalTerminals } from './terminals/local-terminals'
 import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
 import { observed, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
@@ -34,6 +36,15 @@ function startRuntimeService<T>(open: () => Promise<T>): Promise<T> {
 
 export interface ServiceWarmup extends WaylandRuntimePrefetch {
   cancel(): void
+}
+
+interface Connection {
+  readonly session: CommandSession
+  readonly desktop?: DesktopBoot
+  readonly observeLoad?: ObserveLoad
+  readonly warmup?: ServiceWarmup
+  readonly waiting: AbortSignal
+  current(): boolean
 }
 
 const SESSION_UNAVAILABLE = 'Session unavailable.'
@@ -107,7 +118,23 @@ export class GuestServices {
     }
   }
 
-  async bootWayland(
+  /** Bind both host ports to this boot before PID 1 can connect to either one. */
+  async connect(runtime: Runtime, signal: AbortSignal, options: Connection) {
+    const { desktop, warmup, session, observeLoad, waiting, current } = options
+    const graphics =
+      desktop && (await this.bootWayland(desktop.openWayland, runtime, signal, observeLoad, warmup))
+    signal.throwIfAborted()
+    const bound: { terminals?: LocalTerminals } = {}
+    const callbacks: HostControlCallbacks = {
+      commands: commandDelegate(session, waiting, current, () => desktop && bound.terminals),
+      onLifecycleEvent: (event) => bound.terminals?.lifecycle(event),
+      onLifecycleDisconnected: () => bound.terminals?.disconnected(),
+    }
+    const hostControl = await this.bindHostControl(runtime, callbacks, signal, warmup?.network)
+    return { graphics, hostControl, bound }
+  }
+
+  private async bootWayland(
     open: typeof openWaylandRuntime,
     runtime: Runtime,
     signal: AbortSignal,
@@ -121,20 +148,13 @@ export class GuestServices {
     return wayland.graphics()
   }
 
-  async bindHostControl(
+  private async bindHostControl(
     runtime: Runtime,
-    commands: HostCommandDelegate,
-    onLifecycleEvent: (event: InitLifecycleEvent) => void,
-    onLifecycleDisconnected: () => void,
+    callbacks: HostControlCallbacks,
     signal: AbortSignal,
     networkPromise?: Promise<RuntimeNetwork>,
   ): Promise<HostControlServer> {
-    const hostControl = await HostControlServer.bind(
-      runtime,
-      { commands, onLifecycleEvent, onLifecycleDisconnected },
-      signal,
-      networkPromise,
-    )
+    const hostControl = await HostControlServer.bind(runtime, callbacks, signal, networkPromise)
     this.hostControlServer = hostControl
     return hostControl
   }

@@ -23,7 +23,7 @@ function start(init: MockLocalClient, tty: MockBootedTerminalHandle, pid: number
 
 async function open(h: Desktop, init: MockLocalClient) {
   const { services, wm, pending } = h.views[0]!
-  services.newTerminal()
+  await services.newTerminal()
   await Promise.all(pending)
   const tty = h.app.boots[0]!.extraHandles.at(-1)!
   expect(JSON.parse((await init.readLine())!)).toEqual({

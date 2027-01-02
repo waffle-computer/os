@@ -1,8 +1,8 @@
-import type { DesktopProgram } from '../session/desktop-command'
+import type { DesktopProgram } from '../session/commands/desktop-command'
 import type { HostCommandWriter } from '../session/host-commands'
 import { Kind, refused, type Outcome, type Result } from './contract'
 import type { Declaration } from './declaration'
-import { cliWords, Flag, invalidArguments } from '../session/desktop-options'
+import { cliWords, Flag, invalidArguments } from '../session/commands/desktop-options'
 import { writeResult } from './cli-output'
 
 const HELP = 'help'

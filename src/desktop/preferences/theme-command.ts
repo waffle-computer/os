@@ -6,9 +6,9 @@ import {
   type Handler,
   type Result,
   type ThemeInput,
-} from '../commands/contract'
-import type { Command } from '../commands/declaration'
-import { themes, type Settings, type Theme } from './preferences'
+} from '../../commands/contract'
+import type { Command } from '../../commands/declaration'
+import { themes, type Settings, type Theme } from './index'
 
 export const SetTheme: Command<ThemeInput> = {
   id: 'set theme',

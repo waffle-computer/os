@@ -1,4 +1,4 @@
-import { DesktopProgram } from '../session/desktop-command'
+import { DesktopProgram } from '../session/commands/desktop-command'
 import { Kind, type OpenInput } from './contract'
 import type { Command } from './declaration'
 

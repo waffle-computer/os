@@ -1,6 +1,6 @@
-import type { TerminalOrigin } from './desktop-command'
-import type { TrackedTerminal } from './terminals/local-terminals'
-import { INIT_PID, processState, ZOMBIE, type ProcessFiles } from './terminals/login-shell'
+import type { TerminalOrigin } from '../commands/desktop-command'
+import type { TrackedTerminal } from './local-terminals'
+import { INIT_PID, processState, ZOMBIE, type ProcessFiles } from './login-shell'
 
 /** A detached child can have no controlling terminal, or a nested PTY of its own. */
 export async function terminalOrigin(

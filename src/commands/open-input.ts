@@ -1,5 +1,5 @@
-import { DesktopProgram } from '../session/desktop-command'
-import { Flag, invalidArguments, isName } from '../session/desktop-options'
+import { DesktopProgram } from '../session/commands/desktop-command'
+import { Flag, invalidArguments, isName } from '../session/commands/desktop-options'
 import { Application, type OpenInput } from './contract'
 import type { Arguments, Grammar } from './declaration'
 

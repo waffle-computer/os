@@ -1,4 +1,4 @@
-import { SetTheme } from './theme-command'
+import { SetTheme } from './preferences/theme-command'
 import { createMemo, createSignal, from } from 'solid-js'
 import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'

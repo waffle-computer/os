@@ -1,5 +1,5 @@
-import type { HostCommandWriter } from './host-commands'
-import type { TerminalIo } from './terminal-io'
+import type { HostCommandWriter } from '../host-commands'
+import type { TerminalIo } from '../terminal-io'
 
 export const DesktopProgram = {
   Waffle: 'waffle',

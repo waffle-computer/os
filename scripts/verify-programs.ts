@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { dependencies } from '../package.json'
 import { BootFamily, payloadKey, SKEL_MOUNT, type Alias } from '../src/session/catalog.ts'
-import { DesktopProgram } from '../src/session/desktop-command.ts'
+import { DesktopProgram } from '../src/session/commands/desktop-command.ts'
 import { HostCommand } from '../src/session/host-commands.ts'
 import { buildImage } from './manifest.ts'
 import {

@@ -2,7 +2,7 @@ import type { BootedSystem, BootedTerminal, RuntimeFileError } from '@waffle-os/
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
 import { notifySafely } from '../announcer'
 import type { Attempt } from '../attempt'
-import type { TerminalOrigin } from '../desktop-command'
+import type { TerminalOrigin } from '../commands/desktop-command'
 import { FirstShell, type FirstShellPort, type FirstWindow } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
@@ -120,7 +120,7 @@ export class LocalTerminals {
   }
 
   async origin(peer: number, signal: AbortSignal): Promise<TerminalOrigin | undefined> {
-    const { terminalOrigin } = await import('../peer-terminal')
+    const { terminalOrigin } = await import('./peer-terminal')
     const lifetime = AbortSignal.any([signal, this.over.signal])
     return terminalOrigin(this.processes, this.terminals, peer, lifetime)
   }

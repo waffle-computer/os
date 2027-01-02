@@ -4,8 +4,8 @@ import { parseCli } from '../../src/commands/cli'
 import { Kind, Source, refused, type Caller } from '../../src/commands/contract'
 import { Settings, themes } from '../../src/desktop/preferences'
 import type { LoadImage } from '../../src/desktop/preferences/images'
-import { chooseTheme, SetTheme, themeCommand } from '../../src/desktop/theme-command'
-import { DesktopProgram } from '../../src/session/desktop-command'
+import { chooseTheme, SetTheme, themeCommand } from '../../src/desktop/preferences/theme-command'
+import { DesktopProgram } from '../../src/session/commands/desktop-command'
 import { installPageGlobals } from './fixtures/page-globals'
 
 const [initial] = themes
