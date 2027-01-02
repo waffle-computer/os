@@ -35,10 +35,24 @@ interface Options {
 
 type Listener = (prefs: Preferences) => void
 
+interface ThemeRequest {
+  readonly signal: AbortSignal
+  current(): boolean
+  applied(before: string, after: string): void
+}
+
+interface Choice {
+  readonly theme: Theme
+  readonly wall: Wallpaper
+  readonly file?: File
+  readonly request?: ThemeRequest
+}
+
 interface PendingWallpaper {
   readonly wall: Wallpaper
   readonly controller: AbortController
   readonly done: Promise<void>
+  readonly request?: ThemeRequest
 }
 
 export class Settings {
@@ -99,12 +113,9 @@ export class Settings {
 
   update(values: Partial<Controls>): void {
     const changes = { ...values }
-    void edit(
-      this.#storage,
-      this.#lifetime.signal,
-      (latest) => controls(changes, latest),
-      () => this.#commit(controls(changes, this.#current)),
-    )
+    void edit(this.#storage, this.#lifetime.signal, (latest) => controls(changes, latest), {
+      settled: () => this.#commit(controls(changes, this.#current)),
+    })
   }
 
   /** A retained stage owns its layout even if another tab saved a newer preference. */
@@ -117,30 +128,27 @@ export class Settings {
   observeLayout(layout: LayoutModeValue): void {
     if (layout === this.#observedLayout || !Object.values(LayoutMode).includes(layout)) return
     this.#observedLayout = layout
-    void edit(
-      this.#storage,
-      this.#lifetime.signal,
-      () => ({ layout }),
-      () => this.#commit({ layout }),
-    )
+    void edit(this.#storage, this.#lifetime.signal, () => ({ layout }), {
+      settled: () => this.#commit({ layout }),
+    })
   }
 
-  async chooseTheme(theme: Theme): Promise<void> {
+  async chooseTheme(theme: Theme, request?: ThemeRequest): Promise<void> {
     if (!themes.includes(theme)) throw new TypeError('Unknown theme')
-    await this.#select(theme, theme.wallpapers[0])
+    await this.#select({ theme, wall: theme.wallpapers[0], request })
   }
 
   async chooseWallpaper(wall: Wallpaper): Promise<void> {
     const { theme, custom } = this.#current
     if (!theme.wallpapers.includes(wall) && (!custom || custom !== wall))
       throw new TypeError('Unknown wallpaper')
-    await this.#select(theme, wall)
+    await this.#select({ theme, wall })
   }
 
   async addWallpaper(file: File): Promise<void> {
     const wall = customImage(file)
     try {
-      await this.#select(this.#current.theme, wall, file)
+      await this.#select({ theme: this.#current.theme, wall, file })
     } finally {
       if (wall !== this.#current.custom) URL.revokeObjectURL(wall.url)
     }
@@ -161,12 +169,17 @@ export class Settings {
     if (custom) URL.revokeObjectURL(custom.url)
   }
 
-  async #select(theme: Theme, wall: Wallpaper, file?: File) {
+  async #select(input: Choice) {
     this.#lifetime.signal.throwIfAborted()
-    if (wall === this.#choice?.wall) return this.#choice.done
+    const { theme, wall, request } = input
+    if (request && (request.signal.aborted || !request.current())) return
+    // A caller that can be stopped cannot own another caller's pending change.
+    if (!request && !this.#choice?.request && wall === this.#choice?.wall) return this.#choice.done
     this.#choice?.controller.abort()
     this.#choice = undefined
-    const choice = this.#request(theme, wall, file)
+    if (request && theme === this.#current.theme && this.#displayed === this.#current.wall)
+      return request.applied(theme.key, theme.key)
+    const choice = this.#request(input)
     this.#choice = choice
     try {
       await choice.done
@@ -175,33 +188,38 @@ export class Settings {
     }
   }
 
-  #request(theme: Theme, wall: Wallpaper, file?: File): PendingWallpaper {
+  #request(input: Choice): PendingWallpaper {
+    const { wall, request } = input
     const pending = this.#restoring
-    if (pending?.wall === wall && !pending.controller.signal.aborted) {
-      this.#restoring = undefined
-      // Share the decode, but check the saved choice from the time of this click.
-      const { controller } = pending
-      const done = this.#choose(controller.signal, theme, wall, file, pending.done)
-      return { controller, wall, done }
-    }
-    const controller = new AbortController()
-    const done = this.#choose(controller.signal, theme, wall, file)
-    return { controller, wall, done }
+    // Share the decode, but check the saved choice from the time of this click.
+    const share = !request && pending?.wall === wall && !pending.controller.signal.aborted
+    if (share) this.#restoring = undefined
+    const controller = share ? pending.controller : new AbortController()
+    const signal = request
+      ? AbortSignal.any([controller.signal, request.signal])
+      : controller.signal
+    const done = this.#choose(signal, input, share ? pending.done : undefined)
+    return { controller, wall, request, done }
   }
 
-  async #choose(
-    signal: AbortSignal,
-    theme: Theme,
-    wall: Wallpaper,
-    file?: File,
-    restoring?: Promise<void>,
-  ) {
+  async #choose(signal: AbortSignal, input: Choice, restoring?: Promise<void>) {
+    const { theme, wall, file, request } = input
     const { selection } = restore(this.#storage)
+    // Losing permission inside the lock is final, even if the screen unlocks before it returns.
+    let pending = true
+    const current = () => {
+      pending &&= !signal.aborted && (!request || request.current())
+      return pending
+    }
+    const apply = () => {
+      pending = false
+      this.#applyChoice(input)
+    }
     try {
       if (file && !this.#load) throw new Error('An image decoder is required')
       if (restoring) await restoring
       else if (wall !== this.#displayed) await this.#load?.(wall.url, signal)
-      if (signal.aborted) return
+      if (!current()) return
       // Another tab may have retired this gallery entry. Re-publish its bytes under a fresh ID.
       const stale = wall === this.#current.custom && this.#source?.id !== selection.image
       const blob = file ?? (stale ? this.#source?.blob : undefined)
@@ -209,17 +227,24 @@ export class Settings {
         theme,
         wall,
         blob,
+        // Commit the visible theme in the same turn as its guarded storage write.
+        guard: request && { current, written: apply },
       })
       if (source && !signal.aborted) this.#source = source
     } catch (error) {
       if (!signal.aborted) throw error
     }
-    if (signal.aborted) return
+    if (current()) apply()
+  }
+
+  #applyChoice({ theme, wall, file, request }: Choice) {
     this.#startup.abort()
     this.#restoreSelected = false
     const previous = this.#current.custom ?? this.#pendingCustom
     this.#pendingCustom = undefined
+    const before = this.#current.theme.key
     this.#commit({ theme, wall, custom: file ? wall : previous })
+    request?.applied(before, theme.key)
     this.#release.resolve()
     if (file && previous) URL.revokeObjectURL(previous.url)
   }

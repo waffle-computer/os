@@ -1,3 +1,4 @@
+import { DesktopCommands } from '../commands/desktop'
 import type { Component } from 'solid-js'
 import { WmCommandKind } from '../wm'
 import { App, Panel, TITLE_HEIGHT, type ClientProps, type DesktopServices } from './contracts'
@@ -21,7 +22,7 @@ function openComponent(
     if (input && d.spaces.phone()) return
     ;(input ?? root).focus({ preventScroll: true })
   }
-  d.clients.mount(
+  return d.clients.mount(
     app,
     (id) => (
       <View
@@ -78,15 +79,23 @@ export function mountDesktop(root: HTMLElement, services: DesktopServices) {
       },
       signal,
     )
+    const commands = new DesktopCommands(wm, signal, () => undefined)
     const host = {
+      commands,
+      dispatch: commands.user(signal),
       cards: cardPicker(wm, signal),
       settings: services.settings,
       prefs: preferenceView(services.settings, signal),
       setTerminalAppearance: services.setTerminalAppearance,
       files: () => services.files,
       canOpenTerminal: () => wm.views.newTerminalAvailable,
-      newTerminal: () => openComponent(d, App.Terminal, services.Terminal),
-      openEditor: () => openComponent(d, App.Editor, services.Editor),
+      newTerminal: () => {
+        openComponent(d, App.Terminal, services.Terminal)
+      },
+      openEditor: (path?: string) => {
+        if (path !== undefined) return null
+        return openComponent(d, App.Editor, services.Editor) ?? null
+      },
       restoreFocus: () => d.clients.focus(wm.engine.focusedId),
     }
     d = mountControls(root, stage, wm, host, signal)

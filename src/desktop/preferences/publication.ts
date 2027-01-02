@@ -19,6 +19,7 @@ interface Choice {
   readonly theme: Theme
   readonly wall: Wallpaper
   readonly blob?: Blob
+  readonly guard?: { current(): boolean; written(): void }
 }
 
 export async function publishChoice(
@@ -26,7 +27,7 @@ export async function publishChoice(
   images: ImageStore,
   signal: AbortSignal,
   expected: Selection,
-  { theme, wall, blob }: Choice,
+  { theme, wall, blob, guard }: Choice,
 ): Promise<StoredImage | undefined> {
   signal.throwIfAborted()
   const candidate = blob && { id: crypto.randomUUID(), blob }
@@ -34,17 +35,23 @@ export async function publishChoice(
   try {
     if (write) await imageAttempt(signal, () => write)
     let conflict = false
-    const previous = await edit(storage, signal, (latest) => {
-      conflict = !sameSelection(latest, expected)
-      if (conflict) return
-      // Returning to the same wallpaper is still a newer choice than a pending upload.
-      return {
-        theme: theme.key,
-        wall: wall.key,
-        image: candidate?.id ?? latest.image,
-        choice: crypto.randomUUID(),
-      }
-    })
+    const previous = await edit(
+      storage,
+      signal,
+      (latest) => {
+        if (guard && !guard.current()) return
+        conflict = !sameSelection(latest, expected)
+        if (conflict) return
+        // Returning to the same wallpaper is still a newer choice than a pending upload.
+        return {
+          theme: theme.key,
+          wall: wall.key,
+          image: candidate?.id ?? latest.image,
+          choice: crypto.randomUUID(),
+        }
+      },
+      guard,
+    )
     if (conflict) throw new Error('Could not save the wallpaper. Another tab changed it.')
     if (!previous && wall.key === CUSTOM) throw new Error('Could not save the wallpaper selection')
     if (!candidate || !previous) return

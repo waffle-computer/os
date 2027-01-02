@@ -1,3 +1,4 @@
+import { Open } from '../commands/open'
 import { createSignal } from 'solid-js'
 import type { MirrorSet, Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
@@ -21,7 +22,7 @@ import {
   type LayerEntry,
   type WmFrame,
 } from '../wm'
-import { Panel, type DesktopHost } from './contracts'
+import { App, Panel, type DesktopHost } from './contracts'
 import { browserDesktops, type BrowserDesktops } from './browser-desktops'
 import { cardPicker } from './card-picker'
 import { FilesModel } from './files/model'
@@ -204,13 +205,16 @@ export class LiveDesktop implements ShellUi {
     const { stage, lifetime } = child
     const services: DesktopHost = {
       desktops,
+      commands: host.commands,
+      dispatch: host.commands.user(lifetime, desktops.id),
       settings: host.settings,
       prefs: host.prefs,
       cards: host.cards,
       files: () => undefined,
       canOpenTerminal: () => !lifetime.aborted && host.canOpenTerminal(),
       newTerminal: () => {
-        if (!lifetime.aborted && host.canOpenTerminal()) this.newTerminal(desktops.id)
+        if (!lifetime.aborted && host.canOpenTerminal())
+          return host.newTerminal(desktops.id, lifetime)
       },
       restoreFocus: () => {
         if (!lifetime.aborted) host.restoreFocus()
@@ -278,7 +282,11 @@ export class LiveDesktop implements ShellUi {
     const power = (mode: PowerModeValue) => {
       if (ctx.active() && canOpenTerminal()) ctx.power(mode, true)
     }
+    const commands = ctx.commands()
+    if (!commands) throw new Error('Desktop commands unavailable')
     const services: DesktopHost = {
+      commands,
+      dispatch: commands.user(signal),
       settings: this.#settings,
       prefs: preferenceView(this.#settings, signal),
       cards: cardPicker(ctx.wm, signal, ctx.onCardLookChange),
@@ -296,8 +304,8 @@ export class LiveDesktop implements ShellUi {
             ),
         ),
       canOpenTerminal,
-      newTerminal: () => {
-        if (canOpenTerminal()) this.newTerminal()
+      newTerminal: (output, pending) => {
+        if (canOpenTerminal()) return this.#openTerminal(output, pending)
       },
       restoreFocus: () => {
         if (!signal.aborted) ctx.restoreFocus()
@@ -319,12 +327,22 @@ export class LiveDesktop implements ShellUi {
   }
 
   newTerminal(output = MAIN_OUTPUT) {
+    const commands = this.ctx.commands()
+    if (!commands || !this.#owner || !this.#controls.has(output) || this.#state.following) return
+    const dispatch = commands.user(this.#owner.signal, output)
+    void dispatch(Open, { app: App.Terminal, additional: true, output })
+  }
+
+  #openTerminal(output = MAIN_OUTPUT, pending?: AbortSignal) {
     const { ctx } = this
     const d = this.#controls.get(output)
     if (!d || this.#state.following || d.activePanel() === Panel.Lock || !ctx.active()) return
     if (!ctx.wm.views.newTerminalAvailable || !ctx.session()?.canRequestTerminal) return
     this.#dismissPanels()
-    if (this.#controls.get(output) === d && ctx.active()) d.perform(ctx.newTerminal(output))
+    if (this.#controls.get(output) !== d || !ctx.active() || pending?.aborted) return
+    const opening = ctx.newTerminal(output, pending)
+    d.perform(opening)
+    return opening
   }
 
   closeRequested(id: string) {

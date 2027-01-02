@@ -24,3 +24,7 @@ export function cliWords(cmd: DesktopProgram, argv: readonly string[]) {
   }
   return { json, words, malformed }
 }
+
+export function isName(value: string | undefined): value is string {
+  return Boolean(value && !value.startsWith('-'))
+}

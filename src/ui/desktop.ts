@@ -45,7 +45,7 @@ export function desktopTarget(presentation?: DesktopPresentation, options: Deskt
 /** The browser driver follows the stage across presentation swaps. */
 export const setLayoutMode = (mode: LayoutModeValue): void => active?.wm.setLayout(mode)
 export const openNewTerminal = (): Promise<string | null> =>
-  active?.terminals.open() ?? Promise.resolve(null)
+  active?.openTerminal() ?? Promise.resolve(null)
 export const moveWaylandWindow = (windowId: string, outputId: string): Promise<boolean> =>
   active?.waylandTransfers.move(windowId, outputId) ?? Promise.resolve(false)
 export const importClipboard = (text: string | null): void =>

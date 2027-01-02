@@ -107,14 +107,20 @@ interface Saved extends Controls, Selection {
   readonly layout: LayoutModeValue
 }
 
-// Keep the shared lock only for the synchronous read, merge and write. The live view
-// belongs to its own tab. It picks up another tab's appearance on the next attachment.
+interface EditEvents {
+  written?(): void
+  settled?(): void
+}
+
+// The lock covers the synchronous update. A guarded change commits with its write.
+// Other controls can settle locally even if the browser denies storage.
 export async function edit(
   storage: StoragePort | null,
   signal: AbortSignal,
   change: (latest: Saved) => Partial<Saved> | undefined,
-  settled?: () => void,
+  events?: EditEvents,
 ): Promise<Selection | undefined> {
+  let written = false
   function publish() {
     if (!storage || signal.aborted) return
     const { current, selection } = validated(storage.getItem(KEY))
@@ -122,6 +128,8 @@ export async function edit(
     const patch = change(latest)
     if (!patch) return
     storage.setItem(KEY, JSON.stringify({ ...latest, ...patch }))
+    written = true
+    events?.written?.()
     return selection
   }
   try {
@@ -129,10 +137,11 @@ export async function edit(
     const locks = globalThis.navigator?.locks
     if (locks) return await locks.request(KEY, { signal }, publish)
     return publish()
-  } catch {
+  } catch (error) {
+    if (written) throw error
     // Sandboxed pages and browsers with storage disabled retain local controls.
     return
   } finally {
-    if (!signal.aborted) settled?.()
+    if (!signal.aborted) events?.settled?.()
   }
 }

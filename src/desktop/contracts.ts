@@ -1,3 +1,5 @@
+import { Application as App, type Dispatch } from '../commands/contract'
+import type { DesktopCommands } from '../commands/desktop'
 import type { Component } from 'solid-js'
 import type { ShellWm, TerminalAppearance } from '../ui'
 import { WindowKind, type LayoutModeValue, type WindowView } from '../wm'
@@ -7,13 +9,9 @@ import type { FilesModel } from './files'
 import type { Settings, Preferences } from './preferences'
 import type { InstalledProgram } from './programs'
 
-export const App = {
-  Terminal: 'Terminal',
-  Files: 'Files',
-  Editor: 'Editor',
-  Settings: 'Settings',
-} as const
+export { App }
 export type AppName = (typeof App)[keyof typeof App]
+export type FileHandler = typeof App.Files | typeof App.Editor
 export const pinned = Object.values(App)
 export const TITLE_HEIGHT = 36
 
@@ -47,6 +45,8 @@ export type Windows = Pick<
 
 /** What the controls may do on an already presented output. */
 export interface DesktopHost {
+  readonly commands: DesktopCommands
+  readonly dispatch: Dispatch
   readonly desktops?: BrowserDesktops
   readonly cards: CardPicker
   readonly settings: Settings
@@ -54,8 +54,9 @@ export interface DesktopHost {
   files(): FilesModel | undefined
   programs?(): readonly InstalledProgram[]
   canOpenTerminal(): boolean
-  newTerminal(): void
-  openEditor?(): void
+  newTerminal(output?: string, signal?: AbortSignal): Promise<string | null> | void
+  openEditor?(path?: string, signal?: AbortSignal): string | null | Promise<string | null>
+  fileHandler?(path: string, signal: AbortSignal): FileHandler | Promise<FileHandler>
   progress?(): string
   restoreFocus(): void
   setTerminalAppearance?(appearance: TerminalAppearance): void

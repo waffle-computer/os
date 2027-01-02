@@ -6,6 +6,7 @@ interface Metadata {
   readonly kind: Kind
   readonly aliases?: readonly string[]
   readonly usage: string
+  details?(): string
   readonly aliasUsage?: Readonly<Record<string, string>>
 }
 

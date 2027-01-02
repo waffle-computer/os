@@ -1,3 +1,4 @@
+import { chooseTheme } from './theme-command'
 import { createMemo, createSignal, from } from 'solid-js'
 import { CARD_LOOK_LABELS } from '../ui/shell/card-look'
 import { appIcons } from './icons'
@@ -60,7 +61,7 @@ export function themeItems(d: Desktop): CommandItem[] {
     title: theme.name,
     image: theme.wallpapers[0].thumbnail,
     hint: d.services.prefs.theme === theme ? 'Current' : '',
-    run: () => d.perform(d.services.settings.chooseTheme(theme)),
+    run: () => d.perform(chooseTheme(d.services.dispatch, theme)),
   }))
 }
 
@@ -184,8 +185,7 @@ function followFileItems(d: Desktop, model: FilesModel, publish: (files: Command
       hint: path,
       run() {
         if (d.signal.aborted || d.services.files() !== model || rows.get(path) !== this) return
-        d.clients.open(App.Files)
-        d.perform(model.open(path))
+        d.clients.openPath(path)
       },
     }
   }

@@ -1,3 +1,4 @@
+import { BootCommands } from './desktop-commands'
 import { PageLoad } from '../../scripts/update-contract'
 import { CompositorHost } from '../compositor/host'
 import { FailedLoad } from '../session/load'
@@ -49,6 +50,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
   #ui?: ShellUi
   #log?: SystemLog
   #bootId?: number
+  #commands?: BootCommands
   #following: ShellUiContext['following']
   #compositor?: CompositorHost
   #compositorGeneration = 0
@@ -107,6 +109,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     const ui = presentation ? presentation.mount(context) : new DesktopUi(context)
     signal.throwIfAborted()
     this.#ui = ui
+    this.#commands?.present(signal)
     signal.addEventListener(
       'abort',
       () => {
@@ -160,16 +163,19 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
       bar: page.bar,
       signal,
       session: () => (signal.aborted ? undefined : this.#localSession()),
+      commands: () => (signal.aborted ? undefined : this.#commands?.commands),
       setTerminalAppearance: (appearance) => {
         if (!signal.aborted) page.setTerminalAppearance(appearance)
       },
       restoreFocus: () => {
         if (!signal.aborted && page.enabled()) this.restoreFocus()
       },
-      newTerminal: (output) =>
-        !signal.aborted && this.#localSession()?.canRequestTerminal
-          ? terminals.open(output)
-          : Promise.resolve(null),
+      newTerminal: (output, pending) => {
+        if (signal.aborted || !this.#localSession()?.canRequestTerminal)
+          return Promise.resolve(null)
+        if (!this.presentation) return this.openTerminal(output)
+        return terminals.open(output, pending)
+      },
       confirmClipboard: () => {
         if (!signal.aborted) void this.#compositor?.confirmPendingClipboardExport()
       },
@@ -227,6 +233,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
   booted(bootId: number): void {
     this.#bootId = bootId
     this.terminals.newBoot(bootId)
+    this.#beginCommands()
     void this.#startCompositor()
     // A presenter can hand off the early field before hiding the log. Admission belongs
     // to this boot even if there is no presenter, or it retires during the handoff.
@@ -243,7 +250,23 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
     }
   }
 
+  #beginCommands() {
+    this.#commands?.dispose()
+    this.#commands = new BootCommands(
+      this.page,
+      this.wm,
+      this.terminals,
+      () => this.#localSession(),
+      !this.presentation,
+    )
+  }
+
+  openTerminal(output?: string) {
+    return this.#commands?.newTerminal(output) ?? Promise.resolve(null)
+  }
+
   follow(mirrors: MirrorSet | undefined): void {
+    if (!this.#following) this.#beginCommands()
     this.#following = { mirrors }
     this.terminals.follow(mirrors)
     this.#notify((ui) => ui.following(mirrors))
@@ -252,6 +275,8 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
 
   stopped(): void {
     this.#bootId = undefined
+    this.#commands?.dispose()
+    this.#commands = undefined
     this.terminals.forgetFirst()
     this.#stopCompositor()
     if (this.#following) this.terminals.leaveFollowing()
@@ -264,6 +289,7 @@ export class DesktopStage implements Stage<DesktopParts>, ShellWmCallbacks {
   }
 
   dispose(): void {
+    this.#commands?.dispose()
     this.#stopCompositor()
     if (this.#following) this.terminals.leaveFollowing()
     this.terminals.dispose()

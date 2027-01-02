@@ -1,3 +1,4 @@
+import type { DesktopCommands } from '../../commands/desktop'
 import { modeEditor } from './controls'
 import type { DesktopModeParts, ShellAvailability } from './parts'
 import type { MirrorSet, Session } from '../../session/session'
@@ -40,10 +41,11 @@ export interface ShellUiContext {
   readonly signal: AbortSignal
   /** The current local boot only. Detached presenters and followers have no workspace. */
   session(): Session | undefined
+  commands(): DesktopCommands | undefined
   setTerminalAppearance(appearance?: TerminalAppearance): void
   restoreFocus(): void
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
-  newTerminal(output?: string): Promise<string | null>
+  newTerminal(output?: string, pending?: AbortSignal): Promise<string | null>
   confirmClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void

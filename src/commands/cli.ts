@@ -20,7 +20,8 @@ function usage(command: Declaration) {
     const suffix = command.aliasUsage?.[name] ?? command.usage
     return (name + ' ' + suffix).trimEnd()
   })
-  return '  ' + choices.join(' or ') + '   ' + command.title
+  const summary = '  ' + choices.join(' or ') + '   ' + command.title
+  return command.details ? summary + '\n    ' + command.details() : summary
 }
 
 function help(declarations: readonly Declaration[]): Invocation {

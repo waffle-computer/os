@@ -11,9 +11,9 @@ import { createMemo, For, Show } from 'solid-js'
 import { Filter } from './filter'
 import { Sort, View } from './list'
 import { Trail } from './trail'
-import type { NavigationProps } from './types'
+import type { LocationProps, NavigationProps } from './types'
 
-interface ToolbarProps extends NavigationProps {
+interface ToolbarProps extends NavigationProps, LocationProps {
   searching: boolean
   toggle(): void
   searchRef(button: HTMLButtonElement): void
@@ -54,7 +54,10 @@ export function Toolbar(props: ToolbarProps) {
       >
         <RefreshCw size={16} />
       </button>
-      <Show when={props.searching} fallback={<Trail model={props.model} state={props.state} />}>
+      <Show
+        when={props.searching}
+        fallback={<Trail openPath={props.openPath} state={props.state} />}
+      >
         <Filter model={props.model} state={props.state} />
       </Show>
       <Show
