@@ -5,6 +5,7 @@ import wabt from 'wabt'
 const EINTR = 27
 const EIO = 29
 const SIGWINCH = 28
+const SIGNAL_INFO_BYTES = 24
 const TIOCGWINSZ = 0x5413
 const source = readFileSync(new URL('../e2e/raw.wat', import.meta.url), 'utf8')
 const wat = (await wabt()).parseWat('raw.wat', source)
@@ -66,7 +67,8 @@ function terminal(writeResults: readonly (number | undefined)[], paste?: string,
     return 0
   }
 
-  function interrupted() {
+  function claim_signal(info: number) {
+    if (signal) new Uint8Array(memory.buffer, info, SIGNAL_INFO_BYTES).fill(0)
     const pending = signal
     signal = 0
     return pending
@@ -74,7 +76,7 @@ function terminal(writeResults: readonly (number | undefined)[], paste?: string,
 
   const instance = new WebAssembly.Instance(guest, {
     wasi_snapshot_preview1: { fd_read, fd_write },
-    runtime_proc: { tty_ioctl, interrupted, signal: () => 0, process_id: () => 1, kill: () => 0 },
+    runtime_proc: { tty_ioctl, claim_signal, signal: () => 0, process_id: () => 1, kill: () => 0 },
   })
   memory = new DataView((instance.exports.memory as WebAssembly.Memory).buffer)
   return {
