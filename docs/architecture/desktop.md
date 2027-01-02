@@ -16,9 +16,9 @@ The [GitHub command palette](https://docs.github.com/en/get-started/accessibilit
 
 ## Production prerequisites
 
-The [release pin](../../scripts/release-pin.ts) requires catalog schema 6 and host interface 11. On 27 December the verified [programs-v0.0.43 catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json) supplied schema 5 and interface 10. The [pinned runtime](../../package.json) `0.0.211` also used interface 10. Pin matching published programs and runtime together and update the lockfile. Verify archives, [fork receipts](../../scripts/manifest.ts), strict package types, test filesystem `fillPending` and Worker isolation.
+The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog names runtime 0.0.214. [Release verification](../../scripts/verify-programs.ts) checks the 0.0.215 archive against its own digest and the lockfile.
 
-The local host 11 trial verified archives for 48 rebuilt programs. Separate runs reached Bash and saved files across reload and tab handoff. The integrated Chromium boot stopped at [`createReadRectsPort`](https://github.com/waffle-computer/kernel/blob/bfc70212c69b13ccd458c04b204db54513721c76/packages/waffle/kernel/page/api/windows.ts#L59). Desktop requires this Wayland setup before PID 1. [Console](console.md) skips the display entirely. Verify rectangle reads, descriptor transfer, memfd, pipes, shared mappings and graphics on the candidate release. Keep the display path enabled.
+Desktop opens the [Wayland display](../../src/session/wayland.ts) before starting PID 1. [Console](console.md) skips that step. Both modes use [the same runtime and Ghostty packages](../../package.json).
 
 ### Fastfetch's system default
 
