@@ -39,7 +39,10 @@ export function workerBundles(onBundle: (bundle: Rolldown.OutputBundle) => void)
       if (!program) return
       // The admitter, shared mapping code and Vite's stub all import Worker helpers.
       const test = (id: string) =>
-        id === BROWSER_EXTERNAL || id.endsWith(PROGRAM) || id.endsWith(ADMIT) || id.endsWith(EXCHANGE)
+        id === BROWSER_EXTERNAL ||
+        id.endsWith(PROGRAM) ||
+        id.endsWith(ADMIT) ||
+        id.endsWith(EXCHANGE)
       return { ...options, codeSplitting: { groups: [{ name: 'worker', test }] } }
     },
     // Give the lazy client its own copies of the utility imports it shares with the Worker.

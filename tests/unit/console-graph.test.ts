@@ -110,7 +110,15 @@ function fixture() {
     [GRAPHICS]: asset(GRAPHICS),
     [CSS]: asset(CSS),
   }
-  for (const name of ['ghostty-vt', 'bridge', 'wafflify', 'kernel', 'kernel-lanes', 'exchange', 'canvas-compose']) {
+  for (const name of [
+    'ghostty-vt',
+    'bridge',
+    'wafflify',
+    'kernel',
+    'kernel-lanes',
+    'exchange',
+    'canvas-compose',
+  ]) {
     const file = 'assets/' + name + '-hash.wasm'
     bundle[file] = asset(file, name + '.wasm')
   }

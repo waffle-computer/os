@@ -200,7 +200,11 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
 type BootFixture = Awaited<ReturnType<typeof bootUnitsFixture>>
 const windowCallbacks = () => ({ output: localDisplay(), onExited() {} })
 
-async function endFirstShell({ hostHubs, session, boots }: BootFixture, failed: boolean, display: ReturnType<typeof firstDisplay>['display']) {
+async function endFirstShell(
+  { hostHubs, session, boots }: BootFixture,
+  failed: boolean,
+  display: ReturnType<typeof firstDisplay>['display'],
+) {
   const peer = hostHubs[0]!.connect({ pid: 1, generation: 1 })
   peer.send('{"role":"init-lifecycle"}\n')
   await peer.readLine()

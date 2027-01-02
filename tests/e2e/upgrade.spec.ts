@@ -230,7 +230,8 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
 test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
   test.setTimeout(180_000)
   await open(page)
-  const copy = 'cp -r /etc mine && echo edited > mine/motd && mkdir mine/.draft && echo notes > mine/.draft/notes && rm mine/hostname'
+  const copy =
+    'cp -r /etc mine && echo edited > mine/motd && mkdir mine/.draft && echo notes > mine/.draft/notes && rm mine/hostname'
   expect((await runShellCapture(page, copy)).code).toBe(0)
   // `/` belongs to root, so the page has to do this part.
   const session = await current(page)
