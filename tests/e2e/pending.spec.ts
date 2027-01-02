@@ -1,7 +1,15 @@
 import { expect } from '@playwright/test'
 import { runShellCapture } from './console'
 import { holdAsset } from './held-asset'
-import { closeSession, current, open, test, type Fixture, WorkspaceProfile } from './workspace'
+import {
+  closeSession,
+  current,
+  open,
+  reloadAndWaitForCleanup,
+  test,
+  type Fixture,
+  WorkspaceProfile,
+} from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -81,7 +89,7 @@ test('a library switch holds a user replacement and installs a fresh grep', asyn
       .toMatchObject({
         pending: 0,
         failed: 0,
-        held: [original.generation],
+        held: [],
       })
     expect(
       await owner.evaluate((s, path) => s.runtime.filesystem.readText('/' + path), original.path),
@@ -90,6 +98,10 @@ test('a library switch holds a user replacement and installs a fresh grep', asyn
       code: 0,
       stdout: 'ok\n',
     })
+    const next = await reloadAndWaitForCleanup(page, [original.generation])
+    expect(
+      await next.evaluate((s, path) => s.runtime.filesystem.readText('/' + path), original.path),
+    ).toBe('mine')
   } finally {
     grep.release()
     archive.release()

@@ -31,7 +31,7 @@ async function hasJournal({ runtime }: Fixture) {
   }
 }
 
-// Programs become available before the installer finishes retiring the previous image.
+// The installer can still be settling the switch when programs become available.
 async function expectSettledImage(owner: Awaited<ReturnType<typeof current>>) {
   await expect
     .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })

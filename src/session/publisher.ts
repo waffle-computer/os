@@ -14,13 +14,7 @@ import {
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
 import { imageLinks } from './image-links'
-import {
-  inspect,
-  reusable,
-  validInventory,
-  verifiedProfile,
-  type DirectoryVersions,
-} from './inventory'
+import { inspect, reusable, validInventory, verifiedProfile } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import { pendingPrograms } from './pending'
 import { download, fetchUnit, SLOTS, type HydratedPayload } from './download'
@@ -278,10 +272,9 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
       // A guest can still replace a name until CURRENT switches. Recovery must
       // keep the old image even if we never hear back from replaceSymlink.
       if (prior && (plan.live || scan?.paths.length)) await hold(root, prior)
-      const recheck = plan.live && !scan?.paths.length ? scan?.directories : undefined
       await switchImage(fs, root, record, plan)
       mayHaveSwitched = true
-      return { record, pending, recheck }
+      return { record, pending }
     } catch (error) {
       mayHaveSwitched ||= error instanceof Uncertain
       if (signal.aborted || fs.ownershipLost || mayHaveSwitched) throw error
@@ -296,14 +289,9 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
   })
 }
 
-export async function settle(
-  fs: RuntimeFilesystem,
-  record: Manifest,
-  signal: AbortSignal,
-  recheck?: DirectoryVersions,
-) {
+export async function settle(fs: RuntimeFilesystem, record: Manifest, signal: AbortSignal) {
   await rooted(fs, async (root) => {
     await pin(root, record)
-    await recover(fs, root, record.generation, signal, recheck)
+    await recover(fs, root, record.generation, signal)
   })
 }

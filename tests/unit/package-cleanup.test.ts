@@ -121,7 +121,7 @@ async function overlapCleanup(interrupted: boolean) {
     expect(status.generation).not.toBe(record.generation)
     expect(status.held).toEqual([])
     await rooted(filesystem, async (root) => {
-      expect(await management(root, status.generation)).toEqual([])
+      expect(await management(root, status.generation)).toEqual([record.generation])
       const python = await root.readFile(imagePath(status.generation) + PYTHON_PATH)
       expect(python.bytes).toEqual(py.bytes)
     })
@@ -153,7 +153,7 @@ test('publishing while cleanup asks for confirmation preserves the new hold', as
     expect(cleaned).toBe(true)
     const status = await session.status()
     expect(status.generation).not.toBe(before.generation)
-    expect(status.held).toEqual([before.generation])
+    expect(status.held).toEqual([])
     await rooted(await disk, async (root) => {
       expect(await management(root, status.generation)).toEqual([before.generation])
       expect(await stat(root, imagePath(generation))).toBeUndefined()

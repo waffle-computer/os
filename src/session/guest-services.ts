@@ -205,7 +205,6 @@ export class GuestServices {
     isOpen: () => boolean,
   ): Promise<boolean> {
     const image = this.requireOpen(isOpen)
-    if (image.held.length === 0) return true
     const signal = callerSignal ? AbortSignal.any([waitingSignal, callerSignal]) : waitingSignal
     let declined = false
     await image.cleanup(signal, async (paths) => {

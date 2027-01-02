@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { ShellMode } from '../../src/shell-mode'
 import { WindowKind, type LayoutModeValue, type WindowRect } from '../../src/wm'
-import { open, screen } from './workspace'
+import { desktopNotice } from './desktop-controls'
+import { open, screen, sessionState } from './workspace'
 
 /** Desktop mode opens Terminal 1 in a window on every boot. */
 export const FIRST_TERMINAL = 'terminal-1'
@@ -222,9 +223,14 @@ export async function openTerminalWindow(
   desktop: Awaited<ReturnType<typeof loadDesktopModule>>,
 ): Promise<string> {
   const id = await desktop.evaluate((d) => d.openNewTerminal())
-  expect(id).not.toBeNull()
+  if (id === null) {
+    const state = await sessionState(page)
+    const notice = await desktopNotice(page).allTextContents()
+    const windows = await desktop.evaluate((d) => d.desktopSnapshot()?.windowIds)
+    throw new Error('Terminal did not open: ' + JSON.stringify({ state, notice, windows }))
+  }
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
-  return id!
+  return id
 }
 
 /** No Wayland window, surface, canvas or GPU binding survives its client. */

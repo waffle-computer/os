@@ -4,6 +4,7 @@ import { imagePath, PYTHON, PYTHON_STDLIB_KEY, type Unit } from '../../src/sessi
 import { decode, encode, rooted } from '../../src/session/disk'
 import type { Payload } from '../../src/session/download'
 import { formatStatusLines } from '../../src/session/host-commands'
+import { management } from '../../src/session/ownership'
 import { nextFill } from '../../src/session/provision'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
@@ -439,7 +440,11 @@ test('an explicit install follows the new pending file when its original moves d
     await session.installProgram(PYTHON)
     const next = await session.status()
     expect(next.generation).not.toBe(before.generation)
-    expect(next).toMatchObject({ pending: 1, onDemand: 0, held: [before.generation] })
+    expect(next).toMatchObject({ pending: 1, onDemand: 0, held: [] })
+    // A live hold stays on disk but is not eligible for cleanup in this boot.
+    await rooted(await disk, async (root) => {
+      expect(await management(root, next.generation)).toEqual([before.generation])
+    })
     fetches.release()
     await demand
     expect(fetches.started.filter((name) => name === GREP)).toHaveLength(1)

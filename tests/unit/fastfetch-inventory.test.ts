@@ -29,6 +29,9 @@ async function installed() {
   try {
     await session.open()
     await session.installProgram(FASTFETCH)
+    await session.close()
+    await session.open()
+    expect(await session.cleanImages(async () => false)).toBe(true)
     const { generation } = await session.status()
     const record = await rooted(await disk, (root) => readManifest(root, generation))
     return { ...app, record, base: imagePath(generation) }
