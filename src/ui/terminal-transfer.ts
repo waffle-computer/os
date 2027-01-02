@@ -218,7 +218,7 @@ export class TerminalTransfers implements OutputRetirementParticipant {
     )
       return
     if (!destination.current() || !this.#selected(source, id)) return
-    if (engine.focusedId !== id) engine.run([{ kind: WmCommandKind.Focus, id }])
+    if (engine.focusedId !== id) this.wm.views.runUserCommands([{ kind: WmCommandKind.Focus, id }])
     this.#move(id, mount, source, destination)
   }
 
@@ -394,7 +394,7 @@ export class TerminalTransfers implements OutputRetirementParticipant {
         id,
         to: { kind: DestinationKind.Position, ...corner },
       })
-    this.wm.engine.run(commands)
+    this.wm.views.runUserCommands(commands)
     this.wm.engine.frame.flush()
   }
 

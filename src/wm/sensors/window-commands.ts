@@ -25,7 +25,8 @@ const arrangements = new Map<CommandId, ArrangeEntry>(
 )
 
 export interface WindowCommandOptions {
-  readonly engine: Pick<WmEngine, 'focusedId' | 'layoutOf' | 'run' | 'frame'>
+  readonly engine: Pick<WmEngine, 'focusedId' | 'layoutOf' | 'frame'>
+  readonly runUserCommands: WmEngine['run']
   readonly output: string
   readonly local: (id: string) => boolean
   readonly onNewTerminal: () => boolean
@@ -98,7 +99,7 @@ export class WindowCommands {
   }
 
   #run(command: WmCommand): boolean {
-    this.#options.engine.run([command])
+    this.#options.runUserCommands([command])
     return true
   }
 }

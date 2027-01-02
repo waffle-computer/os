@@ -33,7 +33,10 @@ function windowContext(d: Desktop, target: Element) {
     if (selection && !selection.isCollapsed && mount.contains(selection.anchorNode)) return
   }
   // Title bar controls and touch can open a menu without a preceding WM focus command.
-  if (d.wm.engine.focusedId !== w.id) d.spaces.run({ kind: WmCommandKind.Focus, id: w.id })
+  if (d.wm.engine.focusedId !== w.id) {
+    d.spaces.run({ kind: WmCommandKind.Focus, id: w.id })
+    if (!selected.current() || d.wm.engine.focusedId !== w.id) return
+  }
   const app = pinned.find((name) => matchesApp(w, name))
   return {
     icon: app && appIcons[app],

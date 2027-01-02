@@ -1,13 +1,5 @@
 import type { Destination, WindowRect, WmCommand } from '../wm'
-
-export const Action = {
-  List: 'list',
-  Place: 'window place',
-  Focus: 'window focus',
-  Theme: 'set theme',
-  Open: 'open',
-} as const
-export type Action = (typeof Action)[keyof typeof Action]
+import type { Command } from './declaration'
 
 export const Kind = { Look: 'look', Change: 'change', Effect: 'effect' } as const
 export type Kind = (typeof Kind)[keyof typeof Kind]
@@ -46,12 +38,13 @@ export interface OpenInput {
   readonly output?: string
 }
 
-export interface Inputs {
-  [Action.List]: Record<string, never>
-  [Action.Place]: WindowInput & { readonly to: Destination }
-  [Action.Focus]: WindowInput & { readonly delta?: -1 | 1 }
-  [Action.Theme]: { readonly theme: string }
-  [Action.Open]: OpenInput
+export type ListInput = Record<string, never>
+export type FocusInput = WindowInput
+export interface PlaceInput extends WindowInput {
+  readonly to: Destination
+}
+export interface ThemeInput {
+  readonly theme: string
 }
 
 export interface WindowInfo {
@@ -74,21 +67,21 @@ export interface Listing {
 
 export type CommandValue = WindowRect | string | null
 export type Result =
-  | {
+  | ({
       readonly ok: true
       readonly target?: string
       readonly changed?: boolean
       readonly before?: CommandValue
       readonly after?: CommandValue
       readonly help?: string
-    } & Partial<Listing>
+    } & Partial<Listing>)
   | { readonly ok: false; readonly error: string; readonly usage?: boolean }
 
 export const refused = (error: string): Result => ({ ok: false, error })
 export const invalid = (error: string): Result => ({ ok: false, error, usage: true })
 
 export type Outcome = Result | Promise<Result>
-export type Dispatch = <A extends Action>(id: A, input: Inputs[A]) => Outcome
+export type Dispatch = <Input>(command: Command<Input>, input: NoInfer<Input>) => Outcome
 
 export interface CommandContext extends Caller {
   /** The stable public ID of a live internal window. */
@@ -96,13 +89,4 @@ export interface CommandContext extends Caller {
   dispatch: Dispatch
 }
 
-export type Handler<A extends Action> = (input: Inputs[A], context: CommandContext) => Outcome
-
-export interface Registry {
-  register<A extends Action>(
-    id: A,
-    handler: Handler<A>,
-    signal: AbortSignal,
-    available?: () => boolean,
-  ): void
-}
+export type Handler<Input> = (input: Input, context: CommandContext) => Outcome

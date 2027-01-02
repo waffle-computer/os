@@ -109,6 +109,7 @@ export interface PointerWindows {
 export interface PointerSensorOptions {
   readonly exclusive: ExclusiveInput
   readonly engine: SensorEngine
+  readonly runUserCommands: SensorEngine['run']
   readonly windows: PointerWindows
   readonly clock: FrameClock
   readonly timers: SensorTimers
@@ -263,6 +264,10 @@ function distance(from: Point, to: Point): number {
   return Math.hypot(to.x - from.x, to.y - from.y)
 }
 
+function focuses(command: WmCommand): boolean {
+  return command.kind === WmCommandKind.Focus
+}
+
 /**
  * Everything a pointer does to the windows of one document: focus on press, window drags with
  * activation constraints, edge resizes with rAF-coalesced deltas flushed in the same frame, and
@@ -272,6 +277,7 @@ function distance(from: Point, to: Point): number {
 export class PointerSensor implements EventListenerObject {
   readonly #doc: Document
   readonly #engine: SensorEngine
+  readonly #runUserCommands: SensorEngine['run']
   readonly #exclusive: ExclusiveInput
   readonly #windows: PointerWindows
   readonly #clock: FrameClock
@@ -289,6 +295,7 @@ export class PointerSensor implements EventListenerObject {
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#engine = options.engine
+    this.#runUserCommands = options.runUserCommands
     this.#exclusive = options.exclusive
     this.#windows = options.windows
     this.#clock = options.clock
@@ -1032,7 +1039,8 @@ export class PointerSensor implements EventListenerObject {
 
   #run(commands: readonly WmCommand[]): void {
     if (this.#disposed) return
-    this.#engine.run(commands)
+    if (commands.some(focuses)) this.#runUserCommands(commands)
+    else this.#engine.run(commands)
     this.#engine.frame.flush()
   }
 
