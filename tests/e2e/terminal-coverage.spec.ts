@@ -6,29 +6,53 @@ import { expectNoDrag, take } from './drag'
 import { raw } from './raw'
 import { screen, test } from './workspace'
 
+// Let the browser serialize the desktop's theme colors and shadows, including at fractional zoom.
+async function desktopChrome(frame: Locator) {
+  return frame.evaluate((el) => {
+    const sample = document.createElement('div')
+    sample.style.cssText = `
+      position: absolute;
+      background: var(--paper);
+      outline: 1px solid var(--border);
+      color: var(--focus);
+      box-shadow: 0 9px 24px #09071735, 0 1px 3px #0002;
+    `
+    el.append(sample)
+    const style = getComputedStyle(sample)
+    const { backgroundColor, outlineColor, outlineWidth, color, boxShadow } = style
+    sample.style.boxShadow = '0 18px 50px #06021650, 0 3px 10px #03041745'
+    const focused = style.boxShadow
+    sample.remove()
+    return { backgroundColor, outlineColor, outlineWidth, color, rear: boxShadow, focused }
+  })
+}
+
 async function expectRear(frame: Locator) {
-  await expect(frame).toHaveCSS('box-shadow', 'none')
-  await expect(frame).toHaveCSS('border-radius', '8px')
+  const expected = await desktopChrome(frame)
+  await expect(frame).toHaveCSS('box-shadow', expected.rear)
+  await expect(frame).toHaveCSS('outline-color', expected.outlineColor)
+  await expect(frame).toHaveCSS('outline-width', expected.outlineWidth)
+  await expect(frame).toHaveCSS('border-radius', '11px')
+  await expect(frame).toHaveCSS('background-color', expected.backgroundColor)
   await expect(frame.locator('.wos-win-bar')).toHaveCSS('will-change', 'transform')
   const body = frame.locator('.wos-win-body')
-  expect(await body.evaluate((el) => getComputedStyle(el, '::after').borderBottomLeftRadius)).toBe(
-    '7px',
-  )
-  expect(await body.evaluate((el) => getComputedStyle(el, '::before').backgroundColor)).toBe(
-    'rgb(17, 19, 26)',
-  )
+  // The desktop draws the rounded frame. The default window manager's fills stay off.
+  expect(await body.evaluate((el) => getComputedStyle(el, '::after').display)).toBe('none')
+  expect(await body.evaluate((el) => getComputedStyle(el, '::before').display)).toBe('none')
   await expect(frame.locator('.wos-terminal-mount')).toHaveCSS(
     'background-color',
     'rgba(0, 0, 0, 0)',
   )
   await expect(frame.locator('.ghostty-webgpu')).toHaveCSS(
     'background-color',
-    'rgba(17, 19, 26, 0)',
+    'rgba(26, 27, 38, 0)',
   )
   await expect(frame.locator('canvas')).toBeVisible()
 }
 
 test('a raised terminal keeps its grid in place and takes the shadow with it', async ({ page }) => {
+  // Leave a strip of each window exposed when the other comes to the front.
+  await page.setViewportSize({ width: 1024, height: 650 })
   const desktop = await openDesktop(page)
   const first = windowFrame(page, FIRST_TERMINAL)
   const grid = first.locator('canvas')
@@ -38,12 +62,14 @@ test('a raised terminal keeps its grid in place and takes the shadow with it', a
   await expectRear(first)
   expect(await grid.boundingBox()).toEqual(before)
 
+  const expected = await desktopChrome(first)
   await take(page, FIRST_TERMINAL)
-  await expect(first).not.toHaveCSS('box-shadow', 'none')
+  await expect(first).toHaveCSS('box-shadow', expected.focused)
   await expectRear(second)
   await page.keyboard.press('Escape')
   await page.mouse.up()
   await expectNoDrag(page)
+  await expect(first).toHaveCSS('outline-color', expected.color)
   const stroke = await first.evaluate((frame) => {
     const { borderTopColor, borderTopWidth, borderTopLeftRadius } = getComputedStyle(
       frame,
@@ -52,11 +78,11 @@ test('a raised terminal keeps its grid in place and takes the shadow with it', a
     return { borderTopColor, borderTopWidth, borderTopLeftRadius }
   })
   expect(stroke).toEqual({
-    borderTopColor: 'rgb(255, 197, 61)',
+    borderTopColor: expected.color,
     borderTopWidth: '1px',
-    borderTopLeftRadius: '8px',
+    borderTopLeftRadius: '11px',
   })
-  await expect(first).not.toHaveCSS('box-shadow', 'none')
+  await expect(first).toHaveCSS('box-shadow', expected.focused)
   expect(await grid.boundingBox()).toEqual(before)
 })
 
@@ -97,8 +123,8 @@ test('fractional zoom keeps the grid and PTY stable behind other windows', async
 test('stacked terminals only paint exposed frames and reveal live content on focus', async ({
   page,
 }) => {
-  // The cascade runs out of room after the first window. Every following frame lands on the same spot.
-  await page.setViewportSize({ width: 700, height: 530 })
+  // Below 720px the taller bars leave the first window sticking out under the stack.
+  await page.setViewportSize({ width: 720, height: 530 })
   const desktop = await openDesktop(page)
   await command(page, 'echo first', 'first')
   const second = await openTerminalWindow(page, desktop)
