@@ -17,7 +17,7 @@ test('Desktop stays usable with a pending storage request and reads the actual p
 }) => {
   await page.addInitScript(() => {
     let calls = 0
-    Object.defineProperties(navigator.storage, {
+    Object.defineProperties(StorageManager.prototype, {
       persist: {
         value: () => {
           sessionStorage.setItem('requests', String(++calls))
@@ -46,7 +46,7 @@ test('Console asks again at reboot after refusal, without waiting for a decision
 }) => {
   await page.addInitScript(() => {
     let calls = 0
-    Object.defineProperties(navigator.storage, {
+    Object.defineProperties(StorageManager.prototype, {
       persist: { value: async () => ++calls > 1 },
       persisted: { value: async () => calls > 1 },
     })
