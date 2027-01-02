@@ -1,0 +1,122 @@
+import { INPUT_MARK, PROMPT_MARK, type RenderPrompt } from './prompt'
+import { HOME } from '../storage'
+
+interface PromptDisplay {
+  geometry(): { columns: number; rows: number }
+  replace(input: string, previous: string, text: string, first: boolean): string | undefined
+}
+
+const ESC = 0x1b
+const ESCAPE = String.fromCharCode(ESC)
+const START = new TextEncoder().encode(ESCAPE + ']' + PROMPT_MARK)
+const BELL = '\x07'
+const END = '\x1b]133;B' + BELL
+const MAX_MARK = 8192
+const MAX_DEPTH = 64
+const CONTROL = /[\p{Cc}\uFFFD]/u
+const ECHO = new RegExp(ESCAPE + '\\[[0-9;]*[ABCDGHJKPX@m]', 'g')
+
+function directory(quoted: string) {
+  // Only the single-quoted form of Bash @Q. Never interpret ANSI-C or shell syntax.
+  if (!quoted.startsWith("'") || !quoted.endsWith("'") || CONTROL.test(quoted)) return
+  const parts = quoted.slice(1, -1).split("'\\''")
+  if (parts.some((part) => part.includes("'"))) return
+  const path = parts.join("'")
+  if (path !== HOME && !path.startsWith(HOME + '/')) return
+  if (path.split('/').length > MAX_DEPTH) return
+  return path
+}
+
+function echo(text: string) {
+  return !CONTROL.test(
+    text.replaceAll(END, '').replace(ECHO, '').replaceAll('\b', '').replaceAll('\r', ''),
+  )
+}
+
+function joined(head: Uint8Array, tail: Uint8Array) {
+  const bytes = new Uint8Array(head.length + tail.length)
+  bytes.set(head)
+  bytes.set(tail, head.length)
+  return bytes
+}
+
+function lastMark(bytes: Uint8Array) {
+  let partial = -1
+  let at = bytes.lastIndexOf(ESC)
+  while (at >= 0) {
+    const count = Math.min(START.length, bytes.length - at)
+    if (START.subarray(0, count).every((value, i) => value === bytes[at + i])) {
+      if (count === START.length) return at
+      partial = at
+    }
+    if (!at) break
+    at = bytes.lastIndexOf(ESC, at - 1)
+  }
+  return partial
+}
+
+/** Decode only whole candidates. Unrelated program output can end in any byte. */
+class Marks {
+  private partial?: Uint8Array
+  private readonly decoder = new TextDecoder()
+
+  take(chunk: Uint8Array, editing: boolean) {
+    if (!this.partial && !editing && !chunk.includes(ESC)) return
+    const bytes = this.partial ? joined(this.partial, chunk) : chunk
+    this.partial = undefined
+    const start = lastMark(bytes)
+    if (start < 0) {
+      if (editing && !echo(this.decoder.decode(bytes))) return { cwd: undefined }
+      return
+    }
+    const candidate = bytes.subarray(start)
+    const text = this.decoder.decode(candidate)
+    const end = text.indexOf(END)
+    if (end < 0 && candidate.length <= MAX_MARK) this.partial = candidate.slice()
+    if (end < 0 || end > MAX_MARK || !echo(text.slice(end + END.length))) return { cwd: undefined }
+    const close = text.indexOf(BELL)
+    if (close < START.length || close >= end) return { cwd: undefined }
+    return { cwd: directory(text.slice(START.length, close)) }
+  }
+}
+
+export class PromptReader {
+  private marks = new Marks()
+  private active?: AbortController
+
+  constructor(private readonly render: RenderPrompt) {}
+
+  clear() {
+    this.active?.abort()
+    this.active = undefined
+    this.marks = new Marks()
+  }
+
+  written(bytes: Uint8Array, display: PromptDisplay) {
+    try {
+      const mark = this.marks.take(bytes, Boolean(this.active))
+      if (!mark) return
+      this.active?.abort()
+      this.active = undefined
+      if (mark.cwd) this.begin(mark.cwd, display)
+    } catch {
+      this.clear()
+    }
+  }
+
+  private begin(cwd: string, display: PromptDisplay) {
+    const { columns, rows } = display.geometry()
+    const turn = new AbortController()
+    this.active = turn
+    let previous = ('~' + cwd.slice(HOME.length)).trimEnd()
+    let first = true
+    const update = (text: string) => {
+      if (turn.signal.aborted) return
+      const next = display.replace(INPUT_MARK, previous, text, first)
+      if (next === undefined) return
+      previous = next
+      first = false
+    }
+    this.render({ cwd, columns, rows, signal: turn.signal, update })
+  }
+}

@@ -1,6 +1,7 @@
 import { earlyFetch } from '../early/downloads'
 import { describe } from '../session/state'
 import { INITIAL_GRID } from '../session/terminal-display'
+import type { PromptObserver } from '../terminal/prompt'
 import type { TerminalStyles } from '../terminal/appearance'
 import type { TerminalPort } from '../terminal/input'
 import { openTerminal, type View } from '../terminal/terminal'
@@ -8,6 +9,7 @@ import { openTerminal, type View } from '../terminal/terminal'
 const TEXT_RENDERER = 'canvas2d-fill-text'
 
 interface ConsolePort extends Omit<TerminalPort, 'report'> {
+  readonly prompt?: () => PromptObserver
   readonly signal: AbortSignal
   readonly styles: TerminalStyles
   inputEnabled(): boolean

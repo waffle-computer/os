@@ -3,6 +3,7 @@ import type { MirrorSet, Session, ShellFailure } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { describe, Phase } from '../session/state'
 import type { TerminalDisplay } from '../session/terminal-display'
+import { PromptReader } from '../session/terminals/prompt-reader'
 import { ShellMode } from '../shell-mode'
 import type { HostedKeys } from '../shortcuts'
 import type { View } from '../terminal/terminal'
@@ -103,6 +104,8 @@ class ConsoleStage implements Stage<ConsoleParts> {
     const { roots, styles } = this.context
     const open = () =>
       openConsole(roots.terminal, {
+        prompt: () =>
+          new PromptReader((request) => this.context.session()?.renderPrompt?.(request)),
         styles,
         signal,
         inputEnabled: () => this.context.enabled() && Boolean(this.#source()),

@@ -1,6 +1,7 @@
 import { SerializeStateDeferredError, type Terminal, type TerminalDataEvent } from 'ghostty-webgpu'
 import type { ResolvedTerminalAppearance, TerminalStyles } from './appearance'
 import { connectInput, type TerminalPort } from './input'
+import { PromptHeader, type PromptObserver } from './prompt'
 
 const BULK = 4096
 const REPLY: TerminalDataEvent['origin'] = 'reply'
@@ -47,6 +48,7 @@ export class PreparedTerminal {
   #forward?: (event: TerminalDataEvent) => unknown
   #disposed = false
   #current: boolean
+  #header?: PromptHeader
   #uncover?: { subscription: ReturnType<Terminal['onText']>; minimumRevision?: number }
   #unbind?: () => void
 
@@ -57,6 +59,7 @@ export class PreparedTerminal {
     private readonly styles: TerminalStyles,
     private readonly sizes: Proposals,
     public grant?: AbortSignal,
+    private readonly prompt?: PromptObserver,
   ) {
     this.#current = !grant
     terminal.onData((event) => this.#receive(event))
@@ -83,6 +86,7 @@ export class PreparedTerminal {
 
   /** Keep the textarea measurable for promotion without exposing the retired screen. */
   conceal() {
+    this.prompt?.clear()
     this.#current = false
     this.#uncover?.subscription.dispose()
     this.#uncover = undefined
@@ -150,9 +154,16 @@ export class PreparedTerminal {
   readonly write = async (bytes: Uint8Array) => {
     const signal = this.grant
     signal?.throwIfAborted()
-    if (bytes.length >= BULK) await this.terminal.writeBatched(bytes, { signal })
-    else if (bytes.length) this.terminal.write(bytes)
+    if (bytes.length >= BULK) {
+      this.prompt?.clear()
+      await this.terminal.writeBatched(bytes, { signal })
+    } else if (bytes.length) this.terminal.write(bytes)
     signal?.throwIfAborted()
+    // Replay has no local filesystem. A promoted console keeps this parser.
+    if (signal || !this.prompt || this.#disposed || !this.#current) return
+    if (this.terminal.inputModes.alternateScreen) return this.prompt.clear()
+    this.#header ??= new PromptHeader(this.terminal)
+    this.prompt.written(bytes, this.#header)
   }
 
   matches({ cols, rows }: TerminalGeometry) {
@@ -196,6 +207,7 @@ export class PreparedTerminal {
   dispose() {
     if (this.#disposed) return
     this.#disposed = true
+    this.prompt?.clear()
     this.sizes.notify = undefined
     this.#reply = undefined
     this.#forward = undefined

@@ -224,6 +224,10 @@ export class Session {
     return this.services.hostControl
   }
 
+  get renderPrompt() {
+    return this.services.prompt?.render
+  }
+
   get mirrors(): MirrorSet | undefined {
     return this.mirrored.snapshot
   }
@@ -911,6 +915,7 @@ export class Session {
         held,
         pending,
         (error) => void this.stop(error.message),
+        signal,
       )
       signal.throwIfAborted()
 

@@ -5,6 +5,7 @@ import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
 import { loadWasmFiles, type FetchFile } from './asset'
 import { TerminalStyles } from './appearance'
 import { PreparedTerminal, Proposals, type TerminalGeometry } from './parser'
+import type { PromptObserver } from './prompt'
 import { mountView, type ViewCallbacks, type MirrorStart } from './view'
 
 export type { PreparedTerminal } from './parser'
@@ -14,6 +15,7 @@ const DENY = 'denied'
 type RendererMode = GhosttyWebGpuTerminalOptions['rendererMode']
 
 interface Callbacks extends ViewCallbacks {
+  readonly prompt?: () => PromptObserver
   readonly initial: TerminalGeometry
   readonly styles?: TerminalStyles
   readonly rendererMode?: RendererMode
@@ -54,7 +56,8 @@ async function create(
     request,
     rendererMode,
     initial,
-  }: Partial<Pick<Callbacks, 'signal' | 'request' | 'rendererMode' | 'initial'>>,
+    prompt,
+  }: Partial<Pick<Callbacks, 'signal' | 'request' | 'rendererMode' | 'initial' | 'prompt'>>,
   start?: MirrorStart,
 ) {
   signal?.throwIfAborted()
@@ -83,6 +86,7 @@ async function create(
     styles,
     sizes ?? new Proposals({ cols: columns, rows }),
     start?.grant,
+    prompt?.(),
   )
   try {
     await prepared.open(signal)
@@ -101,9 +105,10 @@ export function prepareTerminal(
   signal?: AbortSignal,
   request?: FetchFile,
   initial?: TerminalGeometry,
+  prompt?: () => PromptObserver,
 ): Promise<PreparedTerminal> {
   // A standalone preview has no session. Ghostty owns its fit.
-  return create(mount, styles, { signal, request, initial })
+  return create(mount, styles, { signal, request, initial, prompt })
 }
 
 /** Until a terminal that moved has the size of its new place. A hidden page lays nothing out. */
@@ -122,9 +127,9 @@ export async function openTerminal(container: HTMLElement, callbacks: Callbacks)
   try {
     if (callbacks.prepared) await resized(container)
     callbacks.signal?.throwIfAborted()
-    const { request, rendererMode, initial: origin } = callbacks
+    const { request, rendererMode, initial: origin, prompt } = callbacks
     return mountView(initial, callbacks, (mount, start, signal) =>
-      create(mount, styles, { request, rendererMode, initial: origin, signal }, start),
+      create(mount, styles, { request, rendererMode, initial: origin, signal, prompt }, start),
     )
   } catch (error) {
     initial.dispose()

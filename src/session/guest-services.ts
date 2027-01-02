@@ -12,6 +12,7 @@ import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
 import { observed, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import type { PendingPrograms } from './pending'
+import { ShellPrompt } from './terminals/prompt'
 import { Provisioner } from './provision'
 import { ShellReadiness } from './shell-startup'
 import { storageInfo } from './storage'
@@ -43,6 +44,7 @@ const SESSION_UNAVAILABLE = 'Session unavailable.'
  * never initialize these services.
  */
 export class GuestServices {
+  prompt?: ShellPrompt
   private image?: Provisioner
   private lazyRegistration?: LazyPathRegistration
   private serving?: ReturnType<Runtime['filesystem']['servePending']>
@@ -73,7 +75,9 @@ export class GuestServices {
     held: string[],
     pending: PendingPrograms,
     onFatal: (error: Error) => void,
+    signal: AbortSignal,
   ): void {
+    this.prompt = new ShellPrompt(runtime.filesystem, catalog, signal)
     this.image = new Provisioner(
       runtime.filesystem,
       catalog,
@@ -209,6 +213,7 @@ export class GuestServices {
 
   async dispose(attempt: Attempt, strict: boolean): Promise<void> {
     const { hostControlServer: hostControl, lazyRegistration, serving, waylandPort } = this
+    this.prompt = undefined
     this.image = undefined
     this.lazyRegistration = undefined
     this.serving = undefined
