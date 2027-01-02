@@ -197,13 +197,14 @@ test.each([
 test('a Desktop choice after the shared requests finish adds only Desktop files once', async () => {
   using page = await startPage()
   await loadAll(page.links)
-  expect(page.scripts()).toEqual(['/terminal.js', '/runtime.js'])
+  expect(page.scripts()).toEqual(['/terminal.js', FILES.kernel, '/runtime.js'])
   selectFirstFiles(ShellMode.Desktop)
   selectFirstFiles(ShellMode.Desktop)
   await turn()
   await loadAll(page.links)
   expect(page.scripts()).toEqual([
     '/terminal.js',
+    FILES.kernel,
     '/runtime.js',
     '/pixels.js',
     '/webgl.js',
@@ -221,7 +222,7 @@ test('Console never checks the backend order, including after an interrupted POS
   selectFirstFiles(ShellMode.Desktop)
   await page.draw()
   await loadAll(page.links)
-  expect(page.scripts()).toEqual(['/terminal.js', '/runtime.js'])
+  expect(page.scripts()).toEqual(['/terminal.js', FILES.kernel, '/runtime.js'])
   expect(page.fetched()).toEqual([ORIGIN + '/emulator.wasm', ORIGIN + '/support.js', PROGRAM])
 })
 
