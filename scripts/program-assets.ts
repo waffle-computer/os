@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import type { ServerResponse } from 'node:http'
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import type { Connect, Plugin, Rolldown } from 'vite'
 import { PROGRAM_LICENSES } from './program-contract.ts'
 import { BOOT_CRITICAL_FAMILIES } from '../src/session/catalog.ts'
 import type { EarlyProgram } from '../src/early/contract.ts'
+import { buildPrivateImage } from './private-image.ts'
 import { buildImage } from './manifest.ts'
 import {
   fetchVerifiedBytes,
   fetchVerifiedCatalog,
-  homeFamilies,
   selectFamilies,
   type CatalogArtifact,
   type ProgramReleaseCatalog,
@@ -112,8 +112,15 @@ ${sections.join('\n')}</html>`
 
 let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
 const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
-let cachedImage: ReturnType<typeof buildImage> | undefined
-const getImage = () => (cachedImage ??= getCatalog().then((catalog) => buildImage(catalog)))
+const privateInput = process.env.WAFFLE_PRIVATE_IMAGE
+async function buildPrograms() {
+  const catalog = await getCatalog()
+  if (privateInput) return buildPrivateImage(catalog, privateInput)
+  return { image: await buildImage(catalog), assets: new Map<string, Uint8Array>() }
+}
+
+let cachedPrograms: ReturnType<typeof buildPrograms> | undefined
+const programs = () => (cachedPrograms ??= buildPrograms())
 
 async function serveNotice(path: string, response: ServerResponse, next: Connect.NextFunction) {
   const load = programNotices(await getCatalog()).get(path)
@@ -124,11 +131,14 @@ async function serveNotice(path: string, response: ServerResponse, next: Connect
 }
 
 /** How many program families a home has. */
-export const familyCount = async () => homeFamilies(await getCatalog()).length
+export async function familyCount() {
+  const { image } = await programs()
+  return new Set(image.units.map((unit) => unit.family)).size
+}
 
 /** The programs a boot installs before it starts init. */
 export async function firstPrograms(): Promise<readonly EarlyProgram[]> {
-  const image = await getImage()
+  const { image } = await programs()
   return image.units
     .filter((unit) => BOOT_CRITICAL_FAMILIES.includes(unit.family))
     .map((unit) => ({ url: image.urls[unit.name]!, sha256: unit.file.sha256 }))
@@ -137,12 +147,20 @@ export async function firstPrograms(): Promise<readonly EarlyProgram[]> {
 export function programImage(): Plugin {
   return {
     name: 'waffle-program-image',
+    configResolved(config) {
+      if (!privateInput) return
+      const output = relative(config.root, resolve(config.root, config.build.outDir))
+      assert(
+        config.command === 'build' && output.startsWith('..' + sep),
+        'WAFFLE_PRIVATE_IMAGE requires a build with --outDir outside the project',
+      )
+    },
     resolveId(id) {
       if (id === MODULE) return '\0' + MODULE
     },
     async load(id) {
       if (id !== '\0' + MODULE) return
-      const image = await getImage()
+      const { image } = await programs()
       return `export default ${JSON.stringify(image)}`
     },
     configureServer({ middlewares }) {
@@ -154,6 +172,7 @@ export function programImage(): Plugin {
     },
     async generateBundle(_, bundle) {
       const assets = pageNotices(shippedModules(bundle))
+      for (const [path, bytes] of (await programs()).assets) assets.set(path.slice(1), bytes)
       const notices = programNotices(await getCatalog())
       await Promise.all(
         Array.from(notices, async ([path, load]) => {

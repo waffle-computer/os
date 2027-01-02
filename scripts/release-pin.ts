@@ -208,7 +208,9 @@ function validateFamilyCatalog(
   for (const artifact of family.artifacts) unique(artifacts, artifact.filename, 'artifact')
 }
 
-function validateSelectedRequirements(selected: readonly CatalogFamily[]) {
+export function validateSelectedRequirements(
+  selected: readonly Pick<CatalogFamily, 'name' | 'payloads' | 'requires'>[],
+) {
   const byName = new Map(selected.map((family) => [family.name, family]))
   for (const family of selected) {
     const seen = new Set<string>()
