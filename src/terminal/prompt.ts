@@ -1,6 +1,7 @@
 import type { Terminal } from 'ghostty-webgpu'
 
 export interface PromptObserver {
+  editing(): void
   written(bytes: Uint8Array, display: PromptHeader): void
   clear(): void
 }

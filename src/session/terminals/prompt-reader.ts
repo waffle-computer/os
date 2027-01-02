@@ -83,6 +83,7 @@ class Marks {
 export class PromptReader {
   private marks = new Marks()
   private active?: AbortController
+  private lastEdit = 0
 
   constructor(private readonly render: RenderPrompt) {}
 
@@ -92,10 +93,18 @@ export class PromptReader {
     this.marks = new Marks()
   }
 
+  editing() {
+    if (this.active) this.lastEdit = performance.now()
+  }
+
   written(bytes: Uint8Array, display: PromptDisplay) {
     try {
       const mark = this.marks.take(bytes, Boolean(this.active))
-      if (!mark) return
+      if (!mark) {
+        // Input can also arrive from a following tab.
+        if (bytes.length) this.editing()
+        return
+      }
       this.active?.abort()
       this.active = undefined
       if (mark.cwd) this.begin(mark.cwd, display)
@@ -117,6 +126,6 @@ export class PromptReader {
       previous = next
       first = false
     }
-    this.render({ cwd, columns, rows, signal: turn.signal, update })
+    this.render({ cwd, columns, rows, signal: turn.signal, update, lastEdit: () => this.lastEdit })
   }
 }

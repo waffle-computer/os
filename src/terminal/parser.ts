@@ -144,7 +144,10 @@ export class PreparedTerminal {
 
   #receive(event: TerminalDataEvent) {
     if (this.#disposed || !this.#current || this.grant?.aborted) return
-    if (event.origin !== REPLY) return this.#forward?.(event)
+    if (event.origin !== REPLY) {
+      this.prompt?.editing()
+      return this.#forward?.(event)
+    }
     if (this.grant) return
     const reply = this.#reply
     if (!reply) return this.#forward?.(event)

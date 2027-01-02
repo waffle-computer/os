@@ -27,3 +27,18 @@ async function nextTurn(channel: MessageChannel, signal: AbortSignal) {
     signal.removeEventListener('abort', resume)
   }
 }
+
+export async function pause(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const wake = () => resolve()
+  const timer = setTimeout(wake, ms)
+  signal.addEventListener('abort', wake, { once: true })
+  try {
+    await promise
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', wake)
+  }
+  signal.throwIfAborted()
+}

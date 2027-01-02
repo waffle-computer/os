@@ -45,6 +45,94 @@ test('repository pointers and symlinks cannot expose files outside Home', async 
   expect(link).toMatchObject({ kind: 'symlink', target: '/etc/outside' })
 })
 
+test('new edits defer a lookup and a retired command never borrows the filesystem', async () => {
+  const { fs, lifetime } = await setup()
+  const events: string[] = []
+  const boot = new ShellPrompt(
+    {
+      root: (...args) => {
+        events.push('open')
+        return fs.root(...args)
+      },
+    },
+    { units: [] },
+    lifetime.signal,
+  )
+  const retired = new AbortController()
+  const pending = Promise.withResolvers<void>()
+  const request = {
+    cwd: '/home/user',
+    columns: 80,
+    rows: 24,
+    signal: retired.signal,
+    lastEdit() {
+      events.push('typing')
+      pending.resolve()
+      return performance.now()
+    },
+    update() {
+      events.push('stale')
+    },
+  }
+  boot.render(request)
+  await pending.promise
+  retired.abort()
+  const painted = Promise.withResolvers<void>()
+  boot.render({
+    ...request,
+    signal: lifetime.signal,
+    lastEdit() {
+      events.push('idle')
+      return 0
+    },
+    update: () => painted.resolve(),
+  })
+  await painted.promise
+  expect(events).toEqual(['typing', 'idle', 'open'])
+}, 30_000)
+
+test('a command can retire a large listing while another terminal finishes its own prompt', async () => {
+  const { fs, lifetime } = await setup()
+  const cwd = '/home/user/project'
+  await fs.mkdirp(cwd)
+  await fs.mkdirp('/home/user/other')
+  await fs.writeFile('/home/user/other/pyproject.toml', '')
+  for (let i = 0; i < 100; i++) await fs.writeFile(cwd + '/file-' + i, '')
+  const boot = new ShellPrompt(fs, { units: [{ name: PYTHON }] } as Image, lifetime.signal)
+  const command = new AbortController()
+  const scanning = Promise.withResolvers<void>()
+  let editing = false
+  boot.render({
+    cwd,
+    columns: 80,
+    rows: 24,
+    signal: command.signal,
+    lastEdit() {
+      if (editing) {
+        scanning.resolve()
+        return performance.now()
+      }
+      editing = true
+      return 0
+    },
+    update() {},
+  })
+  await scanning.promise
+  const other = Promise.withResolvers<void>()
+  boot.render({
+    cwd: '/home/user/other',
+    columns: 80,
+    rows: 24,
+    signal: lifetime.signal,
+    lastEdit: () => 0,
+    update(text) {
+      if (text.includes('Python')) other.resolve()
+    },
+  })
+  await other.promise
+  command.abort()
+}, 30_000)
+
 test('one live request combines an unborn branch, operation, untracked files and Python', async () => {
   const { fs, lifetime } = await setup()
   const cwd = '/home/user/$(touch BAD)'
@@ -61,6 +149,7 @@ test('one live request combines an unborn branch, operation, untracked files and
     columns: 100,
     rows: 20,
     signal: lifetime.signal,
+    lastEdit: () => 0,
     update(text) {
       const line = text.replace(new RegExp(ESCAPE + '\\[[0-9;]+m', 'g'), '')
       results.push(line)

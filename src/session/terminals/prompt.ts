@@ -1,13 +1,14 @@
 import type { PromptProvider } from '@waffle-os/prompt'
 import type { RuntimeFilesystem } from '@waffle-os/runtime'
 import { PYTHON, PYTHON_VERSION, type Image } from '../catalog'
+import { pause } from '../page-turn'
 import { HOME } from '../storage'
 
 export const PROMPT_MARK = '777;waffle-prompt;'
 export const INPUT_MARK = '❯'
 
-// Let the PTY finish a burst of commands before competing for the filesystem.
-const SETTLE_MS = 40
+// Wait for a pause in typing or a burst of commands before competing for the filesystem.
+const SETTLE_MS = 120
 
 export interface PromptRequest {
   readonly cwd: string
@@ -15,6 +16,7 @@ export interface PromptRequest {
   readonly rows: number
   readonly signal: AbortSignal
   readonly update: (text: string) => void
+  readonly lastEdit: () => number
 }
 
 export type RenderPrompt = (request: PromptRequest) => void
@@ -23,27 +25,38 @@ export type RenderPrompt = (request: PromptRequest) => void
 export class ShellPrompt {
   private provider?: Promise<PromptProvider>
   private turn = 0
+  private readonly activity = new WeakMap<AbortSignal, PromptRequest['lastEdit']>()
 
   constructor(
     private readonly fs: Pick<RuntimeFilesystem, 'root'>,
-    private readonly image: Image,
+    private readonly image: Pick<Image, 'units'>,
     private readonly lifetime: AbortSignal,
   ) {}
 
   readonly render: RenderPrompt = (request) => {
     if (this.lifetime.aborted || request.signal.aborted) return
     const signal = AbortSignal.any([this.lifetime, request.signal])
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', cancel)
-      void this.answer(request, signal).catch(() => {
-        // A failed import or closed filesystem leaves the prompt Bash printed.
-      })
-    }, SETTLE_MS)
-    const cancel = () => clearTimeout(timer)
-    signal.addEventListener('abort', cancel, { once: true })
+    this.activity.set(signal, request.lastEdit)
+    void this.answer(request, signal).catch(() => {
+      // A failed import or closed filesystem leaves the prompt Bash printed.
+    })
+  }
+
+  /** The provider forwards this turn's signal through each lookup, including late updates. */
+  private readonly waitForEdits = async (signal: AbortSignal) => {
+    const lastEdit = this.activity.get(signal)
+    if (!lastEdit) return
+    for (;;) {
+      const remaining = SETTLE_MS - (performance.now() - lastEdit())
+      if (remaining <= 0) return
+      await pause(remaining, signal)
+    }
   }
 
   private async answer(request: PromptRequest, signal: AbortSignal) {
+    await pause(SETTLE_MS, signal)
+    await this.waitForEdits(signal)
+    signal.throwIfAborted()
     this.provider ??= this.load().catch((error: unknown) => {
       this.provider = undefined
       throw error
@@ -77,7 +90,7 @@ export class ShellPrompt {
   private async load() {
     const { createPrompt, promptFiles } = await import('./prompt-files')
     this.lifetime.throwIfAborted()
-    const filesystem = await promptFiles(this.fs, this.lifetime)
+    const filesystem = await promptFiles(this.fs, this.lifetime, this.waitForEdits)
     const python = this.image.units.some((unit) => unit.name === PYTHON)
       ? PYTHON_VERSION
       : undefined

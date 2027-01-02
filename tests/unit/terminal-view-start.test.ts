@@ -196,6 +196,10 @@ test('a prompt spans first-window adoption but cannot start a lookup from mirror
     await view.write(mark.subarray(5))
     expect(requests.map((request) => request.cwd)).toEqual(['/home/user/repo'])
     expect(requests[0]!.signal.aborted).toBe(false)
+    // A key defers directory work even before the shell echoes the edit.
+    expect(requests[0]!.lastEdit()).toBe(0)
+    view.keys.press('ArrowUp')
+    expect(requests[0]!.lastEdit()).toBeGreaterThan(0)
     const grant = new AbortController()
     await view.frame({ ...cut(), bytes: mark }, grant.signal)
     expect(requests[0]!.signal.aborted).toBe(true)

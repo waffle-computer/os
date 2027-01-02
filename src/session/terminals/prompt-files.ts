@@ -7,6 +7,7 @@ import {
   type VfsPathStat,
 } from '@waffle-os/runtime'
 import { decode, errno, Kind, ROOT_OPTIONS, stat } from '../disk'
+import { withPageTurns } from '../page-turn'
 import { DIRECTORY, HOME } from '../storage'
 
 export { createPrompt } from '@waffle-os/prompt'
@@ -14,7 +15,7 @@ export { createPrompt } from '@waffle-os/prompt'
 type Entry = NonNullable<Awaited<ReturnType<PromptFilesystem['lookup']>>>
 type Children = Extract<Entry, { kind: 'dir' }>['children']
 type Child = Children extends Map<string, infer T> ? T : never
-const PAGE = 64
+const PAGE = 16
 const MAX_CHILDREN = 20_000
 const NS_PER_MS = 1_000_000
 const DEVICE = 'device'
@@ -40,11 +41,19 @@ async function metadata(root: RootedFilesystem, path: string, entry: VfsPathStat
   return { ...identity, kind: entry.kind }
 }
 
-async function children(root: RootedFilesystem, path: string, signal: AbortSignal) {
+async function children(
+  root: RootedFilesystem,
+  path: string,
+  signal: AbortSignal,
+  next: () => Promise<void>,
+) {
   const entries: Children = new Map()
   for await (const page of root.readdir(path, { pageEntries: PAGE })) {
     if (entries.size + page.length > MAX_CHILDREN) throw new Error('Prompt directory too large')
     signal.throwIfAborted()
+    // A rooted listing and its stats can all resolve in microtasks. Let key events and
+    // terminal output run before reading the next page of a large directory.
+    if (entries.size) await next()
     const listed = await Promise.all(
       Array.from(page, async (item) => {
         const name = decode(item.name)
@@ -64,6 +73,7 @@ async function children(root: RootedFilesystem, path: string, signal: AbortSigna
 export async function promptFiles(
   fs: Pick<RuntimeFilesystem, 'root'>,
   lifetime: AbortSignal,
+  waitForEdits?: (signal: AbortSignal) => Promise<void>,
 ): Promise<PromptFilesystem> {
   const root = await fs.root(HOME, ROOT_OPTIONS)
   if (lifetime.aborted) {
@@ -80,7 +90,13 @@ export async function promptFiles(
       if (!entry) return
       const info = await metadata(root, name, entry)
       if (info.kind !== DIRECTORY) return info
-      return { ...info, children: await children(root, name, signal) }
+      const entries = await withPageTurns(signal, (next) =>
+        children(root, name, signal, async () => {
+          await next()
+          await waitForEdits?.(signal)
+        }),
+      )
+      return { ...info, children: entries }
     },
     async readFile(path, options) {
       const name = relative(path)
