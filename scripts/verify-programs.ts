@@ -20,10 +20,6 @@ import {
   type CatalogRuntime,
 } from './release-pin.ts'
 
-const RUNTIME_OVERRIDE = {
-  version: '0.0.215',
-  sha256: 'ee063657619186fd868e04c3dd852857ba104b07919a1b0d15cc020ccb1e3502',
-} as const
 const RUNTIME = '@waffle-os/runtime'
 const PAGE_PACKAGES = ['@waffle-os/prompt', RUNTIME]
 const SCOPE = '@waffle-os/'
@@ -32,49 +28,23 @@ const RUNTIME_MAX_BYTES = 64 * 1024 * 1024
 
 type Lock = { packages: Record<string, [string, ...unknown[]]> }
 
-function parseSemver(version: string): readonly [number, number, number] {
-  const parts = version.split('.').map(Number)
-  assert.equal(parts.length, 3, `Invalid semver: ${version}`)
-  for (const part of parts) {
-    assert(Number.isInteger(part) && part >= 0, `Invalid semver: ${version}`)
-  }
-  return [parts[0]!, parts[1]!, parts[2]!]
-}
-
-async function verifiedRuntimeArchive(
-  runtime: { readonly version: string; readonly url: string; readonly sha256: string },
-  lock: Lock,
-  spec: string,
-): Promise<void> {
+async function verifyRuntime(runtime: CatalogRuntime, lock: Lock) {
+  assert.equal(runtime.name, RUNTIME)
+  assert.equal(runtime.version, dependencies[RUNTIME], RUNTIME)
+  assert.equal(runtime.waffleHostInterface, HOST_INTERFACE, RUNTIME)
   const installed = await Bun.file(join('node_modules', RUNTIME, 'package.json')).json()
   assert.equal(installed.name, RUNTIME)
   assert.equal(installed.version, runtime.version, RUNTIME)
   assert.equal(installed.waffleHostInterface, HOST_INTERFACE, RUNTIME)
   const entry = lock.packages[RUNTIME]
-  assert.equal(entry?.[0], `${RUNTIME}@${spec}`)
+  assert.equal(entry?.[0], `${RUNTIME}@${runtime.version}`)
   const bytes = await fetchVerifiedBytes(runtime.url, runtime.sha256, RUNTIME_MAX_BYTES)
+  assert.equal(bytes.byteLength, runtime.bytes, RUNTIME)
   assert.equal(
     entry?.at(-1),
     'sha512-' + createHash('sha512').update(bytes).digest('base64'),
     RUNTIME,
   )
-}
-
-async function verifyRuntime(catalogRuntime: CatalogRuntime, lock: Lock, spec: string) {
-  assert.equal(catalogRuntime.name, RUNTIME)
-  assert.equal(catalogRuntime.waffleHostInterface, HOST_INTERFACE, RUNTIME)
-  if (spec === catalogRuntime.version) {
-    await verifiedRuntimeArchive(catalogRuntime, lock, spec)
-    return
-  }
-  assert.equal(spec, RUNTIME_OVERRIDE.version, RUNTIME)
-  const [catMaj, catMin, catPatch] = parseSemver(catalogRuntime.version)
-  const [specMaj, specMin, specPatch] = parseSemver(spec)
-  assert.equal(specMaj, catMaj, RUNTIME)
-  assert.equal(specMin, catMin, RUNTIME)
-  assert(specPatch >= catPatch, `${RUNTIME}@${spec} older than catalog ${catalogRuntime.version}`)
-  const url = `https://registry.npmjs.org/${RUNTIME}/-/runtime-${spec}.tgz`
-  await verifiedRuntimeArchive({ version: spec, url, sha256: RUNTIME_OVERRIDE.sha256 }, lock, spec)
 }
 
 async function verifyLiveHead(url: string, bytes: number, mediaType: string): Promise<void> {
@@ -101,7 +71,7 @@ assert.deepEqual(resolved, PAGE_PACKAGES, 'bun.lock must not contain @waffle-os 
 
 const catalog = await fetchVerifiedCatalog()
 const families = selectFamilies(catalog)
-await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
+await verifyRuntime(catalog.runtime, lock)
 
 const image = await buildImage(catalog)
 assert.equal(image.host, HOST_INTERFACE)

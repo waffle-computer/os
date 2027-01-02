@@ -4,11 +4,11 @@ import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 import { isCanonicalMountPath, PAYLOAD_NAME_PATTERN, payloadKey } from '../src/session/catalog.ts'
 
 export const RELEASE_SCHEMA = 'waffle-program-release/7'
-export const RELEASE_TAG = 'programs-v0.0.45'
+export const RELEASE_TAG = 'programs-v0.0.46'
 export const RELEASE_ORIGIN = 'https://packages.waffleos.dev'
 export const RELEASE_BASE = `${RELEASE_ORIGIN}/v1/program-releases/${RELEASE_TAG}/`
 export const CATALOG_URL = `${RELEASE_BASE}catalog.json`
-export const CATALOG_SHA256 = '6402e6a6e99da5f384351868034b7eb995c4ed4dab0c4fed9fcef76155c76321'
+export const CATALOG_SHA256 = 'e935ccff23b59f970c12fc0becc401ac271c388539e390d5f1ad53e7d529b6b8'
 export const HOST_INTERFACE = 11
 export const CATALOG_MAX_BYTES = 16 * 1024 * 1024
 

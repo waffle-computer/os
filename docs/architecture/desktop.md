@@ -16,7 +16,7 @@ The [GitHub command palette](https://docs.github.com/en/get-started/accessibilit
 
 ## Production prerequisites
 
-The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog names runtime 0.0.214. [Release verification](../../scripts/verify-programs.ts) checks the 0.0.215 archive against its own digest and the lockfile.
+The [program catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.46/catalog.json) uses schema 7 and host interface 11. [Image construction](../../scripts/manifest.ts) selects both the base and shell groups, then adds init, hostctl, jq, Python and btop. The resulting image has 72 programs. The catalog pins runtime 0.0.215. [Release verification](../../scripts/verify-programs.ts) checks the runtime archive against the catalog and lockfile and verifies the hostctl aliases in the image.
 
 Desktop opens the [Wayland display](../../src/session/wayland.ts) before starting PID 1. [Console](console.md) skips that step. Both modes use [the same runtime and Ghostty packages](../../package.json).
 
