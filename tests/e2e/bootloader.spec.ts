@@ -441,10 +441,13 @@ async function interruptRetry(page: Page, touch: boolean) {
   const boot = page.locator('#bootloader')
   const panic = page.locator('#panic')
   try {
-    // Vite preloads the page script and waits for its CSS before importing it.
-    await page.route('**' + bootStyle(PageLoad.Page), (route) => route.fulfill({ status: 503 }), {
-      times: 1,
-    })
+    // Fail the stylesheet once. While the document is loading, WebKit can reuse a 503
+    // on Retry without making another request, even after the route has expired.
+    await page.route(
+      '**' + bootStyle(PageLoad.Page),
+      (route) => route.fulfill({ status: 503, headers: { 'Cache-Control': 'no-store' } }),
+      { times: 1 },
+    )
     await navigate(page, '/', { waitUntil: 'commit' })
     await Promise.all([firmware.requested, host.requested])
     await expect(panic).toContainText('Could not load the selected interface')
