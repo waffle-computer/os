@@ -80,7 +80,7 @@ test('a second page follows, and reloading it leaves the leader running', async 
   await other.keyboard.press('Enter')
   await expect(prompt).toBeVisible()
   await prompt.getByRole('button', { name: 'Cancel' }).click()
-  await expect.poll(() => screen(other)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(other)).toMatch(/~\n❯$/)
 
   await other.reload()
   await loaded(other)
@@ -107,7 +107,7 @@ test('one of two followers restarts from the saved disk and the other rejoins it
   await submit(first, 'from-first')
   await expect.poll(() => screen(second)).toMatch(/from-first\nfrom-first$/)
   await second.keyboard.press('Control+c')
-  await expect.poll(() => screen(first)).toMatch(/from-first\nfrom-first[\s\S]*~ \$$/)
+  await expect.poll(() => screen(first)).toMatch(/from-first\nfrom-first[\s\S]*~\n❯$/)
 
   await page.close()
   const phases = () => Promise.all([phase(first), phase(second)])
@@ -127,11 +127,11 @@ test('one of two followers restarts from the saved disk and the other rejoins it
   await expect(other.locator('#console textarea')).toBeFocused()
   await command(other, 'cat ~/leader-note', 'from-leader')
   await mirrorReady(copy)
-  await expect.poll(() => screen(copy)).toContain('from-leader\n~ $')
+  await expect.poll(() => screen(copy)).toContain('from-leader\n~\n❯')
   await expect(confirmBar(copy, NOTICE)).toBeHidden()
   await expect(copy.locator('#console textarea')).toBeFocused()
   await command(copy, 'echo rejoined', 'rejoined')
-  await expect.poll(() => screen(other)).toContain('rejoined\n~ $')
+  await expect.poll(() => screen(other)).toContain('rejoined\n~\n❯')
 })
 
 test('a following tab shows a notice with nothing to act on, then boots once the leader closes', async ({
@@ -239,6 +239,6 @@ test('a new page follows a frozen leader instead of starting over its storage', 
   expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
   await mirrorReady(other)
   await command(other, 'echo resumed', 'resumed')
-  await expect.poll(() => screen(page)).toContain('resumed\n~ $')
+  await expect.poll(() => screen(page)).toContain('resumed\n~\n❯')
   await cdp.detach()
 })

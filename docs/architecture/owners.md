@@ -55,6 +55,14 @@ Closing Terminal 1 or typing `exit` leaves init running on Desktop. Without the 
 
 Desktop uses a text log for system output. `SystemLog` keeps the last 64 KiB that the system wrote in this boot as text on the stage. The user sees it while no terminal can be there: during a boot, after a failure or a kernel panic, and once the system has halted. It can be selected and copied and stays at the newest line. It is not a live region, because the status and the bar announce what matters. An error of the page goes there and, while windows cover the stage, to the bar.
 
+### Bash prompt
+
+Bash prints a folder and an input arrow. Readline owns the arrow and the command. Only the default PS1 sends a quoted working directory to the page. The session reads project details through a rooted Home handle and the shared prompt provider. The terminal can replace the folder row while the command is being edited. It checks the visible row, cursor and cell widths first. An uncertain update leaves the existing prompt in place. No path or rendered text returns to the shell.
+
+Bash accepts input as soon as the arrow appears. When typing pauses, the session looks for repository and tool details. Large directory reads yield between pages so the terminal can display new keystrokes. An edit pauses the lookup for that terminal only. Starting a command cancels the old lookup.
+
+The login profile loads the system settings before the user's startup file. A new home gets a private `.bashrc` that loads the system settings for nested Bash shells. A replacement startup file controls what those shells load. Existing homes, reset homes and deleted startup files stay untouched. A following tab displays the shared terminal state without opening a filesystem handle or looking up prompt details.
+
 ### Shell readiness
 
 `Phase.Ready` means the system is running. Init's `tty-started` confirms that a process started. Only the guest's output tells a local `TerminalIo` when its shell reaches a prompt. Readline puts the terminal in raw mode, turns bracketed paste on and then draws the prompt. The terminal recognizes that sequence as soon as the display takes it. For a shell without a line editor, such as `dash`, the terminal counts an unfinished last line that stands for one second as a plain prompt.
@@ -117,7 +125,7 @@ Use Bun's file responses and HTTP server for the [staged build](../preview.md). 
 
 The OS build can select one initial settings file. When the image includes btop, the build checks the release archive and the exact OS-approved text before including that text in the page. The archive stays on the release origin. Programs cannot choose where to write in home. The settings travel separately from the generation manifest, so they require no browser download of their own.
 
-The kernel creates `/home/user`. Before the first image installation, the session checks that the home is empty, the root has only expected entries and no other attempt has initialized it. A follower taking over, a storage handoff or an uncertain retry skips initialization. The session stages a guest-owned `.config` directory inside the home, renames it without replacement and requires a durable save. An interrupted start can leave an unpublished directory. The next start preserves it and skips the optional settings.
+The kernel creates `/home/user`. Before the first image installation, the session checks that the home is empty, the root has only expected entries and no other attempt has initialized it. A follower taking over, a storage handoff or an uncertain retry skips initialization. The session stages and checks the guest-owned Bash startup file and optional settings inside the home. It publishes each with a no-replace rename and requires a durable save. An interrupted start can leave an unpublished directory. The next start preserves it and skips the optional settings.
 
 The guest owns the published copy. Edits and deletions survive upgrades and package installation. The ordinary `reset` command still replaces the home with an empty directory.
 

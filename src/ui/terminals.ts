@@ -13,6 +13,7 @@ import type {
 import { ShellReadiness } from '../session/shell-startup'
 import { describe, Phase, sentences } from '../session/state'
 import { INITIAL_GRID, type TerminalGeometry } from '../session/terminal-display'
+import { PromptReader } from '../session/terminals/prompt-reader'
 import { WasiErrno } from '../session/terminal-io'
 import { TerminalStyles } from '../terminal/appearance'
 import { TerminalPicture } from '../terminal/picture'
@@ -361,6 +362,9 @@ export class Terminals {
     this.#stage?.focus()
   }
 
+  readonly #prompt = () =>
+    new PromptReader((request) => this.#options.session()?.renderPrompt?.(request))
+
   /**
    * Makes a terminal out of sight for the next window. A shell starts with the size of its window's
    * terminal, and setting up the graphics for the first one takes a while.
@@ -370,7 +374,14 @@ export class Terminals {
     const { styles = new TerminalStyles(), wm } = this.#options
     const mount = stage(wm.outputs.main)
     try {
-      const prepared = await prepareTerminal(mount, styles, signal, earlyFetch, INITIAL_GRID)
+      const prepared = await prepareTerminal(
+        mount,
+        styles,
+        signal,
+        earlyFetch,
+        INITIAL_GRID,
+        this.#prompt,
+      )
       if (signal?.aborted || this.#closed) {
         discard(prepared)
         signal?.throwIfAborted()
@@ -548,6 +559,7 @@ export class Terminals {
     const { prepared } = term
     term.prepared = undefined
     const view = await openTerminal(term.mount, {
+      prompt: term.offer ? undefined : this.#prompt,
       initial: INITIAL_GRID,
       styles: this.#options.styles,
       currentMount: () => term.mount,

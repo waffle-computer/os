@@ -71,7 +71,7 @@ async function closeGuest(page: Page) {
   // The close chord sends xdg_toplevel.close to the focused client.
   await page.keyboard.press('Alt+Shift+Q')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
 }
 
 /** How often the client was told that it has the lock. */
@@ -228,7 +228,7 @@ test('Escape keeps a late grant from grabbing the pointer when another window ta
 }) => {
   test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
   const desktop = await openDesktop(page)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   const { center } = await launchGuest(page)
   const focused = () => desktop.evaluate((d) => d.desktopSnapshot().focusedId)
   const guest = await focused()

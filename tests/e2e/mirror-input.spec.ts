@@ -1,7 +1,7 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
 import { Phase } from '../../src/session/state'
 import { ShellMode } from '../../src/shell-mode'
-import { command, paste, rendered, shellPid, submit } from './console'
+import { command, paste, promptRows, rendered, shellPid, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import {
   closeButton,
@@ -118,11 +118,11 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await expect(field).toBeFocused()
     await softType(other, 'x')
     await expect.poll(() => screen(page)).toMatch(/x$/)
-    expect((await screen(page)).split('\n').at(-1)).toBe('~ $ x')
+    expect(await promptRows(page)).toEqual(['~', '❯ x'])
     await compose(cdp, '中')
     await compose(cdp, '')
     await softType(other, 'y')
-    await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
+    await expect.poll(() => screen(page)).toMatch(/~\n❯ xy$/)
     await using previous = await field.elementHandle()
     await compose(cdp, '旧')
     await expect(field).toHaveValue(/旧$/)
@@ -132,10 +132,10 @@ for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
     await lateCommit(other)
     await softType(other, 'z')
     await expect.poll(() => screen(page)).toMatch(/z$/)
-    expect((await screen(page)).split('\n').at(-1)).toBe('~ $ xyz')
+    expect(await promptRows(page)).toEqual(['~', '❯ xyz'])
     await compose(cdp, '新')
     await cdp.send('Input.insertText', { text: '新' })
-    await expect.poll(() => screen(page)).toMatch(/~ \$ xyz新$/)
+    await expect.poll(() => screen(page)).toMatch(/~\n❯ xyz新$/)
   })
 }
 
@@ -211,11 +211,11 @@ for (const output of Object.values(Output)) {
       await expect(field).toBeFocused()
       await expect.poll(() => received(page)).toEqual(['097', '098'])
       await owner.keyboard.press('q')
-      await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+      await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
       const marker = 'back-' + crypto.randomUUID().slice(0, 8)
       await owner.keyboard.type(`echo ${marker}-$$`)
       await owner.keyboard.press('Enter')
-      await expect.poll(() => screen(page)).toContain(`\n${marker}-${pid}\n~ $`)
+      await expect.poll(() => screen(page)).toContain(`\n${marker}-${pid}\n~\n❯`)
     })
   }
 }
@@ -248,7 +248,7 @@ test('Settings keeps the mirror ready and returns typing to the same Bash on Mai
   const terminal = windowFrame(main, FIRST_TERMINAL)
   const field = terminal.locator('.ghostty-webgpu-input')
   await expect(field).toBeFocused()
-  await expect.poll(() => screen(main)).toContain(`\nshell=${pid}\n~ $`)
+  await expect.poll(() => screen(main)).toContain(`\nshell=${pid}\n~\n❯`)
   const status = main.getByRole('status')
   const ready = await status.innerText()
   await using session = await current(main)
@@ -274,7 +274,7 @@ test('Settings keeps the mirror ready and returns typing to the same Bash on Mai
     const marker = 'settings-' + crypto.randomUUID().slice(0, 8)
     await submit(main, `echo ${marker}-$$`)
     for (const side of [page, main]) {
-      await expect.poll(() => screen(side)).toContain(`\n${marker}-${pid}\n~ $`)
+      await expect.poll(() => screen(side)).toContain(`\n${marker}-${pid}\n~\n❯`)
     }
     expect(await sameGrant()).toBe(true)
   }
@@ -399,7 +399,7 @@ async function cancelDuringPromotion(page: Page, cancel: (other: Page) => Promis
   } finally {
     await gate.evaluate((g) => g.resume())
   }
-  await expect.poll(() => screen(other)).toContain('~ $ echo fresh\nfresh\n~ $')
+  await expect.poll(() => screen(other)).toContain('~\n❯ echo fresh\nfresh\n~\n❯')
   expect(await screen(other)).not.toContain('stale')
   await command(other, 'echo continued', 'continued')
 }
@@ -453,7 +453,7 @@ test('promotion ends a live composition before admitting early console typing', 
     await gate.evaluate((g) => g.resume())
     await cdp.detach()
   }
-  await expect.poll(() => screen(other)).toContain('~ $ echo early\nearly\n~ $')
+  await expect.poll(() => screen(other)).toContain('~\n❯ echo early\nearly\n~\n❯')
   expect(await screen(other)).not.toContain('日')
 })
 
@@ -472,7 +472,7 @@ async function composeDuringPromotion(leader: Page, other: Page, cdp: CDPSession
     await gate.evaluate((g) => g.resume())
   }
   // The prefix reaching the local Bash proves the parser reset and handoff both ran.
-  await expect.poll(() => screen(other), { timeout: BOOT_TIMEOUT_MS }).toContain('~ $ echo')
+  await expect.poll(() => screen(other), { timeout: BOOT_TIMEOUT_MS }).toContain('~\n❯ echo')
   expect(await field.evaluate((node, before) => node === before, original)).toBe(true)
   await expect(field).toBeFocused()
 }
@@ -494,8 +494,8 @@ for (const edit of Object.values(Composition)) {
       await cdp.detach()
     }
     const expected = edit === Composition.Commit ? '你x' : 'x'
-    await expect.poll(() => screen(other)).toMatch(/x\n~ \$$/)
-    expect(await screen(other)).toContain(`~ $ echo ${expected}\n${expected}\n~ $`)
+    await expect.poll(() => screen(other)).toMatch(/x\n~\n❯$/)
+    expect(await screen(other)).toContain(`~\n❯ echo ${expected}\n${expected}\n~\n❯`)
   })
 }
 
@@ -529,6 +529,6 @@ for (const edit of ['pending composition', 'soft keyboard text']) {
     } finally {
       await gate.evaluate((g) => g.resume())
     }
-    await expect.poll(() => screen(other)).toContain('~ $ echo first\nfirst\n~ $')
+    await expect.poll(() => screen(other)).toContain('~\n❯ echo first\nfirst\n~\n❯')
   })
 }

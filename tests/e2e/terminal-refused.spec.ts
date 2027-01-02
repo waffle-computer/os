@@ -41,7 +41,7 @@ test('a terminal that cannot open says why in the bar, and the window in use kee
   await expect(page.locator('#console')).toBeHidden()
   await page.keyboard.type('2))')
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toContain('~ $ echo $((42))\n42\n')
+  await expect.poll(() => screen(page)).toContain('~\n❯ echo $((42))\n42\n')
 
   await bar.getByRole('button', { name: 'Dismiss' }).click()
   await expect(bar).toBeHidden()
@@ -67,7 +67,7 @@ test('a terminal refused while a confirmation is waiting is reported once that h
   await expect(reset).toBeVisible()
   await reset.locator('[data-action="cancel"]').click()
   await expect(bar).toContainText('Terminal 2 could not open. Too many terminals.')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await command(page, 'echo back', 'back')
 })
 

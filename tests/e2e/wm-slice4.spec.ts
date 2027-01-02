@@ -221,7 +221,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   // Close Wayland window and assert terminal scrollback and grid remain intact.
   await closeButton(win).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   const afterClose = await screen(page)
   expect(afterClose).toContain('SCROLLBACK_ALPHA')
   expect(afterClose).toContain('SCROLLBACK_BETA')
@@ -236,7 +236,7 @@ async function waitTerminalReady(
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length))
     .toBe(expectedCount)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
 }
 
 test('EOF closes only one terminal when a sibling lives while explicit poweroff halts the whole session', async ({
@@ -310,7 +310,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-1')
   await submit(page, 'echo TOUCH_SWITCH_OK')
-  await expect.poll(() => screen(page)).toMatch(/TOUCH_SWITCH_OK\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/TOUCH_SWITCH_OK\n~\n❯$/)
   await secondTitle.click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
@@ -386,7 +386,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     )
     .toBe(false)
   await submit(page, 'echo AFTER_NOISY_CLOSE')
-  await expect.poll(() => screen(page)).toMatch(/AFTER_NOISY_CLOSE\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/AFTER_NOISY_CLOSE\n~\n❯$/)
 
   // Regression P1-2: launch wl-shm (no text-input) and verify typing + paste do NOT leak into
   // Terminal 2.
@@ -404,7 +404,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   })
   await closeButton(page.locator('.wayland-window')).click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   const afterWlClose = await screen(page)
   expect(afterWlClose).not.toContain('zqzq')
   expect(afterWlClose).not.toContain('LEAK_PASTE_TEST')
@@ -415,7 +415,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
 
   await desktopApi.evaluate((d) => d.openNewTerminal())
   await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(3)
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~\n❯$/)
 
   await submit(page, 'poweroff')
   await expect(page.locator('.wayland-window')).toHaveCount(0)

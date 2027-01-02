@@ -23,6 +23,7 @@ const RUNTIME_OVERRIDE = {
   sha256: 'ee063657619186fd868e04c3dd852857ba104b07919a1b0d15cc020ccb1e3502',
 } as const
 const RUNTIME = '@waffle-os/runtime'
+const PAGE_PACKAGES = ['@waffle-os/prompt', RUNTIME]
 const SCOPE = '@waffle-os/'
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 const RUNTIME_MAX_BYTES = 64 * 1024 * 1024
@@ -90,11 +91,11 @@ async function verifyLiveHead(url: string, bytes: number, mediaType: string): Pr
 }
 
 const packageDeps = Object.keys(dependencies).filter((name) => name.startsWith(SCOPE))
-assert.deepEqual(packageDeps, [RUNTIME], 'Only @waffle-os/runtime may be an npm dependency')
+assert.deepEqual(packageDeps, PAGE_PACKAGES, 'Only the prompt and runtime belong in the page')
 
 const lock = Bun.JSONC.parse(await Bun.file('bun.lock').text()) as Lock
 const resolved = Object.keys(lock.packages).filter((key) => key.includes(SCOPE))
-assert.deepEqual(resolved, [RUNTIME], 'bun.lock must not contain @waffle-os program tarballs')
+assert.deepEqual(resolved, PAGE_PACKAGES, 'bun.lock must not contain @waffle-os program tarballs')
 
 const catalog = await fetchVerifiedCatalog()
 const families = selectFamilies(catalog)

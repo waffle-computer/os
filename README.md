@@ -27,6 +27,10 @@ Waffle OS runs in one tab at a time. When another tab takes over, it restarts Wa
 
 Waffle OS starts Desktop automatically unless you choose another mode or have a saved preference. Press F2 or tap **Boot menu** early in startup to choose a mode. Open `?boot=menu` to wait for a choice. The browser remembers your selection when storage is available. Use `?shell=console` or `?shell=desktop` to override the saved choice. Both modes use the same files.
 
+In both modes, type at the `❯` arrow as soon as it appears. The row above shows your current folder. In a project, it can also show the Git branch, working tree status and Python version. These details arrive while you work.
+
+On a touch screen, hold a word in the terminal to select it. Drag to extend the selection, then lift and tap **Copy**. To paste into the current command, hold an empty area of the terminal and tap **Paste**.
+
 **Console mode.** One Bash login shell fills the page on `/dev/console`. Ghostty draws text with Canvas 2D. Console starts no window manager, Wayland display or GPU renderer. Commands such as `status`, `pkg list` and `save` work in both modes. Use Desktop for graphical programs and extra terminal windows. Typing `exit` in the Console login shell powers off Waffle OS.
 
 When another tab runs the workspace, Console can show its shared terminals one at a time. With multiple terminals, use Alt+Shift+H and Alt+Shift+L to switch, or tap **Next terminal** on the touch row. Typing goes to the selected shell once its output catches up. Graphical windows stay on the Desktop that opened them.

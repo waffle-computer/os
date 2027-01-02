@@ -796,5 +796,5 @@ test('explicit reload leaves the same-origin opener and existing workspace tabs 
   expect(await phase(waiting)).toBe(Phase.Following)
   await mirrorReady(child)
   await command(child, 'echo updated', 'updated')
-  await expect.poll(() => screen(waiting)).toContain('updated\n~ $')
+  await expect.poll(() => screen(waiting)).toContain('updated\n~\n❯')
 })

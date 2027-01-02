@@ -27,7 +27,8 @@ const VIEWPORT = { width: 1432, height: 811 }
 const DEFAULT_BACKGROUND = [17, 19, 26]
 const BLACK = [0, 0, 0]
 const CHANNEL_TOLERANCE = 2
-const PROMPT = '~ $'
+const INPUT = '❯ '
+const PROMPT = '~\n' + INPUT.trimEnd()
 const SCRIPT = '/tmp/full-screen.sh'
 // Default retained byte history before and after the first viewer.
 const CAPACITY = { [Scenario.Late]: 64 * 1024, [Scenario.Lag]: 1024 * 1024 }
@@ -195,7 +196,7 @@ async function expectBackground(
 }
 
 async function primary(page: Page, stage: string, marker: string) {
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   const text = await screen(page)
   expect
     .soft(
@@ -223,7 +224,7 @@ async function sameScreen(leader: Page, other: Page, cols: number, rows: number)
     .toEqual({
       cols,
       rows,
-      cursor: { x: PROMPT.length + 1, y: prompt, visible: true },
+      cursor: { x: INPUT.length, y: prompt, visible: true },
     })
   const expected = await live(leader)
   await expect.poll(() => live(other)).toEqual(expected)
@@ -257,7 +258,7 @@ async function checkGrid(leader: Page, other: Page, writer: Page, marker: string
   await primary(other, 'Two more rows', marker)
   await sameScreen(leader, other, cols, rows + 2)
   await writer.keyboard.press('Enter')
-  for (const page of [leader, other]) await expect.poll(() => screen(page)).toMatch(/~ \$\n~ \$$/)
+  for (const page of [leader, other]) await expect.poll(() => screen(page)).toMatch(/~\n❯\n~\n❯$/)
   await primary(other, 'Enter', marker)
   await sameScreen(leader, other, cols, rows + 2)
   const narrower = 35
@@ -317,7 +318,7 @@ async function checkReplay(leader: Page, program: Program, scenario: Scenario) {
   await checkGrid(leader, other, writer, marker)
   await submit(other, 'echo live-$$')
   for (const page of [leader, other]) {
-    await expect.poll(() => screen(page)).toContain(`\nlive-${pid}\n~ $`)
+    await expect.poll(() => screen(page)).toContain(`\nlive-${pid}\n~\n❯`)
   }
   const result = await observation(other)
   await test.info().attach('terminal-frames', {

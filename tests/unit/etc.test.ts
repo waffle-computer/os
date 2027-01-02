@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 import { Mode } from '../../src/session/catalog'
 import { decode, encode, names, ROOT_OPTIONS, rooted, stat, write } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
+import { INPUT_MARK, PROMPT_MARK } from '../../src/session/terminals/prompt'
 import { fixture } from './fixture'
 
 test('writeEtc writes the default /etc files', async () => {
@@ -19,8 +20,11 @@ test('writeEtc writes the default /etc files', async () => {
     expect(decode((await root.readFile('etc/os-release')).bytes)).toContain('programs-v0.0.39')
     expect(decode((await root.readFile('etc/profile')).bytes)).toContain('/etc/bashrc')
     expect(decode((await root.readFile('etc/profile')).bytes)).not.toContain('export PS1')
-    expect(decode((await root.readFile('etc/bashrc')).bytes)).toContain('PS1=')
-    expect(decode((await root.readFile('etc/bashrc')).bytes)).not.toContain('export PS1')
+    const bashrc = decode((await root.readFile('etc/bashrc')).bytes)
+    expect(bashrc).toContain('PS1=')
+    expect(bashrc).not.toContain('export PS1')
+    expect(bashrc).toContain(PROMPT_MARK + '${PWD@Q}\\a\\]\\n')
+    expect(bashrc).toContain(INPUT_MARK + '\\[\\e[0m\\e]133;B\\a\\]')
     expect(decode((await root.readFile('etc/inputrc')).bytes)).toContain(
       '"\\e[27;2;13~": accept-line\n',
     )
@@ -84,15 +88,19 @@ test('writeEtc keeps a default file the user owns and updates the ones root owns
     await write(root, 'etc/.draft', encode('unfinished notes'), Mode.Data, signal)
     await write(root, 'etc/motd', encode('mine\n'), Mode.Data, signal)
     await write(root, 'etc/init.toml', encode('custom init\n'), Mode.Data, signal)
+    await write(root, 'etc/bashrc', encode('PS1=mine\n'), Mode.Data, signal)
     await write(root, 'etc/hostname', Uint8Array.of(0xff), Mode.Data, signal)
   })
-  const guest = guestOwned(fs, (name) => ['etc/.draft', 'etc/motd', 'etc/init.toml'].includes(name))
+  const guest = guestOwned(fs, (name) =>
+    ['etc/.draft', 'etc/motd', 'etc/init.toml', 'etc/bashrc'].includes(name),
+  )
   await writeEtc(guest, 'programs-v0.0.40', signal, true)
   await writeEtc(guest, 'programs-v0.0.40', signal, false)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/.draft')).bytes)).toBe('unfinished notes')
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
     expect(decode((await root.readFile('etc/init.toml')).bytes)).toBe('custom init\n')
+    expect(decode((await root.readFile('etc/bashrc')).bytes)).toBe('PS1=mine\n')
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('localhost\n')
   })
 })

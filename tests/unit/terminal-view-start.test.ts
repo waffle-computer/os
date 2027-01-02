@@ -8,6 +8,8 @@ import {
   type TerminalGeometry,
   type TerminalDisplay,
 } from '../../src/session/terminal-display'
+import { INPUT_MARK, PROMPT_MARK, type PromptRequest } from '../../src/session/terminals/prompt'
+import { PromptReader } from '../../src/session/terminals/prompt-reader'
 import { TerminalStyles } from '../../src/terminal/appearance'
 import { PreparedTerminal, Proposals } from '../../src/terminal/parser'
 import { TerminalPicture } from '../../src/terminal/picture'
@@ -20,7 +22,12 @@ const grid = { cols: 92, rows: 30 }
 const fit = { cols: 111, rows: 32 }
 
 /** Native parser, encoder and replies. Only the DOM surface and submission are manual. */
-async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorStart) {
+async function host(
+  mount: HTMLElement,
+  styles: TerminalStyles,
+  start?: MirrorStart,
+  prompts?: PromptRequest[],
+) {
   const sizes = new Proposals(INITIAL_GRID, start?.proposal)
   const session = await TerminalSession.create({
     state: start?.frame.state,
@@ -36,6 +43,7 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
   const terminal = {
     element,
     textarea,
+    inputModes: session,
     get appearance() {
       return session.appearance
     },
@@ -77,6 +85,7 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
     styles,
     sizes,
     start?.grant,
+    prompts && new PromptReader((request) => prompts.push(request)),
   )
   await parser.open()
   return {
@@ -93,11 +102,11 @@ async function host(mount: HTMLElement, styles: TerminalStyles, start?: MirrorSt
   }
 }
 
-async function setup() {
+async function setup(prompts?: PromptRequest[]) {
   const doc = new FakeDocument()
   const mount = doc.body as unknown as HTMLElement
   const styles = new TerminalStyles()
-  const initial = await host(mount, styles)
+  const initial = await host(mount, styles, undefined, prompts)
   const input: string[] = []
   const replies: string[] = []
   const offered: TerminalGeometry[] = []
@@ -130,7 +139,7 @@ async function setup() {
     doc,
     adopt: () =>
       mountView(initial.parser, callbacks, async (parent, start) => {
-        active = await host(parent, styles, start)
+        active = await host(parent, styles, start, prompts)
         return active.parser
       }),
     move: (to: HTMLElement) => {
@@ -176,6 +185,36 @@ test('first shell keeps one provisional reply owner through adoption and applies
 function cut(): TerminalFrame {
   return { ...grid, generation: 3, at: 42, isCut: true, isCurrent: true, bytes: new Uint8Array() }
 }
+
+test('a prompt spans first-window adoption but cannot start a lookup from mirror replay', async () => {
+  const requests: PromptRequest[] = []
+  const { initial, adopt } = await setup(requests)
+  const mark = encode(`\x1b]${PROMPT_MARK}'/home/user/repo'\x07\r\n${INPUT_MARK}\x1b]133;B\x07 `)
+  await initial.parser.write(mark.subarray(0, 5))
+  const view = adopt()
+  try {
+    await view.write(mark.subarray(5))
+    expect(requests.map((request) => request.cwd)).toEqual(['/home/user/repo'])
+    expect(requests[0]!.signal.aborted).toBe(false)
+    // A key defers directory work even before the shell echoes the edit.
+    expect(requests[0]!.lastEdit()).toBe(0)
+    view.keys.press('ArrowUp')
+    expect(requests[0]!.lastEdit()).toBeGreaterThan(0)
+    const grant = new AbortController()
+    await view.frame({ ...cut(), bytes: mark }, grant.signal)
+    expect(requests[0]!.signal.aborted).toBe(true)
+    expect(requests).toHaveLength(1)
+    grant.abort()
+    view.clear()
+    await view.write(mark)
+    expect(requests).toHaveLength(2)
+    expect(requests[1]!.signal.aborted).toBe(false)
+    await view.write(encode('\x1b[?1049h'))
+    expect(requests[1]!.signal.aborted).toBe(true)
+  } finally {
+    view.dispose()
+  }
+})
 
 test('a held restore continues once and a gap rotates its input, grid and focus without answering', async () => {
   const { initial, input, replies, current, adopt, move, doc } = await setup()

@@ -31,7 +31,7 @@ import {
 } from './workspace'
 
 const WELCOME = 'Waffle OS (wasm32-wasi)'
-const PROMPT = /~ \$/g
+const PROMPT = /~\n❯/g
 const SHELL_ENDED = 'Shell ended'
 const LOST_INIT = 'Init has lost its connection to the page. Reboot to open new terminals.'
 
@@ -230,9 +230,7 @@ async function expectGuestSize(page: Page) {
   expect(Number(stdout)).toBe(rows)
 }
 
-test('a window that changes size before the first prompt leaves one clean line', async ({
-  page,
-}) => {
+test('resizing a window during startup leaves one clean prompt', async ({ page }) => {
   const open = await gatePrompt(page)
   for (const width of [900, 1100, 760]) await page.setViewportSize({ width, height: 640 })
   await open()

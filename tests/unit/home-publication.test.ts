@@ -43,7 +43,7 @@ test('fresh disk publishes a complete home, then leaves edits and deletions alon
       expect(await stat(root, dir)).toMatchObject({ kind: 'directory', mode })
     }
     expect(await names(root, 'home')).toEqual(['user'])
-    expect(await names(root, 'home/user')).toEqual(['.config'])
+    expect((await names(root, 'home/user')).toSorted()).toEqual(['.bashrc', '.config'])
     expect(await names(root, 'home/user/.config')).toEqual(['btop'])
     expect(await names(root, 'home/user/.config/btop')).toEqual(['btop.conf'])
     expect(await stat(root, file)).toMatchObject({ kind: 'file', mode: 0o600 })
@@ -54,6 +54,8 @@ test('fresh disk publishes a complete home, then leaves edits and deletions alon
   expect(await read()).toBe('user edit')
   await inspect(async (root) => {
     await root.mkdir('.waffle')
+    expect(decode((await root.readFile('home/user/.bashrc')).bytes)).toContain('/etc/bashrc')
+    await root.unlink('home/user/.bashrc')
     await root.unlink('home/user/.config', { recursive: true })
   })
   expect(await start()).toBe(false)
@@ -146,12 +148,29 @@ test('losing ownership forbids both publication and cleanup', async () => {
   expect(after).toHaveLength(1)
 })
 
+test('publication leaves a competing user startup script in place', async () => {
+  const { fs, start, intercept, inspect } = await workspace()
+  const path = 'home/user/.bashrc'
+  const script = 'PS1=mine\n'
+  intercept((root) => {
+    const rename = root.rename.bind(root)
+    root.rename = async (...args) => {
+      if (args[1] === path) await fs.writeFile('/' + path, script, { exclusive: true })
+      await rename(...args)
+    }
+  })
+  await rejects(start(), { errno: Errno.EEXIST })
+  expect(await start()).toBe(false)
+  expect(await inspect(async (root) => decode((await root.readFile(path)).bytes))).toBe(script)
+  expect(await inspect((root) => stat(root, 'home/user/.config'))).toBeUndefined()
+})
+
 test('no-replace rename cannot replace a competing empty profile directory', async () => {
   const { start, intercept, inspect } = await workspace()
   intercept((root) => {
     const rename = root.rename.bind(root)
     root.rename = async (...args) => {
-      await root.mkdir('home/user/.config')
+      if (args[1] === 'home/user/.config') await root.mkdir('home/user/.config')
       await rename(...args)
     }
   })
@@ -160,14 +179,20 @@ test('no-replace rename cannot replace a competing empty profile directory', asy
   expect(await start()).toBe(false)
 })
 
+function afterProfileRename(root: RootedFilesystem, effect: () => void) {
+  const rename = root.rename.bind(root)
+  root.rename = async (...args) => {
+    await rename(...args)
+    if (args[1] === 'home/user/.config') effect()
+  }
+}
+
 test('a lost rename response never rolls back the published home', async () => {
   const { start, intercept, read } = await workspace()
   intercept((root) => {
-    const rename = root.rename.bind(root)
-    root.rename = async (...args) => {
-      await rename(...args)
+    afterProfileRename(root, () => {
       throw new Error('reply lost')
-    }
+    })
   })
   await rejects(start(), /reply lost/)
   expect(await start()).toBe(false)
@@ -228,11 +253,7 @@ test.each([{ uid: 0 }, { gid: 0 }, { mode: 0o644 }])(
 test('cancellation after rename prevents sync and preserves the completed home', async () => {
   const { start, controller, intercept, read } = await workspace()
   intercept((root) => {
-    const rename = root.rename.bind(root)
-    root.rename = async (...args) => {
-      await rename(...args)
-      controller.abort(new Error('cancelled'))
-    }
+    afterProfileRename(root, () => controller.abort(new Error('cancelled')))
     root.sync = async () => {
       throw new Error('unexpected sync')
     }
@@ -253,4 +274,28 @@ test('ownership loss while syncing cannot report success or remove the home', as
   })
   await rejects(start(), /Lost ownership/)
   expect(await read()).toBe(initial.text)
+})
+
+test('a new home gets an editable Bash startup file even without a program profile', async () => {
+  const { fs, inspect, controller } = await workspace()
+  expect(await initializeHome(fs, undefined, controller.signal)).toBe(true)
+  expect(await inspect((root) => names(root, 'home/user'))).toEqual(['.bashrc'])
+  expect(await inspect((root) => stat(root, 'home/user/.bashrc'))).toMatchObject({
+    uid: 1000,
+    gid: 1000,
+    mode: 0o600,
+  })
+})
+
+test('a refused bashrc write leaves a blank home eligible for another first open', async () => {
+  const { fs, start, inspect } = await workspace()
+  const write = fs.writeFile
+  fs.writeFile = async (path, content, options) => {
+    if (path.endsWith('/.bashrc')) throw new Error('write refused')
+    return write(path, content, options)
+  }
+  await rejects(start(), /write refused/)
+  expect(await inspect((root) => names(root, 'home/user'))).toEqual([])
+  fs.writeFile = write
+  expect(await start()).toBe(true)
 })

@@ -12,6 +12,8 @@ const USER = 'user'
 export const HOME_ENTRY = HOME_PARENT + '/' + USER
 
 const GUEST = 1000
+const BASHRC_PATH = '/.bashrc'
+const BASHRC = 'if ! shopt -q login_shell; then . /etc/bashrc; fi\n'
 const PRIVATE_FILE = 0o600
 const CONFIG = '.config'
 const SUPPORT_MOUNTS = ['dev', 'proc', 'run']
@@ -85,8 +87,17 @@ async function populate(
     parent += '/' + part
     await createDirectory(fs, root, parent, signal)
   }
-  const path = parent + '/' + file
-  const bytes = encode(initial.text)
+  await stageFile(fs, root, parent + '/' + file, initial.text, signal)
+}
+
+async function stageFile(
+  fs: RuntimeFilesystem,
+  root: RootedFilesystem,
+  path: string,
+  text: string,
+  signal: AbortSignal,
+) {
+  const bytes = encode(text)
   checkWriter(fs, signal)
   await fs.writeFile('/' + path, bytes, { mode: PRIVATE_FILE, exclusive: true })
   const entry = await root.stat(path, { follow: false })
@@ -99,25 +110,30 @@ async function populate(
 /** Called by the exclusive startup writer, before any guest or image installation. */
 export async function initializeHome(
   fs: RuntimeFilesystem,
-  initial: HomeDefault,
+  profile: HomeDefault | undefined,
   signal: AbortSignal,
 ): Promise<boolean> {
   checkWriter(fs, signal)
-  const { path, text } = initial
+  const initial = profile && { path: profile.path, text: profile.text }
   const published = await rooted(fs, async (root) => {
     if (!(await blank(root))) return false
-    if (!CONFIG_PATH.test(path)) throw new Error('Invalid default configuration path.')
+    if (initial && !CONFIG_PATH.test(initial.path))
+      throw new Error('Invalid default configuration path.')
     const draft = HOME_ENTRY + '/.config-' + crypto.randomUUID()
     await createDirectory(fs, root, draft, signal)
     try {
-      await populate(fs, root, draft, { path, text }, signal)
+      if (initial) await populate(fs, root, draft, initial, signal)
+      await stageFile(fs, root, draft + BASHRC_PATH, BASHRC, signal)
       checkWriter(fs, signal)
     } catch (error) {
       if (!signal.aborted && !fs.ownershipLost) await root.unlink(draft, { recursive: true })
       throw error
     }
     // From the rename onward a lost answer may mean success. Never undo it on error.
-    await root.rename(draft, HOME_ENTRY + '/' + CONFIG, { noReplace: true })
+    await root.rename(draft + BASHRC_PATH, HOME_ENTRY + BASHRC_PATH, { noReplace: true })
+    checkWriter(fs, signal)
+    if (initial) await root.rename(draft, HOME_ENTRY + '/' + CONFIG, { noReplace: true })
+    else await root.rmdir(draft)
     checkWriter(fs, signal)
     await sync(root)
     return true

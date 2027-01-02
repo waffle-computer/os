@@ -8,7 +8,7 @@ import { RecoveryBanner } from '../../src/ui/recovery'
 import { RELOAD } from '../../src/update/panic'
 import { ShellMode, type ShellModeValue } from '../../src/shell-mode'
 import { requiredAssets } from '../required-assets'
-import { entry } from './boot-assets'
+import { entry, PROMPT_FILES } from './boot-assets'
 import { BOOT_PACKAGE } from './early'
 import { ENTRY, gone, refuse, silence, startFirstFilesSite } from './first-files-site'
 import { holdAsset } from './held-asset'
@@ -51,9 +51,16 @@ const allNamed = (page: Page) =>
 /** The files that a start asks for one by one when the page names none. */
 async function neededFiles(page: Page, baseURL: string, mode: ShellModeValue) {
   await using site = await startFirstFilesSite(baseURL, { names: false })
-  await navigate(page, shellUrl(`${site.origin}/`, mode))
-  await ready(page)
-  const fetched = Array.from(site.downloads.keys())
+  // Bash must accept input before the optional repository and language provider arrives.
+  const release = site.hold(PROMPT_FILES)
+  try {
+    await navigate(page, shellUrl(`${site.origin}/`, mode))
+    await ready(page)
+    await site.requested(PROMPT_FILES)
+  } finally {
+    release()
+  }
+  const fetched = Array.from(site.downloads.keys()).filter((path) => !PROMPT_FILES.test(path))
   if (mode === ShellMode.Console) {
     expect(fetched).not.toContain(entry(PageLoad.Presentation))
     expect(fetched).not.toContain(entry(PageLoad.Desktop))
@@ -91,6 +98,7 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
 
     release()
     await ready(page)
+    await site.requested(PROMPT_FILES)
     const repeated = Array.from(site.downloads).filter(([, count]) => count > 1)
     expect(repeated).toEqual([])
     expect(programs.toSorted()).toEqual(BOOT_PROGRAMS.toSorted())

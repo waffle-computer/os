@@ -2,7 +2,7 @@ import type { FetchFile } from './load'
 import { readPayloadArchive } from './archive'
 import { Mode, type FileRecord, type Image, type PayloadDescriptor, type Unit } from './catalog'
 import { digest } from './disk'
-import { withPageTurns } from './page-turn'
+import { pause, withPageTurns } from './page-turn'
 
 export const SLOTS = 4
 const MEMBERS_PER_TURN = 256
@@ -92,21 +92,6 @@ async function attempt(
     clearInterval(timer)
     abort.abort()
   }
-}
-
-async function pause(ms: number, signal: AbortSignal) {
-  signal.throwIfAborted()
-  const { promise, resolve } = Promise.withResolvers<void>()
-  const wake = () => resolve()
-  const timer = setTimeout(wake, ms)
-  signal.addEventListener('abort', wake, { once: true })
-  try {
-    await promise
-  } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', wake)
-  }
-  signal.throwIfAborted()
 }
 
 export async function download(

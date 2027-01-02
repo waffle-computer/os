@@ -85,7 +85,7 @@ async function checkAdmission(page: Page, other: Page) {
  * snapshot includes the query and its answer. Replaying it must send no bytes. */
 async function checkLag(page: Page, other: Page) {
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   const field = other.locator('#terminal .ghostty-webgpu-input')
   await using original = await field.elementHandle()
   await using lag = await holdMirror(other, { lag: true })
@@ -135,7 +135,7 @@ test('replay admits input in the guest modes and only the leader answers cursor 
   await page.bringToFront()
   await expect.poll(async () => (await screen(page)).endsWith('122 ' + local)).toBe(true)
   await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/~\n❯$/)
   await command(page, 'echo alive', 'alive')
 })
 

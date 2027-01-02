@@ -1,6 +1,7 @@
 import { createServer, request as forward, type OutgoingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, type Page } from '@playwright/test'
+import { PROMPT_FILES } from './boot-assets'
 import { screen, submit } from './console'
 import { current, open, test, WorkspaceProfile } from './workspace'
 
@@ -73,7 +74,7 @@ async function installed(page: Page) {
 /** Runs `clear` and waits for the next prompt below `marker`, the only line left on screen. */
 async function clear(page: Page, marker: string) {
   await submit(page, `clear && echo ${marker}`)
-  await expect.poll(() => screen(page)).toMatch(new RegExp(`^${marker}\\n[^\\n]*~ \\$$`))
+  await expect.poll(() => screen(page)).toMatch(new RegExp(`^${marker}\\n[^\\n]*~\\n❯$`))
 }
 
 test('a repeated external command makes no network requests', async ({ page, baseURL }) => {
@@ -81,6 +82,7 @@ test('a repeated external command makes no network requests', async ({ page, bas
   await using server = await recordRequests(baseURL!)
   await open(page, server.origin)
   await installed(page)
+  await expect.poll(() => server.arrived.some((path) => PROMPT_FILES.test(path))).toBe(true)
   expect(server.arrived).toContainEqual(expect.stringMatching(COMMAND_WORKER))
 
   await clear(page, 'first')
@@ -106,6 +108,7 @@ test('a warm command reuses the kernel workers even without HTTP caching', async
   await using server = await recordRequests(baseURL!, { 'cache-control': 'no-store' })
   await open(page, server.origin)
   await installed(page)
+  await expect.poll(() => server.arrived.some((path) => PROMPT_FILES.test(path))).toBe(true)
   await clear(page, 'first')
   const before = server.arrived.length
   await clear(page, 'second')

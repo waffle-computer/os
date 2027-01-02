@@ -46,7 +46,7 @@ const ENV_WINK_GEARS = 'WINK_GEARS_WASM'
 const ENV_WINK_GL33_SCENE = 'WINK_GL33_SCENE_WASM'
 const ENV_WESTON_SHM = 'WESTON_SIMPLE_SHM_WASM'
 
-const PROMPT_PATTERN = /~ \$$/
+const PROMPT_PATTERN = /~\n❯$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
 const MAX_CLIENT_BYTES = 64 * 1024 * 1024
 const WEBGPU_UNAVAILABLE_DIAGNOSTIC =
@@ -710,7 +710,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
 })
 
 function outputAfterCommand(text: string, cmd: string): string {
-  const marker = `~ $ ${cmd}`
+  const marker = `~\n❯ ${cmd}`
   const index = text.lastIndexOf(marker)
   if (index < 0) return ''
   return text.slice(index + marker.length)

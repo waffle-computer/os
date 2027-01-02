@@ -1,6 +1,7 @@
 import type { EntryCondition, RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
 import { conflict, encode, Kind, owned, rooted, stat, sync } from './disk'
+import { INPUT_MARK, PROMPT_MARK } from './terminals/prompt'
 import { HOME } from './storage'
 
 const VISIBLE = 'visible'
@@ -83,13 +84,14 @@ const DEFAULT_BASHRC = [
   '  *i*)',
   '    # OSC 133 marks where a prompt, its command and the output start, for jumping between prompts.',
   '    # redraw=0: bash redraws only the last line after a resize, so the terminal must clear nothing.',
-  String.raw`    PS1='\[\e]133;P;k=i\a\e[36m\]\w\[\e[0m\] \[\e[90m\]\$\[\e[0m\] \[\e]133;B\a\]'`,
+  '    # Only the last line belongs to Readline. Send the quoted logical path separately.',
+  String.raw`    [[ ${'${PS1@a}'} == *x* ]] || PS1='\[\e]133;P;k=i\a\e[1;36m\]\w\[\e[0m\e]${PROMPT_MARK}${'${PWD@Q}'}\a\]\n\[\e[1;32m\]${INPUT_MARK}\[\e[0m\e]133;B\a\] '`,
   String.raw`    PS0='\e]133;C\a'`,
   '    shopt -s histappend',
   '    # It is sent now for startup files that replace PROMPT_COMMAND, and at every prompt for programs',
   '    # that reset the terminal. `bash -lic COMMAND 2>FILE` must not put it in the file.',
   String.raw`    [ ! -t 2 ] || printf '\e]133;A;redraw=0\a\e]133;C\a' >&2`,
-  String.raw`    PROMPT_COMMAND=('history -a' 'printf "\e]133;A;redraw=0\a" >&2')`,
+  String.raw`    [[ -v PROMPT_COMMAND ]] || PROMPT_COMMAND='history -a; printf "\e]133;A;redraw=0\a" >&2'`,
   '    ;;',
   'esac',
   '',
