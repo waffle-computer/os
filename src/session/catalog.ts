@@ -17,6 +17,7 @@ export const BASE = 'base'
 export const SBIN = 'sbin'
 export const ProgramState = {
   Installed: 'installed',
+  OnDemand: 'on-demand',
   Pending: 'pending',
   Failed: 'failed',
 } as const
@@ -66,6 +67,7 @@ export interface Unit {
   name: string
   family: string
   base: boolean
+  readonly onDemand?: true
   file: FileRecord
   links: Alias[]
   payloads: readonly string[]
