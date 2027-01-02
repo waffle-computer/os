@@ -20,6 +20,7 @@ import {
   clearLog,
   createEngine,
   createViews,
+  MOBILE_VIEWPORT,
   placeAt,
   rectOf,
   type EngineHarness,
@@ -268,6 +269,26 @@ describe('Hidden clients', () => {
     expect(output(h).liveWindowIds).toEqual(['c', 'b', 'a'])
     h.engine.run([{ kind: Cmd.Focus, id: 'b' }])
     expect(output(h).windowIds).toEqual(['c', 'b', 'a'])
+  })
+
+  test('a phone app can take over the open keyboard before hidden focus is released', () => {
+    const h = createViews({ viewport: MOBILE_VIEWPORT })
+    const { mount } = h.mount(addTerminal('term'))
+    const field = h.doc.createElement('textarea')
+    const ime = h.doc.createElement('textarea')
+    mount.append(field)
+    h.doc.body.append(ime)
+    field.focus()
+    const flush = h.onEffect
+    h.onEffect = (name) => {
+      flush?.(name)
+      if (name !== 'focusChanged') return
+      expect(h.frameOf('term').hidden).toBe(true)
+      if (h.doc.activeElement === field) ime.focus()
+    }
+    h.mount(addWayland('app', { width: 390, height: 500 }))
+    expect(h.doc.activeElement).toBe(ime)
+    h.abort.abort()
   })
 
   test('retains the mount across changes, rejects hidden hits, and closes an inactive owner', () => {

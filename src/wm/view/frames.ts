@@ -31,6 +31,7 @@ import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
 import {
+  blurWithin,
   buildFrame,
   concealFrame,
   detach,
@@ -804,13 +805,21 @@ export class FrameView {
     const from =
       this.#presented && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
-    if (prev?.visible && !view.visible) this.#motion.stop(nodes.frame)
+    const hiding = prev?.visible && !view.visible
+    if (hiding) this.#motion.stop(nodes.frame)
     else if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     if (writeFrame(nodes, view, prev)) pass.reportLayout = true
     if (!nodes.decoration) this.#decorate(nodes)
     else if (view !== prev) nodes.decoration.update(view)
     if (from) pass.slides.push({ el: nodes.frame, from })
     if (!prev && view.visible) pass.entering.push(view.id)
+    if (!hiding) return
+    // Let the next client inherit the keyboard during its focus effect before clearing stale focus.
+    const { frame } = nodes
+    this.#actions.afterRun(() => {
+      if (frame.hidden && this.#actions.currentFrame().windows.get(view.id)?.visible === false)
+        blurWithin(frame)
+    })
   }
 
   /**
