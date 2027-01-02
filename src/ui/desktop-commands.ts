@@ -50,9 +50,9 @@ export class BootCommands {
   }
 
   newTerminal(output = MAIN_OUTPUT): Promise<string | null> {
-    const binding = this.page.binding()
-    if (!binding || !this.local()?.canRequestTerminal) return Promise.resolve(null)
-    const dispatch = this.commands.user(binding.signal, output)
+    if (!this.local()?.canRequestTerminal) return Promise.resolve(null)
+    // The host may open a terminal between presentations. Only guest calls require a live view.
+    const dispatch = this.commands.user(this.#lifetime.signal, output)
     const result = dispatch(Open, { app: Application.Terminal, additional: true, output })
     return Promise.resolve(result).then((opened) => {
       if (!opened.ok) return null
