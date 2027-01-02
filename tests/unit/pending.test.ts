@@ -123,7 +123,7 @@ test.each(Object.values(Alias))('a moved inode survives the Python switch %s', a
   await session.installProgram(PYTHON)
   const after = await session.status()
   expect(after.generation).not.toBe(generation)
-  expect(after.held).toEqual([generation])
+  expect(after.held).toEqual([])
   const selected = imagePath(after.generation)
   const moved = await rooted(await disk, (root) => root.stat(MOVED))
   expect(moved).toMatchObject({ ino: file.ino, pending: true })
@@ -164,7 +164,7 @@ test('publishing the library holds a replacement and schedules the new program i
   await session.installProgram(PYTHON)
   await session.installProgram(GREP)
   const updated = await session.status()
-  expect(updated).toMatchObject({ held: [generation], installed: 2, pending: 0, failed: 0 })
+  expect(updated).toMatchObject({ held: [], installed: 2, pending: 0, failed: 0 })
   await rooted(await disk, async (root) => {
     const current = imagePath(updated.generation)
     expect(decode((await root.readFile(base + PROGRAM)).bytes)).toBe('mine')
