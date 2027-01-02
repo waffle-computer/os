@@ -9,9 +9,10 @@
         "@kobalte/core": "2.1.1",
         "@lucide/solid": "1.96.0",
         "@shaulavo/hotkeys": "0.1.1",
+        "@waffle-os/prompt": "https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz",
         "@waffle-os/runtime": "0.0.215",
         "fuzzysort": "4.1.0",
-        "ghostty-webgpu": "0.3.58",
+        "ghostty-webgpu": "0.3.59",
         "smol-toml": "1.9.1",
       },
       "devDependencies": {
@@ -444,6 +445,8 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
+    "@waffle-os/prompt": ["@waffle-os/prompt@https://github.com/waffle-computer/bash-web/releases/download/prompt-v0.0.1/waffle-os-prompt-0.0.1.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-ZYrkIGwbLOuVX+WXItfUces8SZn72UYLM/jZ1QffRHt6Rz/AuiAmXAppexDJGh8NhVrdqyELlTrlQMiWpvR5Rw=="],
+
     "@waffle-os/runtime": ["@waffle-os/runtime@0.0.215", "", { "peerDependencies": { "playwright": "^1.66.1" }, "optionalPeers": ["playwright"] }, "sha512-avIduzKFWwvFS5ghQTcl+sDw52UNngs5Hgec2C5nI1BjCKJGnKm681M5ktyGsGqwElODz/LmHghhX95xu6jbSw=="],
 
     "@webgpu/types": ["@webgpu/types@0.1.74", "", {}, "sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA=="],
@@ -480,7 +483,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.58", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-fDqOh1gp45AL3bBvac4b3FwZoSRbN/HsScvmSMl0lvavw3kmWjjH9S59fg1eMiA9RVKgebeF5NMsXHBwgr8D7w=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.59", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-RVPOJlNL1j+b1CoV6VR4+9PLvOfZ9AW6THTv5jYvwf+ts8Vku+201VHJ/7AJLMFV55javOG+xe/Q3wzQ6aQxfA=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
 
