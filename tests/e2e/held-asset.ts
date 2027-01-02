@@ -34,6 +34,26 @@ async function attachBoot(page: Page, glob: string) {
   return body
 }
 
+/**
+ * Delay the imported module while letting its request finish. WebKit can wait for
+ * outstanding script downloads before settling fonts or taking a screenshot.
+ */
+export async function holdModule(page: Page, glob: string) {
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const name = 'holdBootModule'
+  await page.exposeFunction(name, () => {
+    started.resolve()
+    return gate.promise
+  })
+  await page.route(glob, async (route) => {
+    const response = await route.fetch()
+    const body = `await globalThis.${name}();\n${await response.text()}`
+    await route.fulfill({ response, body })
+  })
+  return { started: started.promise, release: gate.resolve }
+}
+
 /** Signal the first request before holding it and all later matches until release. */
 export async function holdAsset(page: Page, glob: string) {
   if (isWarmContext(page.context()) && PACKAGE_ASSET_GLOB.test(glob)) {

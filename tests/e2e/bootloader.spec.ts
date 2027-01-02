@@ -28,7 +28,7 @@ import {
 } from './console-handoff'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { TERMINAL_WASM } from './early'
-import { holdAsset, waitForAsset } from './held-asset'
+import { holdAsset, holdModule, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { restingBox } from './phone'
 import {
@@ -904,7 +904,7 @@ test.describe('mobile 390x844 touch layout', () => {
 
   test('the first POST touch target stays in place through the menu handoff', async ({ page }) => {
     const entry = await holdAsset(page, '**/assets/index-*.js')
-    const host = await holdAsset(page, sharedPage())
+    const host = await holdModule(page, sharedPage())
     try {
       await navigate(page, '/', { waitUntil: 'commit' })
       await entry.requested
@@ -913,7 +913,7 @@ test.describe('mobile 390x844 touch layout', () => {
       const first = (await trigger.boundingBox())!
       expect(first.height).toBeGreaterThanOrEqual(45)
       entry.release()
-      await host.requested
+      await host.started
       const desktop = desktopButton(page)
       await expect(desktop).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => {}))

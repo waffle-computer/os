@@ -21,7 +21,7 @@ import {
 } from './console-handoff'
 import { watchResources } from './console-resources'
 import { TERMINAL_WASM } from './early'
-import { holdAsset, waitForAsset } from './held-asset'
+import { holdAsset, holdModule, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { expectNear, PHONE } from './phone'
 import { screenshotCanvas } from './screenshot'
@@ -122,7 +122,7 @@ test('automatic Console retires inline F2 to a blank screen when firmware is lat
   const wallpapers = watchWallpapers(page)
   const firmware = await holdAsset(page, '**' + entry(PageLoad.Bootloader))
   const shared = await holdAsset(page, '**' + entry(PageLoad.Page))
-  const target = await holdAsset(page, '**' + entry(PageLoad.Console))
+  const target = await holdModule(page, '**' + entry(PageLoad.Console))
   const terminal = await holdAsset(page, TERMINAL_WASM)
   try {
     await navigate(page, '/?shell=console', { waitUntil: 'commit' })
@@ -134,7 +134,7 @@ test('automatic Console retires inline F2 to a blank screen when firmware is lat
     await expect(trigger).toBeEnabled()
     await expectConsoleAnnouncement(page, { inline: true })
     shared.release()
-    await target.requested
+    await target.started
     await expect(boot).toHaveAttribute('data-boot-state', 'post')
     expect(await frame.evaluate((node) => node.isConnected)).toBe(true)
     await expect(trigger).toBeDisabled()
