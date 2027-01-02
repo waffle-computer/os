@@ -143,7 +143,9 @@ When a fill finishes, the oldest live request with a verified program gets first
 
 Python runs from `/usr/bin/python`. Its two aliases are hard links. When its library arrives, the session publishes the library in a separate generation, records its digest under `python/stdlib` in the manifest's payload map, then fills the executable. The session registers `/usr/local/lib/python3.15/` and its path under `/.waffle/current` until publication.
 
-Before switching to the library generation, the publisher saves a hold on the current one. A guest can still replace a file after the publisher has linked it into the new image. Once the link switches, the provisioner adopts the new inventory. It can retire the old image automatically only if the initial scan was clean, the switch has a committed receipt and the original directories still have the same identities and metadata versions. A restart loses that scan, so recovery leaves the hold for explicit cleanup.
+Before switching images, the publisher records a hold on the current image. A running program can still use its original path to find a sibling after the switch. Even `pkg clean` leaves images replaced during this boot in place.
+
+After the next boot's first shell prompt, the provisioner checks the holds it found at startup. It removes unchanged images and leaves edits for confirmation through `pkg clean`. Both paths use the same cleanup queue and recheck the inventory before removal.
 
 The kernel owns `/usr/share/zoneinfo`. The session leaves `/usr` and `/usr/share` in place and links `/usr/bin`, `/usr/local`, `/bin` and `/sbin` through `/.waffle/current`. Packages can also publish a subtree such as `/usr/share/blender`. The session verifies each link before switching images or resetting home. Recovery removes an obsolete link only if root owns it and it points at the corresponding image path.
 
