@@ -2,7 +2,7 @@ import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
 import { COVERED } from './shown'
 
-interface Frame {
+export interface Frame {
   readonly frame: HTMLElement
   readonly view: WindowView | null
 }
@@ -55,7 +55,7 @@ export function updateCoverage(
   frames: Iterable<Frame>,
   moving: (frame: HTMLElement) => boolean,
   single: boolean,
-): void {
+): Frame[] {
   const stack = Array.from(frames)
   const above: WindowView[] = []
   if (!single) stack.sort((a, b) => (b.view?.zIndex ?? 0) - (a.view?.zIndex ?? 0))
@@ -66,4 +66,5 @@ export function updateCoverage(
     frame.toggleAttribute(COVERED, covered)
     if (still && !covered) above.push(view)
   }
+  return stack
 }

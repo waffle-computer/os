@@ -9,6 +9,7 @@ import {
   WmCommandKind as Cmd,
   type WmCommand,
 } from '../../../src/wm'
+import type { FakeElement } from './fake-dom'
 import { addTerminal, createViews, rectOf, type ViewHarness } from './harness'
 
 const id = 'moving'
@@ -100,4 +101,44 @@ test('locking ends departures before hiding other outputs', () => {
   expect(frame.classList.contains('is-minimizing')).toBe(false)
   expect(frame.hidden).toBe(true)
   expect(frame.animations.at(-1)!.playState).toBe('idle')
+})
+
+function level(frame: FakeElement) {
+  const paint = frame.style.getPropertyValue('--wos-paint-level')
+  return Number(paint || frame.style.getPropertyValue('--wos-window-level'))
+}
+
+test('two background exits stay between live windows even as the engine compacts twice', () => {
+  const { h, frame } = open()
+  h.mount(addTerminal('middle'))
+  h.mount(addTerminal('front'))
+  const back = h.frameOf('first')
+  const middle = h.frameOf('middle')
+  const front = h.frameOf('front')
+  draw(h, { kind: Cmd.RemoveWindow, id: 'middle' })
+  draw(h, close)
+  expect(level(back)).toBeLessThan(level(frame))
+  expect(level(frame)).toBeLessThan(level(middle))
+  expect(level(middle)).toBeLessThan(level(front))
+  frame.animations.at(-1)!.finish()
+  draw(h, { kind: Cmd.UpdateWindow, id: 'front', title: 'Still on top' })
+  expect(level(back)).toBeLessThan(level(middle))
+  expect(level(middle)).toBeLessThan(level(front))
+  middle.animations.at(-1)!.finish()
+  expect(front.style.getPropertyValue('--wos-paint-level')).toBe('')
+  expect(level(front)).toBe(h.engine.frame.get().windows.get('front')!.zIndex)
+})
+
+test('restoring a minimized window during another exit puts it in front', () => {
+  const { h, frame } = open()
+  h.mount(addTerminal('front'))
+  const front = h.frameOf('front')
+  draw(h, minimize)
+  expect(level(frame)).toBeLessThan(level(front))
+  draw(h, { kind: Cmd.RemoveWindow, id: 'front' })
+  draw(h, focus)
+  expect(level(frame)).toBeGreaterThan(level(front))
+  front.animations.at(-1)!.finish()
+  expect(frame.style.getPropertyValue('--wos-paint-level')).toBe('')
+  expect(frame.inert).toBe(false)
 })

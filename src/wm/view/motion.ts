@@ -1,6 +1,7 @@
 import { REDUCED_MOTION_QUERY, WindowKind, type WindowRect } from '../contract'
 import type { WindowView } from '../engine/frame'
 import type { Point, Size } from '../engine/geometry'
+import { PaintOrder } from './paint-order'
 import { FrameClass } from './frame-dom'
 import type { FrameNodes } from './frame-parts'
 
@@ -55,6 +56,7 @@ export class WindowMotion {
   readonly #reduced: MediaQueryList | null
   readonly #allowed: () => boolean
   readonly #active = new Map<HTMLElement, Effect>()
+  readonly order = new PaintOrder()
 
   constructor(doc: Document, allowed: () => boolean) {
     this.#allowed = allowed
@@ -94,14 +96,14 @@ export class WindowMotion {
       this.#play(el, [current ?? small, REST], Motion.Minimize, done)
       return
     }
+    const unstack = this.order.hold(el)
     const release = () => {
+      unstack()
       el.classList.remove(FrameClass.Minimizing)
-      el.classList.remove(FrameClass.DepartingFront)
       el.inert = false
       el.style.translate = `${view.rect.x}px ${view.rect.y}px`
     }
     el.classList.add(FrameClass.Minimizing)
-    if (el.classList.contains(FrameClass.Focused)) el.classList.add(FrameClass.DepartingFront)
     this.#play(el, [current ?? REST, small], Motion.Minimize, undefined, release)
   }
 
@@ -109,8 +111,15 @@ export class WindowMotion {
   exit(nodes: FrameNodes, fadeOnly: boolean, detach: () => void): void {
     const { frame } = nodes
     const current = this.#interrupt(frame)
-    if (fadeOnly || nodes.view?.kind === WindowKind.Wayland) {
-      this.#play(frame, FADE_OUT, Motion.Fade, undefined, detach)
+    if (!this.enabled) return detach()
+    if (fadeOnly) return this.#play(frame, FADE_OUT, Motion.Fade, undefined, detach)
+    const unstack = this.order.hold(frame)
+    const release = () => {
+      unstack()
+      detach()
+    }
+    if (nodes.view?.kind === WindowKind.Wayland) {
+      this.#play(frame, FADE_OUT, Motion.Fade, undefined, release)
       return
     }
     this.#play(
@@ -118,7 +127,7 @@ export class WindowMotion {
       [current ?? REST, tucked(nodes.view!.rect, OPEN_SCALE)],
       Motion.Exit,
       undefined,
-      detach,
+      release,
     )
   }
 

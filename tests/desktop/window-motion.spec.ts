@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { screenshotCanvas } from '../e2e/screenshot'
 import { closeButton, task } from '../e2e/desktop-controls'
 
 const settings = (page: Page) => page.locator('.wos-win[data-app-id="Settings"]')
@@ -193,4 +194,35 @@ test('system motion changes explain a saved switch and release it without changi
   await holdMotion(page)
   await control(frame, 'Minimize').click()
   expectPartial(await sample(frame))
+})
+
+// The outgoing window is inert, so hit testing alone cannot tell which window painted last.
+test('closing Settings behind Terminal leaves the overlapping title in front', async ({ page }) => {
+  const back = settings(page)
+  const front = page.locator('.wos-terminal-window')
+  await task(page, 'Settings').click()
+  await finish(back)
+  await task(page, 'Terminal').click()
+  await expect(terminal(page)).toBeFocused()
+  const point = await front.locator('.wos-win-bar').evaluate((bar) => {
+    bar.style.background = 'rgb(32, 160, 96)'
+    const rect = bar.getBoundingClientRect()
+    return { x: Math.floor(rect.x + rect.width / 4), y: Math.floor(rect.y + rect.height / 2) }
+  })
+  await closeButton(back).click()
+  const exit = await sample(back, 0.1)
+  expectPartial(exit)
+  expect(point.x).toBeGreaterThan(exit.x)
+  expect(point.x).toBeLessThan(exit.x + exit.width)
+  expect(point.y).toBeGreaterThan(exit.y)
+  expect(point.y).toBeLessThan(exit.y + exit.height)
+  await using pixels = await screenshotCanvas(page)
+  const color = await pixels.evaluate(
+    (ctx, { x, y }) => Array.from(ctx.getImageData(x, y, 1, 1).data),
+    point,
+  )
+  expect(color).toEqual([32, 160, 96, 255])
+  await expect(terminal(page)).toBeFocused()
+  await finish(back)
+  await expect(back).toHaveCount(0)
 })

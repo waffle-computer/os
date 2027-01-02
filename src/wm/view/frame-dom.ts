@@ -9,7 +9,6 @@ export const FrameClass = {
   Maximized: 'is-maximized',
   Leaving: 'is-leaving',
   Minimizing: 'is-minimizing',
-  DepartingFront: 'is-departing-front',
 } as const
 
 /** Marks an element that has the keyboard in a window until the window's content is there. */

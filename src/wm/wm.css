@@ -54,7 +54,7 @@
 
 .wos-win {
   position: absolute;
-  z-index: var(--wos-window-level);
+  z-index: var(--wos-paint-level, var(--wos-window-level));
   left: 0;
   top: 0;
   box-sizing: border-box;
@@ -95,12 +95,6 @@
 
 .wayland-window.is-focused:not(.is-borderless) {
   outline-color: #ffc53d;
-}
-
-/* The successor can inherit the outgoing frame's rank before the next paint. */
-.wos-win.is-departing-front,
-.wos-win.is-leaving.is-focused {
-  z-index: var(--wos-handle-level);
 }
 
 .wos-wm[data-wm-presentation='windows'] > .wos-win {

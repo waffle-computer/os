@@ -693,10 +693,7 @@ export class FrameView {
       this.#applyWindow(view, pass)
       if (this.#placing !== pass) return
     }
-    if (pass.windowTop > this.#windowTop) {
-      this.#windowTop = pass.windowTop
-      this.#layer.style.setProperty(WINDOW_TOP, String(pass.windowTop))
-    }
+    this.#reserveTop(pass.windowTop)
     this.#removeStale(new Set(output.liveWindowIds), pass)
     if (this.#placing !== pass) return
     this.#drag?.update(frame)
@@ -730,11 +727,18 @@ export class FrameView {
 
   /** The pointer moves the window it holds without a render, so that one counts as moving. */
   #updateCoverage(): void {
-    updateCoverage(
+    const stack = updateCoverage(
       this.#frames.values(),
       (frame) => frame === this.#drag?.element || this.#motion.moving(frame),
       this.#output?.presentation === Presentation.Single,
     )
+    this.#reserveTop(this.#motion.order.update(stack))
+  }
+
+  #reserveTop(rank: number): void {
+    if (rank <= this.#windowTop) return
+    this.#windowTop = rank
+    this.#layer.style.setProperty(WINDOW_TOP, String(rank))
   }
 
   /** Brings the window that was let go from where it was drawn to its place, unless it closed. */
