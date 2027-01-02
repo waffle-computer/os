@@ -178,6 +178,7 @@ test('HostControlServer latches lifecycle after EOF, bounds pre-registration que
   let disconnected = 0
   const server = new HostControlServer(listener, () => {}, {
     commands: {
+      desktop: () => Promise.reject(new Error('unused')),
       status: () => Promise.reject(new Error('unused')),
       listPrograms: () => [],
       installProgram: () => Promise.resolve(),

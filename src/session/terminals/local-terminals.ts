@@ -2,6 +2,7 @@ import type { BootedSystem, BootedTerminal, RuntimeFileError } from '@waffle-os/
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
 import { notifySafely } from '../announcer'
 import type { Attempt } from '../attempt'
+import type { TerminalOrigin } from '../desktop-command'
 import { FirstShell, type FirstShellPort, type FirstWindow } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
@@ -116,6 +117,12 @@ export class LocalTerminals {
   /** The boot's first shell, if a window shows it. In Console mode the console does. */
   get firstShell(): FirstShellPort | undefined {
     return this.first
+  }
+
+  async origin(peer: number, signal: AbortSignal): Promise<TerminalOrigin | undefined> {
+    const { terminalOrigin } = await import('../peer-terminal')
+    const lifetime = AbortSignal.any([signal, this.over.signal])
+    return terminalOrigin(this.processes, this.terminals, peer, lifetime)
   }
 
   /** A status request names no tty, so only a single live shell has an unambiguous grid. */
@@ -267,6 +274,7 @@ export class LocalTerminals {
   }
 
   private found(entry: TrackedTerminal, pid: number): void {
+    entry.pid = pid
     entry.handshakeDone = true
     this.shareTerminals()
     this.watchShell(entry, pid)

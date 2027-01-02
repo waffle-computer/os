@@ -21,6 +21,7 @@ import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
 import { Saves } from './saves'
 import { bootImage } from './boot'
+import type { GuestDispatch } from './desktop-command'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
@@ -188,6 +189,7 @@ export class Session {
 
   /** Desktop supplies Wayland and shows every shell in a window. Otherwise init uses the console. */
   desktop?: DesktopBoot
+  desktopCommands?: GuestDispatch
   prepareFirstShell?: (signal: AbortSignal) => Promise<FirstShellDisplay>
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
@@ -933,7 +935,12 @@ export class Session {
       const bound: { terminals?: LocalTerminals } = {}
       const hostControl = await this.services.bindHostControl(
         runtime,
-        commandDelegate(this, this.waiting.signal, () => this.attempt === attempt),
+        commandDelegate(
+          this,
+          this.waiting.signal,
+          () => this.attempt === attempt,
+          () => desktop && bound.terminals,
+        ),
         (event) => bound.terminals?.lifecycle(event),
         () => bound.terminals?.disconnected(),
         signal,

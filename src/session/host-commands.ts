@@ -1,8 +1,13 @@
+import { aborted } from './attempt'
 import type { ProgramState } from './catalog'
+import { DesktopProgram, type GuestCommand, type GuestDispatch } from './desktop-command'
 import type { Confirmation } from './ownership'
 import type { HostConfirmationPort } from './session-contract'
 import type { storageInfo } from './storage'
 import { describe } from './storage'
+import type { LocalTerminals } from './terminals/local-terminals'
+
+const desktopPrograms = Object.values(DesktopProgram)
 
 export const HostCommand = {
   Pkg: 'pkg',
@@ -51,6 +56,7 @@ export type CheckpointResult =
   | { readonly ok: false; readonly error: string }
 
 export interface HostCommandDelegate {
+  desktop(request: Omit<GuestCommand, 'origin'>, writer: HostCommandWriter): Promise<void>
   status(): Promise<StatusSnapshot>
   listPrograms(): readonly ProgramEntry[]
   installProgram(name: string, signal: AbortSignal): Promise<void>
@@ -63,29 +69,47 @@ export interface HostCommandDelegate {
 
 interface CommandSession extends Omit<
   HostCommandDelegate,
-  keyof HostConfirmationPort | 'triggerReset'
+  keyof HostConfirmationPort | 'triggerReset' | 'desktop'
 > {
+  readonly desktopCommands?: GuestDispatch
+  readonly canRequestTerminal: boolean
   readonly confirmations?: HostConfirmationPort
   resetHome(): Promise<void>
 }
 
-/** What the guest's commands may do to the session. `waiting` ends the questions of one boot. */
+/** The socket and the boot can each cancel a question or desktop request. */
 export function commandDelegate(
   session: CommandSession,
   waiting: AbortSignal,
   current: () => boolean,
+  terminals: () => Pick<LocalTerminals, 'origin'> | undefined,
 ): HostCommandDelegate {
-  const confirmation = (signal: AbortSignal) => AbortSignal.any([signal, waiting])
+  const lifetime = (signal: AbortSignal) => AbortSignal.any([signal, waiting])
   return {
+    desktop(request, writer) {
+      const source = terminals()
+      const signal = lifetime(request.signal)
+      if (
+        !source ||
+        signal.aborted ||
+        !current() ||
+        !session.canRequestTerminal ||
+        !session.desktopCommands
+      )
+        return desktopFailure(request, writer, 'This command needs a running Desktop.')
+      const origin = () => source.origin(request.pid, signal)
+      const pending = session.desktopCommands({ ...request, signal, origin }, writer)
+      return Promise.race([pending, aborted(signal)])
+    },
     status: () => session.status(),
     listPrograms: () => session.listPrograms(),
     installProgram: (name, signal) => session.installProgram(name, signal),
     cleanImages: (confirm, signal) => session.cleanImages(confirm, signal),
     checkpoint: () => session.checkpoint(),
     confirmReset: (signal) =>
-      session.confirmations?.confirmReset(confirmation(signal)) ?? Promise.resolve(false),
+      session.confirmations?.confirmReset(lifetime(signal)) ?? Promise.resolve(false),
     confirmClean: (paths, signal) =>
-      session.confirmations?.confirmClean(paths, confirmation(signal)) ?? Promise.resolve(false),
+      session.confirmations?.confirmClean(paths, lifetime(signal)) ?? Promise.resolve(false),
     triggerReset: () => {
       if (current() && !waiting.aborted) void session.resetHome()
     },
@@ -219,19 +243,60 @@ async function runPkg(
   await writer.error('Use pkg list, pkg install NAME or pkg clean', ExitCode.Usage)
 }
 
+interface HostRequest {
+  readonly cmd: string
+  readonly argv: readonly string[]
+  readonly pid: number
+  readonly cwd: unknown
+  readonly signal: AbortSignal
+}
+
+const NO_CWD = 'Working directory unavailable. Change to a directory in Home and retry.'
+
+async function desktopFailure(
+  { cmd, argv }: Pick<GuestCommand, 'cmd' | 'argv'>,
+  writer: HostCommandWriter,
+  error: string,
+  code: number = ExitCode.Error,
+) {
+  const { cliWords } = await import('./desktop-options')
+  if (!cliWords(cmd, argv).json) return writer.error(error, code)
+  const result = { ok: false, error, usage: code === ExitCode.Usage || undefined }
+  await writer.stdout(JSON.stringify(result) + '\n')
+  await writer.exit(code)
+}
+
+function guestString(value: string) {
+  return value.isWellFormed() && !value.includes('\0')
+}
+
 export async function dispatchHostCommand(
-  cmd: string,
-  argv: readonly string[],
+  { cmd, argv, pid, cwd, signal }: HostRequest,
   delegate: HostCommandDelegate,
   writer: HostCommandWriter,
-  signal: AbortSignal,
 ): Promise<void> {
   try {
     if (cmd === HostCommand.Status) return await runStatus(argv, delegate, writer)
     if (cmd === HostCommand.Save) return await runSave(argv, delegate, writer)
     if (cmd === HostCommand.Reset) return await runReset(argv, delegate, writer, signal)
     if (cmd === HostCommand.Pkg) return await runPkg(argv, delegate, writer, signal)
-    await writer.error(`Unsupported host command: ${cmd}`, ExitCode.Usage)
+    const program = desktopPrograms.find((name) => name === cmd)
+    if (!program) return await writer.error('Unsupported host command.', ExitCode.Usage)
+    const request = { cmd: program, argv }
+    if (cwd === undefined) return await desktopFailure(request, writer, NO_CWD)
+    if (
+      typeof cwd !== 'string' ||
+      !cwd.startsWith('/') ||
+      !guestString(cwd) ||
+      !argv.every(guestString)
+    )
+      return await desktopFailure(
+        request,
+        writer,
+        'Invalid desktop command request.',
+        ExitCode.Usage,
+      )
+    await delegate.desktop({ cmd: program, argv, pid, cwd, signal }, writer)
   } catch (error) {
     if (signal.aborted) return
     await writer.error(describe(error), ExitCode.Error)
